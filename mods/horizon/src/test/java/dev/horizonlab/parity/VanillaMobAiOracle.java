@@ -1158,10 +1158,14 @@ public final class VanillaMobAiOracle {
             var offHand = m.getOffhandItem();
             if (mainHand.is(net.minecraft.world.item.Items.CROSSBOW)
                     || offHand.is(net.minecraft.world.item.Items.CROSSBOW)) {
-                // Charged-projectile counts per hand, so the comparison verifies
-                // which crossbow the goal charged (`getWeaponHoldingHand`).
-                sb.append("\tcrossbow ").append(net.minecraft.world.item.CrossbowItem.getChargedProjectiles(mainHand).size())
-                    .append(' ').append(net.minecraft.world.item.CrossbowItem.getChargedProjectiles(offHand).size());
+                // Charged-projectile counts per hand (the `charged_projectiles`
+                // component), so the comparison verifies which crossbow the
+                // goal charged (`getWeaponHoldingHand`).
+                var mainCharged = mainHand.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
+                var offCharged = offHand.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
+                sb.append("\tcrossbow ")
+                    .append(mainCharged == null ? 0 : mainCharged.projectiles().size()).append(' ')
+                    .append(offCharged == null ? 0 : offCharged.projectiles().size());
             }
             if (m instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
                 // Flags (roll 2, stung 4, nectar 8), anger left, ticks without nectar, flower cooldown, flower.
