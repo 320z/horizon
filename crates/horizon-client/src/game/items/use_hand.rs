@@ -918,11 +918,17 @@ impl Game<'_> {
         };
         let ammo_count = i32::try_from(ammo.count).unwrap_or(i32::MAX);
         let first_empty = ammo_use < 0 || ammo_use > ammo_count;
-        let mut drawn: Vec<bool> = Vec::with_capacity(count);
-        if count > 0 && !first_empty {
-            drawn.push(ammo_use == 0);
-        }
-        drawn.extend(std::iter::repeat_n(true, count.saturating_sub(1)));
+        // Drawn arrows counted arithmetically, not collected first: a
+        // data-pack `projectile_count` has no upper bound, and the volley
+        // must not allocate (or fill) one entry per arrow before the
+        // durability stop below can end it. The first arrow is drawn only
+        // when it is not empty; every later arrow is intangible either way.
+        let first_drawn = count > 0 && !first_empty;
+        let drawn_count = if first_drawn {
+            count
+        } else {
+            count.saturating_sub(1)
+        };
         let (velocity, on_ground) = self.player.as_ref().map_or((Vec3::ZERO, true), |pl| {
             (self.known_player_movement(), pl.ground.on_ground)
         });
@@ -930,7 +936,6 @@ impl Game<'_> {
         // arrows alternate either side of it, `direction` flipping per arrow.
         // The fan is over the drawn arrows: a count of 0 draws nothing and
         // vanilla skips `shoot` altogether.
-        let drawn_count = drawn.len();
         let step = if drawn_count <= 1 {
             0.0
         } else {
@@ -938,7 +943,8 @@ impl Game<'_> {
         };
         let offset = (drawn_count.saturating_sub(1) % 2) as f32 * step / 2.0;
         let mut direction = 1.0f32;
-        for (index, intangible) in drawn.into_iter().enumerate() {
+        for index in 0..drawn_count {
+            let intangible = !first_drawn || index > 0 || ammo_use == 0;
             let angle = offset + direction * index.div_ceil(2) as f32 * step;
             direction = -direction;
             let mut arrow = horizon_client::projectiles::Projectile::new(

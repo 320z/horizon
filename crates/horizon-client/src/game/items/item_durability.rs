@@ -297,10 +297,15 @@ impl Game<'_> {
         let Some(held) = self.held().cloned() else {
             return;
         };
-        let amount = self.wear(&held, amount);
         // `hurtWithoutBreaking` only wears a damageable stack, to at most
-        // its (possibly overridden) maximum less one.
-        if amount == 0 || !horizon_client::stations::is_damageable(world_items!(self), &held) {
+        // its (possibly overridden) maximum less one. Damageability reads
+        // the item prototype too (`wear` only the stack's own data), so it
+        // is checked before `wear` can roll Unbreaking or fire durability.
+        if !horizon_client::stations::is_damageable(world_items!(self), &held) {
+            return;
+        }
+        let amount = self.wear(&held, amount);
+        if amount == 0 {
             return;
         }
         let max = horizon_client::stations::max_damage(world_items!(self), &held);
