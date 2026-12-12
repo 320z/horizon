@@ -883,6 +883,16 @@ mod tests {
             Some(crate::items::ItemStack::new(BANNER, 1)),
         );
         assert!(!is_captain(&m) && !wears_ominous_banner(&m) && is_captain_display(&m));
+        // Saving writes the stack as worn: the plain banner stays plain, so
+        // the leader does not become a captain across a save/reload.
+        let saved = crate::entity_nbt::mob_to_nbt(&m, [0; 4], None, None, |_| None);
+        let equipment = horizon_items::equipment::Equipment::read(saved.get("equipment").unwrap());
+        let head = equipment.get(horizon_items::equipment::HEAD).unwrap();
+        assert_eq!(&*head.item, BANNER);
+        assert!(
+            !head.matches(&ominous_banner()),
+            "the saved head is the plain banner the raider holds"
+        );
         state_mut(&mut m).patrol_leader = false;
         assert!(!is_captain_display(&m));
         m.extra.set_slot_stack(horizon_items::equipment::HEAD, None);
