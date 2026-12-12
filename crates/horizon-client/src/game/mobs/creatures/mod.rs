@@ -2367,6 +2367,11 @@ impl Game<'_> {
                         player,
                         ..
                     }
+                    | MobEvent::PiglinAngerTarget {
+                        target: Who::Player,
+                        player,
+                        ..
+                    }
                     | MobEvent::PiglinUniversalAnger { player, .. } = &mut event
                     {
                         *player = conn;
@@ -3120,92 +3125,9 @@ impl Game<'_> {
                                 .flatten()
                         });
                     let accepted = self.set_event_ai_target(mob, Some(target), player);
-                    // `PiglinAi.setAngerTarget` (broadcast recipients): a
-                    // hoglin anger target also starts the recipient's hunt
-                    // wait. `setAngerTargetIfCloserThanCurrent` does not
-                    // re-set the anger target already held, and
-                    // `broadcastAngerTarget` skips a hoglin that cannot be
-                    // hunted, so the wait starts only when the accepted
-                    // target changes the `ANGRY_AT` memory to a huntable
-                    // hoglin.
-                    let wait = {
-                        let changed_to_hoglin = {
-                            let m = self.mobs.iter().find(|m| m.id == mob);
-                            m.is_some_and(|m| {
-                                m.ai.target.is_some()
-                                    && m.ai.target != previous_angry
-                                    && matches!(m.ai.target, Some(Who::Mob(id)) if self
-                                        .mobs
-                                        .iter()
-                                        .any(|t| t.id == id
-                                            && t.species() == Species::Hoglin
-                                            && !t.is_baby()
-                                            && !t.extra.cannot_be_hunted))
-                            })
-                        };
-                        let recipient_ok =
-                            self.mobs.iter().find(|m| m.id == mob).is_some_and(|m| {
-                                m.species() == Species::Piglin
-                                    && !m.is_baby()
-                                    && horizon_client::mobs::piglin::can_hunt(m)
-                            });
-                        if accepted && recipient_ok && changed_to_hoglin {
-                            Some(
-                                horizon_core::random::RandomSource::next_int_between_inclusive(
-                                    &mut self.world.random,
-                                    600,
-                                    2400,
-                                )
-                                .unwrap_or(600),
-                            )
-                        } else {
-                            None
-                        }
-                    };
-                    // `PiglinAi.broadcastAngerTarget` (and a brute's): a piglin or
-                    // brute handed a target is angry at it, which outranks its
-                    // player and nemesis branches while it stands. The hunt
-                    // wait in this handler is the guarded `wait` above:
-                    // `set_anger_target`'s own hoglin roll is kept only where
-                    // that guard passes.
-                    if accepted
-                        && let Some(at) = self.mobs.iter().position(|m| {
-                            m.id == mob
-                                && matches!(m.species(), Species::Piglin | Species::PiglinBrute)
-                        })
-                        && let Some(who) = self.mobs[at].ai.target
-                    {
-                        // The resulting target's species, for `setAngerTarget`'s
-                        // hoglin hunt wait.
-                        let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
-                            Who::Player => None,
-                        };
-                        let hunt_before = self.mobs[at].extra.ints[0];
-                        horizon_client::mobs::piglin::set_anger_target(
-                            &mut self.mobs[at],
-                            who,
-                            species,
-                        );
-                        self.mobs[at].extra.ints[0] = wait.unwrap_or(hunt_before);
-                        // `PiglinAi.setAngerTarget`: a player anger target
-                        // under the `universal_anger` rule also starts the
-                        // piglin's `UNIVERSAL_ANGER` memory for 600 ticks (a
-                        // brute's brain has no such memory).
-                        if who == Who::Player
-                            && self.mobs[at].species() == Species::Piglin
-                            && self
-                                .ui
-                                .rules
-                                .bool_at(horizon_client::gamerules::vanilla::UNIVERSAL_ANGER)
-                        {
-                            self.mobs[at].extra.piglin.universal_anger = 600;
-                        }
-                    }
+                    // `PiglinAi.setAngerTarget` where the recipient is a
+                    // piglin or brute (see `apply_piglin_anger_target`).
+                    self.apply_piglin_anger_target(mob, previous_angry, accepted);
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
                 MobEvent::PiglinUniversalAnger {
@@ -3218,6 +3140,11 @@ impl Game<'_> {
                     target,
                     player,
                 } => self.hoglin_attack_target(mob, target, player),
+                MobEvent::PiglinAngerTarget {
+                    mob,
+                    target,
+                    player,
+                } => self.piglin_anger_target(mob, target, player),
                 MobEvent::HuntHoglin { mob, target, ticks } => {
                     let mut acquire = false;
                     if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {

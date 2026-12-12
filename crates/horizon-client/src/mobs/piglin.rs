@@ -1064,7 +1064,10 @@ fn same_type(w: &MobWorld, a: Who, b: Who) -> bool {
 /// is attackable ignoring line of sight from the recipient. The game
 /// applies the accepted target as that `setAngerTarget`: `ANGRY_AT` for
 /// 600 ticks, the hunt wait for a hoglin, and `UNIVERSAL_ANGER` for a
-/// player under the rule.
+/// player under the rule. The closer-than-current test is rechecked at
+/// delivery against the recipient's live anger (a second broadcast in
+/// the same tick still sees the snapshot anger), with a player current
+/// resolved through the recipient's bound player.
 fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, events: &mut Vec<MobEvent>) {
     let hoglin = species_of(w, by) == Some(Species::Hoglin);
     let huntable = matches!(by, Who::Mob(id) if w.seen(id).is_some_and(|s| s.huntable));
@@ -1082,24 +1085,35 @@ fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, events: &mut Vec<MobEvent>) {
         }
         // `setAngerTargetIfCloserThanCurrent`: the current `ANGRY_AT`
         // entity, resolved as `getLivingEntityFromUUIDMemory` resolves it
-        // (an unresolved or dead one counts as no current target), stands
-        // unless the attacker is at least as near
-        // (`BehaviorUtils.getTargetNearestMe`: the first only when
-        // strictly nearer).
+        // (only an unresolved one — gone from the level, `removed` here —
+        // counts as no current target; a dead body still in the level
+        // resolves and stands), stands unless the attacker is at least as
+        // near (`BehaviorUtils.getTargetNearestMe`: the first only when
+        // strictly nearer). A player current is not resolved here:
+        // `Who::Player` in this snapshot is the player the broadcaster
+        // sees, not necessarily the recipient's anger at, so the offer is
+        // sent on and delivery rechecks it against the recipient's own
+        // bound player.
         if let Some(current) = s.angry_at {
-            if current == by {
-                continue;
-            }
-            if let Some(cur) = w.target_info(current).filter(|t| t.alive)
-                && s.position.distance_squared(cur.position) < s.position.distance_squared(by_pos)
-            {
-                continue;
+            match current {
+                Who::Mob(id) => {
+                    if by == Who::Mob(id) {
+                        continue;
+                    }
+                    if let Some(cur) = w.seen(id).filter(|t| !t.removed)
+                        && s.position.distance_squared(cur.position)
+                            < s.position.distance_squared(by_pos)
+                    {
+                        continue;
+                    }
+                }
+                Who::Player => {}
             }
         }
         if !recipient_attackable(s, w, by) {
             continue;
         }
-        events.push(w.route_player_event(MobEvent::SetTarget {
+        events.push(w.route_player_event(MobEvent::PiglinAngerTarget {
             mob,
             target: by,
             player: None,
@@ -3154,7 +3168,8 @@ mod brute_sound_tests {
     /// `setAggressive(brain.hasMemoryValue(ATTACK_TARGET))`, written every
     /// tick whatever the activity: an admiring piglin (the Admire activity
     /// stands ahead of Fight) with a target is aggressive and loses it with
-    /// the target, and a hoglin syncs the same way.
+    /// the target, and a brute and a hoglin sync the same way
+    /// (`PiglinBruteAi.updateActivity`, `HoglinAi.updateActivity`).
     #[test]
     #[ignore = "daily"]
     fn update_activity_syncs_aggressive_from_the_attack_target() {
@@ -3173,6 +3188,13 @@ mod brute_sound_tests {
                 hoglin.ai.target = Some(Who::Player);
                 update_activity(&mut hoglin, w, &mut Vec::new());
                 assert!(hoglin.ai.aggressive, "a hoglin with a target");
+                let mut brute = mob(Species::PiglinBrute);
+                brute.ai.target = Some(Who::Player);
+                update_activity(&mut brute, w, &mut Vec::new());
+                assert!(brute.ai.aggressive, "a brute with a target");
+                brute.ai.target = None;
+                update_activity(&mut brute, w, &mut Vec::new());
+                assert!(!brute.ai.aggressive, "a brute without a target");
             }),
             "vanilla data is missing"
         );
@@ -3285,7 +3307,7 @@ mod hurt_broadcast_tests {
         assert!(
             events.iter().any(|e| matches!(
                 e,
-                MobEvent::SetTarget {
+                MobEvent::PiglinAngerTarget {
                     mob: 2,
                     target: Who::Player,
                     player: None,
@@ -3334,7 +3356,7 @@ mod hurt_broadcast_tests {
         assert!(
             !events
                 .iter()
-                .any(|e| matches!(e, MobEvent::SetTarget { .. })),
+                .any(|e| matches!(e, MobEvent::PiglinAngerTarget { .. })),
             "no piglin is called to the attacker: {events:?}"
         );
         let angered: Vec<_> = events
@@ -3403,7 +3425,7 @@ mod hurt_broadcast_tests {
         assert!(
             in_range_events.iter().any(|e| matches!(
                 e,
-                MobEvent::SetTarget {
+                MobEvent::PiglinAngerTarget {
                     mob: 2,
                     target: Who::Player,
                     player: None,
@@ -3414,13 +3436,13 @@ mod hurt_broadcast_tests {
         assert!(
             !in_range_events
                 .iter()
-                .any(|e| matches!(e, MobEvent::SetTarget { mob: 3, .. })),
+                .any(|e| matches!(e, MobEvent::PiglinAngerTarget { mob: 3, .. })),
             "the piglin that arrived after the sense is not called: {in_range_events:?}"
         );
         assert!(
             !beyond_events
                 .iter()
-                .any(|e| matches!(e, MobEvent::SetTarget { mob: 2, .. })),
+                .any(|e| matches!(e, MobEvent::PiglinAngerTarget { mob: 2, .. })),
             "a sensed piglin beyond its follow range of the attacker is not angered: {beyond_events:?}"
         );
     }
@@ -3430,7 +3452,10 @@ mod hurt_broadcast_tests {
     /// attacker even though it holds a target, one angry at a nearer mob or
     /// at the attacker itself is left, a tie goes to the attacker
     /// (`getTargetNearestMe` keeps the first only when strictly nearer), and
-    /// one whose anger has run out is called again.
+    /// one whose anger has run out is called again. A dead current still in
+    /// the level resolves (`getLivingEntityFromUUIDMemory` only asks
+    /// `instanceof LivingEntity`), so a nearer dead current stands and a
+    /// farther one does not.
     #[test]
     #[ignore = "daily"]
     fn an_anger_broadcast_retargets_only_a_closer_attacker() {
@@ -3480,10 +3505,38 @@ mod hurt_broadcast_tests {
                     Some(Who::Mob(12)),
                     600,
                 ),
+                // Angry at a dead mob still in the level (mob 14, at 4.5):
+                // strictly nearer than the attacker, so it stands.
+                recipient(
+                    13,
+                    Species::Piglin,
+                    Vec3::new(4.0, 64.0, 0.0),
+                    Some(Who::Mob(14)),
+                    600,
+                ),
+                // Angry at a dead mob farther than the attacker (mob 16):
+                // the attacker is taken.
+                recipient(
+                    15,
+                    Species::Piglin,
+                    Vec3::new(4.0, 64.0, 0.0),
+                    Some(Who::Mob(16)),
+                    600,
+                ),
                 mob(9, Species::Zombie, Vec3::new(3.0, 64.0, 0.0)).seen(None, &items),
                 mob(10, Species::Zombie, Vec3::new(30.0, 64.0, 0.0)).seen(None, &items),
                 mob(11, Species::Zombie, Vec3::new(5.0, 64.0, 0.0)).seen(None, &items),
                 mob(12, Species::Zombie, Vec3::new(5.0, 64.0, 0.0)).seen(None, &items),
+                {
+                    let mut dead = mob(14, Species::Zombie, Vec3::new(4.5, 64.0, 0.0));
+                    dead.health = 0.0;
+                    dead.seen(None, &items)
+                },
+                {
+                    let mut dead = mob(16, Species::Zombie, Vec3::new(30.0, 64.0, 0.0));
+                    dead.health = 0.0;
+                    dead.seen(None, &items)
+                },
             ];
             w.others = &others;
             // The sensor tick that stored `NEARBY_ADULT_PIGLINS`, before the hit.
@@ -3497,7 +3550,7 @@ mod hurt_broadcast_tests {
         let mut called: Vec<u32> = events
             .iter()
             .filter_map(|e| match e {
-                MobEvent::SetTarget {
+                MobEvent::PiglinAngerTarget {
                     mob,
                     target: Who::Mob(9),
                     ..
@@ -3508,9 +3561,10 @@ mod hurt_broadcast_tests {
         called.sort_unstable();
         assert_eq!(
             called,
-            [2, 3, 6, 7, 8],
-            "only the target-less, the farther-angry, the expired-anger and \
-             the tied recipients are re-angered at the attacker: {events:?}"
+            [2, 3, 6, 7, 8, 15],
+            "only the target-less, the farther-angry (dead or alive), the \
+             expired-anger and the tied recipients are re-angered at the \
+             attacker; a nearer dead current stands: {events:?}"
         );
     }
 
@@ -3563,7 +3617,7 @@ mod hurt_broadcast_tests {
             events
                 .iter()
                 .filter_map(|e| match e {
-                    MobEvent::SetTarget { mob, .. } => Some(*mob),
+                    MobEvent::PiglinAngerTarget { mob, .. } => Some(*mob),
                     _ => None,
                 })
                 .collect::<Vec<u32>>()

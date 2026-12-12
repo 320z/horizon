@@ -2325,6 +2325,19 @@ pub enum MobEvent {
         target: Who,
         player: Option<u32>,
     },
+    /// `PiglinAi.broadcastAngerTarget` for one recipient: `mob` is offered
+    /// `target`; for a `Who::Player` target, `player` is the connection the
+    /// alerting mob saw as it sent the event (its tick fills it in), as for
+    /// [`Self::SetTarget`]. Unlike that alert, delivery rechecks the offer
+    /// against the recipient's live `ANGRY_AT` (`setAngerTargetIfCloserThanCurrent`):
+    /// two broadcasts in one tick both pass the snapshot test against the
+    /// anger held then, and the farther second offer must not displace the
+    /// nearer first.
+    PiglinAngerTarget {
+        mob: u32,
+        target: Who,
+        player: Option<u32>,
+    },
     /// `StartHuntingHoglin` for a nearby adult piglin: it takes the hoglin as
     /// its anger target (when it has none) and starts its `HUNTED_RECENTLY` wait.
     HuntHoglin {
@@ -2828,7 +2841,8 @@ impl MobEvent {
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
             | Self::IronGolemHit { target, .. }
-            | Self::SetTarget { target, .. } => *target == Who::Player,
+            | Self::SetTarget { target, .. }
+            | Self::PiglinAngerTarget { target, .. } => *target == Who::Player,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,
                 crate::projectiles::ProjectileKind::ShulkerBullet {
