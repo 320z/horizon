@@ -1164,8 +1164,8 @@ public final class VanillaMobAiOracle {
                 var mainCharged = mainHand.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
                 var offCharged = offHand.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
                 sb.append("\tcrossbow ")
-                    .append(mainCharged == null ? 0 : mainCharged.projectiles().size()).append(' ')
-                    .append(offCharged == null ? 0 : offCharged.projectiles().size());
+                    .append(mainCharged == null ? 0 : mainCharged.size()).append(' ')
+                    .append(offCharged == null ? 0 : offCharged.size());
             }
             if (m instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
                 // Flags (roll 2, stung 4, nectar 8), anger left, ticks without nectar, flower cooldown, flower.
