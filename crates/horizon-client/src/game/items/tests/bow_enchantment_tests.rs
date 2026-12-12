@@ -119,7 +119,8 @@ fn a_multishot_bow_fires_three_arrows_ten_degrees_apart() {
 fn an_infinity_bow_fires_without_using_an_arrow() {
     use horizon_client::arrows::Pickup;
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-    let mut game = game_with_player(&root);
+    let mut resources = None;
+    let mut game = game_with_player(&root, &mut resources);
     game.creative = false;
     let mut bow = ItemStack::new("minecraft:bow", 1);
     bow.enchant("minecraft:infinity", 1);
