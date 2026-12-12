@@ -129,3 +129,77 @@ fn a_renamed_painting_drops_its_item_under_its_name() {
     assert!(game.break_painting(0, true));
     assert_eq!(dropped_name(&game), None, "an unnamed painting");
 }
+
+/// Sets (or clears) the painting's saved `Invulnerable` flag in place,
+/// keeping the rest of its saved data (its `CustomName`).
+fn set_invulnerable(game: &mut Game<'static>, id: u32, on: bool) {
+    let mut raw = game
+        .persist
+        .raw
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| Tag::Compound(Default::default()));
+    if let Tag::Compound(map) = &mut raw {
+        if on {
+            map.insert("Invulnerable".into(), Tag::Byte(1));
+        } else {
+            map.remove(&"Invulnerable".into());
+        }
+    }
+    game.persist.raw.insert(id, raw);
+}
+
+/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a blast
+/// of a saved-`Invulnerable` painting; unflagged, the same blast breaks it.
+#[test]
+#[ignore = "daily"]
+fn an_invulnerable_painting_survives_a_blast() {
+    let mut game = game();
+    hang(&mut game, &named_stack());
+    let id = game.paintings[0].id;
+    set_invulnerable(&mut game, id, true);
+    let (lo, hi) = game.paintings[0].bounds();
+    let centre = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+    game.server_explode(
+        centre,
+        2.0,
+        super::super::explosion::BlockInteraction::Keep,
+        false,
+    )
+    .unwrap();
+    assert_eq!(game.paintings.len(), 1, "the blast leaves it");
+    assert!(game.dropped.is_empty(), "and drops nothing");
+
+    set_invulnerable(&mut game, id, false);
+    game.server_explode(
+        centre,
+        2.0,
+        super::super::explosion::BlockInteraction::Keep,
+        false,
+    )
+    .unwrap();
+    assert!(game.paintings.is_empty(), "unflagged, the blast breaks it");
+    assert_eq!(
+        dropped_name(&game).as_deref(),
+        Some("Mona"),
+        "and drops it named"
+    );
+}
+
+/// `Entity.checkBelowWorld`: a painting more than 64 blocks under the level
+/// floor is discarded silently on the next tick, without waiting for the
+/// 100-tick check and without dropping.
+#[test]
+#[ignore = "daily"]
+fn a_painting_below_the_world_is_discarded_without_a_drop() {
+    let mut game = game();
+    hang(&mut game, &named_stack());
+    // The overworld's floor is -64, so the line is -128.
+    game.paintings[0].pos[1] = -200;
+    game.tick_paintings();
+    assert!(
+        game.paintings.is_empty(),
+        "below the line it is gone at once"
+    );
+    assert!(game.dropped.is_empty(), "and no drop");
+}

@@ -570,19 +570,37 @@ impl Game<'_> {
     /// gives way to a creative player's shot (`canHurtWhenFixed`), and then
     /// breaks whole (`BlockAttachedEntity.hurtServer`). `creative`: that player
     /// has infinite materials. False when the frame refused the hit.
-    pub(super) fn projectile_hurts_frame(
+    pub(super) fn projectile_hurts_frame_from(
         &mut self,
         id: u32,
-        by_player: bool,
+        source: Option<super::commands::Target>,
         creative: bool,
+        damage_type: &str,
     ) -> bool {
+        use super::commands::Target;
         let Some(i) = self.item_frames.iter().position(|f| f.id == id) else {
             return false;
         };
+        // `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses the hit.
+        if self.saved_refuses_damage(id, damage_type, creative) {
+            return false;
+        }
         let fixed = self.item_frames[i].fixed;
         if fixed && !creative {
             return false;
         }
+        // `BlockAttachedEntity.hurtServer`: without `mobGriefing` a mob's hit
+        // is refused when the frame itself would break, not when only its
+        // item comes out (`ItemFrame.dropItem` before the super call).
+        let mob_refused = !self
+            .ui
+            .rules
+            .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
+            && matches!(source, Some(Target::Mob(_)));
+        if mob_refused && (fixed || self.item_frames[i].item.is_none()) {
+            return false;
+        }
+        let by_player = matches!(source, Some(Target::Player | Target::Guest(_)));
         self.hit_frame(i, by_player, creative, fixed);
         true
     }
@@ -769,13 +787,20 @@ impl Game<'_> {
                 i += 1;
                 continue;
             }
+            // `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses
+            // the blast unless it is a creative player's or bypasses it.
+            if self.saved_refuses_damage(self.item_frames[i].id, self.blast_damage_type(), creative)
+            {
+                i += 1;
+                continue;
+            }
             let gone = if self.item_frames[i].fixed {
                 if !creative {
                     i += 1;
                     continue;
                 }
                 // A fixed frame breaks whole and drops neither itself nor its
-                // item, as on the projectile path (`projectile_hurts_frame`).
+                // item, as on the projectile path (`projectile_hurts_frame_from`).
                 let before = self.item_frames.len();
                 self.hit_frame(i, true, true, true);
                 self.item_frames.len() < before
@@ -828,6 +853,16 @@ impl Game<'_> {
             let at = center(&self.item_frames[i]);
             if !ticking(at[0].floor() as i32, at[2].floor() as i32) {
                 i += 1;
+                continue;
+            }
+            // `Entity.checkBelowWorld`: discarded silently every tick, before
+            // the 100-tick survival check below (no drop, no sound).
+            if at[1] < self.world.below_world_y() {
+                let f = self.item_frames.remove(i);
+                self.world.modified.insert((f.pos[0] >> 4, f.pos[2] >> 4));
+                if f.item.is_some() {
+                    self.frame_output_changed(f.pos);
+                }
                 continue;
             }
             self.item_frames[i].check_interval = self.item_frames[i].check_interval.wrapping_add(1);
@@ -1610,6 +1645,76 @@ mod game_event_tests {
                 "{case}: a fixed frame drops nothing"
             );
         }
+    }
+
+    /// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a
+    /// blast of a saved-`Invulnerable` frame (item included), unless the
+    /// blast is a creative player's.
+    #[test]
+    #[ignore = "daily"]
+    fn an_invulnerable_frame_survives_a_blast() {
+        use horizon_core::nbt::Tag;
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        let feet = Vec3::new(0.5, 70.0, -1.0);
+        game.player =
+            Some(horizon_client::motion::PlayerMotion::new(game.motion, feet).expect("a player"));
+        game.player.as_mut().expect("a player").entity_id = 1;
+        let me = game.own_entity_id() as u32;
+        game.item_frames.clear();
+        game.item_frames.extend([frame(
+            1,
+            [0, 64, 1],
+            Some(ItemStack::new("minecraft:stick", 1)),
+        )]);
+        game.persist
+            .raw
+            .insert(1, Tag::compound([("Invulnerable", Tag::Byte(1))]));
+        game.combat = Default::default();
+        game.explosion_breaks_frames(
+            [0.5, 64.5, 1.0],
+            2.0,
+            super::super::explosion::BlockInteraction::Keep,
+        );
+        assert_eq!(game.item_frames.len(), 1, "the blast leaves it");
+        assert!(game.item_frames[0].item.is_some(), "its item stays in it");
+        assert!(game.dropped.is_empty(), "and nothing drops");
+
+        // A creative player's blast passes `isInvulnerableToBase`.
+        game.creative = true;
+        game.combat.blast_owner = Some((me, horizon_client::text::Text::literal("Steve")));
+        game.combat.blast_owner_player = true;
+        game.explosion_breaks_frames(
+            [0.5, 64.5, 1.0],
+            2.0,
+            super::super::explosion::BlockInteraction::Keep,
+        );
+        assert!(game.item_frames.is_empty(), "a creative blast breaks it");
+        assert_eq!(game.dropped.len(), 2, "frame and item drop");
+    }
+
+    /// `Entity.checkBelowWorld`: a frame more than 64 blocks under the level
+    /// floor is discarded silently on the next tick, without waiting for the
+    /// 100-tick check, without dropping and without a game event.
+    #[test]
+    #[ignore = "daily"]
+    fn a_frame_below_the_world_is_discarded_without_a_drop() {
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.item_frames.clear();
+        game.item_frames.extend([frame(
+            1,
+            [0, -200, 1],
+            Some(ItemStack::new("minecraft:stick", 1)),
+        )]);
+        reset();
+        game.tick_item_frames();
+        assert!(
+            game.item_frames.is_empty(),
+            "below the line it is gone at once"
+        );
+        assert!(game.dropped.is_empty(), "and no drop");
+        assert_eq!(posted(), [], "no game event");
     }
 }
 

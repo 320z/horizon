@@ -218,3 +218,91 @@ fn a_cushion_that_loses_its_support_is_discarded_silently() {
     assert_eq!(game.dropped.len(), 1, "it still drops its item");
     assert_eq!(game.dropped[0].stack.custom_name().as_deref(), Some("Seat"));
 }
+
+/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a blast
+/// and a fire hurt of a saved-`Invulnerable` cushion, unless the blast is a
+/// creative player's.
+#[test]
+#[ignore = "daily"]
+fn an_invulnerable_cushion_survives_a_blast_and_a_fire() {
+    let mut game = game();
+    game.creative = true;
+    assert!(game.place_cushion(&top_hit(), &named_stack()));
+    let id = game.cushions[0].id;
+    game.persist
+        .raw
+        .insert(id, Tag::compound([("Invulnerable", Tag::Byte(1))]));
+    game.creative = false;
+    game.combat = Default::default();
+    game.server_explode(
+        [4.5, 200.5, 4.5],
+        2.0,
+        super::super::explosion::BlockInteraction::Keep,
+        false,
+    )
+    .unwrap();
+    assert_eq!(game.cushions.len(), 1, "the blast leaves it");
+    assert!(game.dropped.is_empty(), "and drops nothing");
+
+    assert!(game.run_command("setblock 4 200 4 minecraft:fire"));
+    game.cushions[0].check_interval = 100;
+    game.tick_cushions();
+    assert_eq!(game.cushions.len(), 1, "the fire leaves it");
+    assert!(game.dropped.is_empty(), "and still drops nothing");
+    assert!(game.run_command("setblock 4 200 4 air strict"));
+
+    // Without the flag the same fire breaks it, as an ordinary cushion's does.
+    game.persist.raw.remove(&id);
+    assert!(game.run_command("setblock 4 200 4 minecraft:fire"));
+    game.cushions[0].check_interval = 100;
+    game.tick_cushions();
+    assert!(game.cushions.is_empty(), "unflagged, the fire breaks it");
+    assert_eq!(game.dropped.len(), 1, "and drops its item");
+
+    // A creative player's blast passes `isInvulnerableToBase`.
+    assert!(game.run_command("setblock 4 200 4 air strict"));
+    game.dropped.clear();
+    assert!(game.place_cushion(&top_hit(), &named_stack()));
+    let id = game.cushions[0].id;
+    game.persist
+        .raw
+        .insert(id, Tag::compound([("Invulnerable", Tag::Byte(1))]));
+    game.creative = true;
+    game.combat = Default::default();
+    game.combat.blast_owner = Some((1, Text::literal("Steve")));
+    game.combat.blast_owner_player = true;
+    game.server_explode(
+        [4.5, 200.5, 4.5],
+        2.0,
+        super::super::explosion::BlockInteraction::Keep,
+        false,
+    )
+    .unwrap();
+    assert!(game.cushions.is_empty(), "a creative blast breaks it");
+    assert!(game.dropped.is_empty(), "a creative blast drops nothing");
+}
+
+/// `Entity.checkBelowWorld`: a cushion more than 64 blocks under the level
+/// floor is discarded silently on the next tick, without waiting for the
+/// 100-tick check and without dropping; one on the line stays.
+#[test]
+#[ignore = "daily"]
+fn a_cushion_below_the_world_is_discarded_without_a_drop() {
+    let mut game = game();
+    game.creative = true;
+    assert!(game.place_cushion(&top_hit(), &named_stack()));
+    // The overworld's floor is -64, so the line is -128.
+    game.cushions[0].position.y = -128.0;
+    game.cushions[0].pos[1] = -128;
+    game.tick_cushions();
+    assert_eq!(game.cushions.len(), 1, "on the line it stays");
+    game.cushions[0].position.y = -128.5;
+    capture();
+    game.tick_cushions();
+    assert!(
+        game.cushions.is_empty(),
+        "below the line it is gone at once"
+    );
+    assert_eq!(events(), [], "no game event");
+    assert!(game.dropped.is_empty(), "and no drop");
+}
