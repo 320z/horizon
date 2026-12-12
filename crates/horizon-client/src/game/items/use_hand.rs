@@ -648,8 +648,17 @@ impl Game<'_> {
             self.sculk_prepare();
             self.with_level(|b, level, ticks| b.place_block(level, ticks, &ctx))
         };
+        let too_high = match outcome {
+            PlaceOutcome::FailedTooHigh { limit } => Some(limit),
+            _ => None,
+        };
         let PlaceOutcome::Placed { pos, state } = outcome else {
             self.process_level_events()?;
+            // `ScaffoldingBlockItem.updatePlacementContext`:
+            // `sendBuildLimitMessage(true, maxY)` as the walk stepped out.
+            if let Some(limit) = too_high {
+                self.build_limit_overlay(limit);
+            }
             // BlockItem.useOn: a consumable that could not be placed is used,
             // which ItemStack.useOn counts as a use of the item.
             if self.start_eating(&info) {
@@ -885,12 +894,11 @@ impl Game<'_> {
         // AbstractArrow(type, owner, level, ...): getEyeY() - 0.1F, widened.
         let p = Vec3::new(eye[0], eye[1] - f64::from(0.1_f32), eye[2]);
         let ammo = ammo.stack;
-        let (power_bonus, infinity) = self.bow_enchantments(&ammo.item);
         let effect = dispenser::tipped_effect(&ammo).or_else(|| {
             (&*ammo.item == "minecraft:spectral_arrow").then_some(("minecraft:glowing", 200))
         });
         let kind = horizon_client::projectiles::ProjectileKind::Arrow {
-            base_damage: 2.0 + power_bonus,
+            base_damage: 2.0,
             critical: power >= 1.0,
             effect,
         };
@@ -898,20 +906,37 @@ impl Game<'_> {
         // how many arrows leave and how far apart they fan (Multishot: two more
         // arrows, ten degrees of spread).
         let (count, spread) = self.bow_volley(stack);
+        // `useAmmo` for the first drawn arrow: `processAmmoUse` over 1 (0 for
+        // creative, whose materials are infinite), never for the rest. Over
+        // the stack's count it draws nothing; 0 draws an intangible arrow.
+        let ammo_use = if self.creative || count == 0 {
+            0
+        } else {
+            self.process_ammo_use(stack, &ammo.item)
+        };
+        let ammo_count = i32::try_from(ammo.count).unwrap_or(i32::MAX);
+        let first_empty = ammo_use < 0 || ammo_use > ammo_count;
+        let mut drawn: Vec<bool> = Vec::with_capacity(count);
+        if count > 0 && !first_empty {
+            drawn.push(ammo_use == 0);
+        }
+        drawn.extend(std::iter::repeat_n(true, count.saturating_sub(1)));
         let (velocity, on_ground) = self.player.as_ref().map_or((Vec3::ZERO, true), |pl| {
             (self.known_player_movement(), pl.ground.on_ground)
         });
         // ProjectileWeaponItem.shoot: an odd count is centred on the view, the
         // arrows alternate either side of it, `direction` flipping per arrow.
-        // A count of 0 draws nothing and vanilla skips `shoot` altogether.
-        let step = if count <= 1 {
+        // The fan is over the drawn arrows: a count of 0 draws nothing and
+        // vanilla skips `shoot` altogether.
+        let drawn_count = drawn.len();
+        let step = if drawn_count <= 1 {
             0.0
         } else {
-            2.0 * spread / (count - 1) as f32
+            2.0 * spread / (drawn_count - 1) as f32
         };
-        let offset = (count.saturating_sub(1) % 2) as f32 * step / 2.0;
+        let offset = (drawn_count.saturating_sub(1) % 2) as f32 * step / 2.0;
         let mut direction = 1.0f32;
-        for index in 0..count {
+        for (index, intangible) in drawn.into_iter().enumerate() {
             let angle = offset + direction * index.div_ceil(2) as f32 * step;
             direction = -direction;
             let mut arrow = horizon_client::projectiles::Projectile::new(
@@ -921,15 +946,13 @@ impl Game<'_> {
             );
             // AbstractArrow's constructor asks the weapon for its piercing count.
             let pierce = self.bow_pierce(stack, &ammo);
-            // ProjectileWeaponItem.useAmmo: creative and Infinity draw without
-            // using the ammo, so the arrow is CREATIVE_ONLY, and only the first
-            // of a volley is the player's to take; else setOwner(player) lets
-            // it be picked up.
+            // ProjectileWeaponItem.useAmmo: an amount of 0 (creative, or
+            // Infinity's `ammo_use` set 0 for this ammo) draws the arrow
+            // intangible, so it is CREATIVE_ONLY; the extra arrows of a
+            // volley are forced infinite the same way. Only a tangible first
+            // arrow is the player's to take.
             if let Some(a) = arrow.arrow.as_mut() {
-                a.set_item(&horizon_client::arrows::drawn_ammo(
-                    &ammo,
-                    self.creative || infinity || index > 0,
-                ));
+                a.set_item(&horizon_client::arrows::drawn_ammo(&ammo, intangible));
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
                 a.fired_from_weapon = weapon.clone();
                 a.pierce = pierce;
@@ -972,16 +995,18 @@ impl Game<'_> {
         self.audio
             .play("minecraft:entity.arrow.shoot", Some(feet), 1.0, pitch);
         self.award_stat("used", "minecraft:bow", 1);
-        // useAmmo takes one arrow for the first drawn projectile and none for
-        // the rest, and none at all when the weapon draws none.
-        if count > 0
-            && !self.creative
-            && !infinity
+        // useAmmo splits the amount `processAmmoUse` left from the ammo stack
+        // for the first drawn projectile, and nothing for the rest: a 0
+        // (creative, Infinity) splits nothing, and an amount over the stack
+        // drew no first arrow and split nothing either.
+        if !self.creative
+            && ammo_use > 0
+            && !first_empty
             && let Some(i) = arrow_slot
         {
             let cell = self.stack_in_mut(i);
             if let Some(s) = cell.as_mut() {
-                s.count -= 1;
+                s.count = s.count.saturating_sub(ammo_use as u32);
                 if s.count == 0 {
                     *cell = None;
                 }

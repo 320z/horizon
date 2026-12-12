@@ -131,6 +131,37 @@ fn a_multishot_bow_fires_three_arrows_ten_degrees_apart() {
     }
 }
 
+/// `EnchantmentHelper.processAmmoUse` through `useAmmo`: Infinity's
+/// `ammo_use` set 0 for a plain arrow draws it intangible and uses no arrow
+/// from the stack, in survival.
+#[test]
+#[ignore = "daily"]
+fn an_infinity_bow_fires_without_using_an_arrow() {
+    use horizon_client::arrows::Pickup;
+    let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let mut game = game_with_player(&root);
+    game.creative = false;
+    let mut bow = ItemStack::new("minecraft:bow", 1);
+    bow.enchant("minecraft:infinity", 1);
+    *game.held_mut() = Some(bow);
+    game.inventory[9] = Some(ItemStack::new("minecraft:arrow", 1));
+    let bow = game.held().unwrap().clone();
+    let before = game.creatures.projectiles.len();
+    game.release_bow(&bow, 20);
+    let arrows = &game.creatures.projectiles[before..];
+    assert_eq!(arrows.len(), 1, "one arrow is shot");
+    assert_eq!(
+        game.inventory[9].as_ref().map(|s| s.count),
+        Some(1),
+        "Infinity uses no arrow"
+    );
+    assert_eq!(
+        arrows[0].arrow.as_ref().expect("an arrow").pickup,
+        Pickup::CreativeOnly,
+        "the drawn arrow is intangible"
+    );
+}
+
 /// `ProjectileWeaponItem.ARROW_ONLY` is `itemStack.is(ItemTags.ARROWS)`: an
 /// item a data pack adds to `#minecraft:arrows` is bow and crossbow ammunition.
 /// Before, `is_arrow` listed the three vanilla ids.

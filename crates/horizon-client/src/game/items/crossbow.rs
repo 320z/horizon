@@ -334,21 +334,46 @@ impl Game<'_> {
             if shots <= 0 {
                 return;
             }
-            if !self.creative
+            // `ProjectileWeaponItem.draw`'s `useAmmo` for the first loaded
+            // projectile: `processAmmoUse` over 1 (0 for creative), never for
+            // the extra multishot ones. Over the ammo stack's count the first
+            // draws nothing; 0 draws it intangible and uses no ammo.
+            let ammo_use = if self.creative {
+                0
+            } else {
+                self.process_ammo_use(stack, &ammo.stack.item)
+            };
+            let ammo_count = i32::try_from(ammo.stack.count).unwrap_or(i32::MAX);
+            let first_empty = ammo_use < 0 || ammo_use > ammo_count;
+            if ammo_use > 0
+                && !first_empty
                 && let Some(i) = ammo.slot
             {
                 let cell = self.stack_in_mut(i);
                 if let Some(s) = cell.as_mut() {
-                    s.count -= 1;
+                    s.count = s.count.saturating_sub(ammo_use as u32);
                     if s.count == 0 {
                         *cell = None;
                     }
                 }
             }
             let ammo = ammo.stack;
-            // useAmmo: the extra multishot arrows and creative's are intangible.
-            let drawn = (0..shots)
-                .map(|i| horizon_client::arrows::drawn_ammo(&ammo, self.creative || i > 0))
+            let mut intangible = Vec::with_capacity(shots as usize);
+            if !first_empty {
+                intangible.push(ammo_use == 0);
+            }
+            intangible.extend(std::iter::repeat_n(
+                true,
+                (shots as usize).saturating_sub(1),
+            ));
+            if intangible.is_empty() {
+                // `tryLoadProjectiles`: an empty draw loads nothing and the
+                // end sound does not play.
+                return;
+            }
+            let drawn = intangible
+                .into_iter()
+                .map(|intangible| horizon_client::arrows::drawn_ammo(&ammo, intangible))
                 .collect();
             if let Some(bow) = self.stack_in_mut(slot).as_mut() {
                 bow.data_mut().charged = drawn;
@@ -804,5 +829,54 @@ mod tests {
         );
         inventory[7] = None;
         assert_eq!(slot("minecraft:bow", &None, &inventory), None);
+    }
+
+    /// `ProjectileWeaponItem.draw`'s `useAmmo` at load: the crossbow's
+    /// `ammo_use` decides the first loaded arrow. Infinity's set 0 loads it
+    /// intangible and uses no arrow; without it, loading uses one tangible
+    /// arrow.
+    #[test]
+    #[ignore = "daily"]
+    fn crossbow_loading_uses_the_ammo_use_amount() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let mut resources = None;
+        let (mut game, _) = game_with_player(&mut resources, &root);
+        game.creative = false;
+        let load = |game: &mut Game<'_>, infinity: bool| {
+            let mut crossbow = ItemStack::new(CROSSBOW, 1);
+            if infinity {
+                crossbow.enchant("minecraft:infinity", 1);
+            }
+            *game.held_mut() = Some(crossbow.clone());
+            game.inventory[9] = Some(ItemStack::new(ARROW, 2));
+            if game.use_crossbow(&crossbow) {
+                game.tick_crossbow(game.selected, 30, &crossbow);
+            }
+            let charged = game
+                .held()
+                .and_then(|held| held.data())
+                .map(|d| d.charged.clone())
+                .unwrap_or_default();
+            let arrows = game.inventory[9].as_ref().map(|s| s.count);
+            (charged, arrows)
+        };
+        let (charged, arrows) = load(&mut game, true);
+        assert_eq!(arrows, Some(2), "Infinity loads without using an arrow");
+        assert_eq!(charged.len(), 1, "one arrow is loaded");
+        assert!(
+            charged[0]
+                .data()
+                .is_some_and(|d| d.other(horizon_client::arrows::INTANGIBLE).is_some()),
+            "the loaded arrow is intangible"
+        );
+        let (charged, arrows) = load(&mut game, false);
+        assert_eq!(arrows, Some(1), "a plain crossbow uses one arrow to load");
+        assert_eq!(charged.len(), 1);
+        assert!(
+            charged[0]
+                .data()
+                .is_none_or(|d| d.other(horizon_client::arrows::INTANGIBLE).is_none()),
+            "the loaded arrow is tangible"
+        );
     }
 }

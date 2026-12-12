@@ -235,7 +235,8 @@ impl Game<'_> {
                 horizon_world::level::PlaceOutcome::Placed { pos, .. } => {
                     Some((pos, level.changed.into_iter().collect()))
                 }
-                horizon_world::level::PlaceOutcome::Failed => None,
+                horizon_world::level::PlaceOutcome::Failed
+                | horizon_world::level::PlaceOutcome::FailedTooHigh { .. } => None,
             }
         })
     }

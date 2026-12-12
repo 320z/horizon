@@ -298,13 +298,18 @@ impl Game<'_> {
             return;
         };
         let amount = self.wear(&held, amount);
-        let max = self.trident_max_damage(&held);
-        if amount == 0 || max == 0 {
+        // `hurtWithoutBreaking` only wears a damageable stack, to at most
+        // its (possibly overridden) maximum less one.
+        if amount == 0 || !horizon_client::stations::is_damageable(world_items!(self), &held) {
+            return;
+        }
+        let max = horizon_client::stations::max_damage(world_items!(self), &held);
+        if max <= 0 {
             return;
         }
         self.edit_block_use_stack(|slot| {
             if let Some(stack) = slot.as_mut() {
-                stack.damage = (stack.damage + amount).min(max - 1);
+                stack.damage = (stack.damage + amount).min((max - 1) as u32);
             }
         });
     }
