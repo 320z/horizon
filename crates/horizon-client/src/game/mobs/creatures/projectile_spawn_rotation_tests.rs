@@ -6,7 +6,10 @@ use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 
 /// The first seed whose level random opens with a roll satisfying `opens`.
-fn seed_opening_with(game: &Game<'_>, opens: impl Fn(&mut horizon_core::random::LevelRandom) -> bool) -> i64 {
+fn seed_opening_with(
+    game: &Game<'_>,
+    opens: impl Fn(&mut horizon_core::random::LevelRandom) -> bool,
+) -> i64 {
     for seed in 0..10_000i64 {
         let mut probe = game.world.random.clone();
         probe.set_seed(seed);
@@ -27,11 +30,7 @@ fn an_egg_chick_faces_the_way_the_egg_flew() {
             r.next_int_bound(8).unwrap_or(1) == 0 && r.next_int_bound(32).unwrap_or(0) != 0
         });
         game.world.random.set_seed(seed);
-        let mut egg = Projectile::new(
-            ProjectileKind::Egg,
-            Vec3::new(6.0, 75.0, 6.0),
-            None,
-        );
+        let mut egg = Projectile::new(ProjectileKind::Egg, Vec3::new(6.0, 75.0, 6.0), None);
         egg.yaw = 123.0;
         egg.previous_yaw = 123.0;
         game.projectile_hit(
@@ -90,7 +89,7 @@ fn a_pearl_endermite_snaps_to_the_throwers_rotation() {
             .iter()
             .find(|m| m.kind.id == "minecraft:endermite")
             .expect("the pearl left an endermite");
-        assert_eq!(mite.position, from, "the mite stands where the thrower stood");
+        assert_eq!(mite.position, from);
         assert_eq!(mite.yaw, -42.5, "the mite takes the thrower's yaw");
         assert_eq!(mite.body_yaw, -42.5);
         assert_eq!(mite.head_yaw, -42.5);
