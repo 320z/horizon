@@ -1055,7 +1055,7 @@ struct GameHands<'g, 'a> {
     error: Option<Box<dyn std::error::Error>>,
 }
 impl GameHands<'_, '_> {
-    /// The main-hand item's `kinetic_weapon` and `piercing_weapon`, a spear's.
+    /// The main-hand spear's `kinetic_weapon`.
     fn attack_kinetic(&self) -> Option<horizon_client::spear::Kinetic> {
         self.game
             .held()
@@ -1133,7 +1133,18 @@ impl HandWorld for GameHands<'_, '_> {
         self.game.cannot_attack_with_item(ticker, 0)
     }
     fn piercing_weapon(&mut self) -> bool {
-        self.attack_kinetic().is_some()
+        // `getItemInHand(MAIN_HAND).has(PIERCING_WEAPON)`: the held stack's
+        // component, its item's defaults included — a spear that lost the
+        // component (or another stack that gained it) through /item takes
+        // the other path, as vanilla re-reads it.
+        self.game.held().is_some_and(|stack| {
+            self.game
+                .pack
+                .item_renderer
+                .models
+                .components_view(&horizon_client::item_render::stack_view_shared(stack))
+                .contains_key("minecraft:piercing_weapon")
+        })
     }
     fn attack_animation(&mut self) -> SwingAnimation {
         self.attack_kinetic()
@@ -1341,6 +1352,50 @@ mod tests {
         let c = (1, stack("minecraft:torch", 5, 0));
         assert!(!shows_held_stack(&a, &c, false));
         assert!(shows_held_stack(&(0, None), &(OFFHAND, None), true));
+    }
+
+    /// `Minecraft.startAttack`/`continueAttack`: the guard is the held
+    /// stack's `piercing_weapon` component, not the spear item table — a
+    /// spear that lost the component attacks normally, and a stick that
+    /// gained it through /item takes the piercing path.
+    #[test]
+    #[ignore = "daily"]
+    fn piercing_follows_the_component_not_the_spear_table() {
+        use horizon_core::nbt::Tag;
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let piercing = |game: &mut Game<'_>| {
+            let mut hands = GameHands { game, error: None };
+            hands.piercing_weapon()
+        };
+        let hold = |game: &mut Game<'_>, stack: ItemStack| {
+            game.inventory[game.selected] = Some(stack);
+        };
+        // A spear carries the component by default.
+        hold(&mut game, ItemStack::new("minecraft:iron_spear", 1));
+        assert!(piercing(&mut game), "a plain spear pierces");
+        // The same spear with the component removed does not.
+        let mut removed = ItemStack::new("minecraft:iron_spear", 1);
+        removed.data_mut().set_other(
+            "!minecraft:piercing_weapon",
+            Some(Tag::Compound(Default::default())),
+        );
+        hold(&mut game, removed);
+        assert!(
+            !piercing(&mut game),
+            "a spear without the component does not"
+        );
+        // A stick has neither the component nor a spear's kinetic weapon.
+        hold(&mut game, ItemStack::new("minecraft:stick", 1));
+        assert!(!piercing(&mut game), "a plain stick does not");
+        // The stick with the component patched on pierces.
+        let mut added = ItemStack::new("minecraft:stick", 1);
+        added.data_mut().set_other(
+            "minecraft:piercing_weapon",
+            Some(Tag::Compound(Default::default())),
+        );
+        hold(&mut game, added);
+        assert!(piercing(&mut game), "a stick with the component pierces");
     }
 
     #[test]

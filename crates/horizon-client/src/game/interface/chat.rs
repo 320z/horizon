@@ -1236,9 +1236,18 @@ impl Game<'_> {
         );
         button
     }
-    /// `Minecraft.computeChatAbilities` from the Chat option.
+    /// `Minecraft.computeChatAbilities`: the Chat option, plus the launcher
+    /// and profile restrictions on a multiplayer server. Horizon parses no
+    /// `--disableChat` launcher flag, so chat is launcher-allowed (as
+    /// `allowsMultiplayer` reads without the `--disableMultiplayer` flag);
+    /// the profile's `CHAT_ALLOWED` comes from the fetched account status.
     pub(super) fn chat_abilities(&self) -> ChatAbilities {
-        ChatAbilities::new(ChatVisibility::from_option(self.settings.chat_visibility))
+        ChatAbilities::compute(
+            ChatVisibility::from_option(self.settings.chat_visibility),
+            self.is_multiplayer_server(),
+            true,
+            horizon_client::social::chat_allowed(),
+        )
     }
     /// A chat message from the game (ChatComponent.addServerSystemMessage).
     pub(super) fn system_message(&mut self, text: Text) {
@@ -2575,6 +2584,57 @@ const LINK_COPY: usize = 1;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Minecraft.computeChatAbilities`: a profile without `CHAT_ALLOWED`
+    /// (landed through the fetched account status) takes the chat and
+    /// player messages on a multiplayer server — commands and system
+    /// messages stay — and does not apply in a single-player world. The
+    /// account status and the social flags are process-wide, so the test
+    /// runs alone in its process.
+    #[test]
+    #[ignore = "daily"]
+    fn a_profile_without_chat_is_restricted_only_on_a_multiplayer_server() {
+        crate::game::in_own_process(
+            "game::chat::tests::a_profile_without_chat_is_restricted_only_on_a_multiplayer_server",
+            a_profile_without_chat_is_restricted_only_on_a_multiplayer_server_isolated,
+        );
+    }
+
+    fn a_profile_without_chat_is_restricted_only_on_a_multiplayer_server_isolated() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let was_allowed = horizon_client::social::chat_allowed();
+            horizon_client::social::set_chat_allowed(true);
+            crate::title::set_account_status_for_test(horizon_client::ban_notice::AccountStatus {
+                properties: horizon_client::ban_notice::UserProperties {
+                    chat_allowed: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            crate::title::apply_fetched_account_properties();
+            crate::title::clear_account_status_for_test();
+            assert!(
+                !horizon_client::social::chat_allowed(),
+                "the fetched status landed the profile flag"
+            );
+            // No server: the profile restriction does not apply.
+            assert!(
+                game.chat_abilities().allows("hi"),
+                "single player: chat open"
+            );
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "ProfileChat").unwrap();
+            let abilities = game.chat_abilities();
+            assert!(!abilities.send_messages, "the profile takes the chat");
+            assert!(!abilities.receive_player_messages);
+            assert!(abilities.send_commands, "commands stay");
+            assert!(abilities.receive_system_messages, "system messages stay");
+            horizon_client::social::set_chat_allowed(true);
+            let abilities = game.chat_abilities();
+            assert!(abilities.send_messages && abilities.receive_player_messages);
+            horizon_client::social::set_chat_allowed(was_allowed);
+        });
+    }
 
     #[test]
     fn a_typed_profiler_is_the_clients_unless_the_server_owns_the_name() {
