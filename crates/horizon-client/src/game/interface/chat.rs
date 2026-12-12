@@ -1249,6 +1249,14 @@ impl Game<'_> {
             horizon_client::social::chat_allowed(),
         )
     }
+    /// `LocalPlayer.refreshChatAbilities`: the chat widget shows what the
+    /// abilities allow now. A fetched profile flag landing mid-session
+    /// reaches the receiving filter at once, not only at the next
+    /// `apply_settings`; `set_abilities` no-ops while they are unchanged.
+    pub(super) fn refresh_chat_abilities(&mut self) {
+        let abilities = self.chat_abilities();
+        self.ui.chat.set_abilities(&self.gui.atlas.font, abilities);
+    }
     /// A chat message from the game (ChatComponent.addServerSystemMessage).
     pub(super) fn system_message(&mut self, text: Text) {
         if let Some(capture) = self.chat_capture.as_mut() {
@@ -2632,6 +2640,24 @@ mod tests {
             horizon_client::social::set_chat_allowed(true);
             let abilities = game.chat_abilities();
             assert!(abilities.send_messages && abilities.receive_player_messages);
+            // The widget caches the abilities from the connect: the flag
+            // changing mid-session reaches its receiving filter only on a
+            // refresh, which the account-fetch polls now make.
+            game.refresh_chat_abilities();
+            assert!(
+                game.ui.chat.shows(ChatSource::Player),
+                "the refresh shows player messages again"
+            );
+            horizon_client::social::set_chat_allowed(false);
+            game.refresh_chat_abilities();
+            assert!(
+                !game.ui.chat.shows(ChatSource::Player),
+                "the refresh hides them when the profile flag lands"
+            );
+            assert!(
+                game.ui.chat.shows(ChatSource::Server),
+                "system messages stay"
+            );
             horizon_client::social::set_chat_allowed(was_allowed);
         });
     }

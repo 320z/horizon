@@ -1137,14 +1137,7 @@ impl HandWorld for GameHands<'_, '_> {
         // component, its item's defaults included — a spear that lost the
         // component (or another stack that gained it) through /item takes
         // the other path, as vanilla re-reads it.
-        self.game.held().is_some_and(|stack| {
-            self.game
-                .pack
-                .item_renderer
-                .models
-                .components_view(&horizon_client::item_render::stack_view_shared(stack))
-                .contains_key("minecraft:piercing_weapon")
-        })
+        self.game.holds_piercing_weapon()
     }
     fn attack_animation(&mut self) -> SwingAnimation {
         self.attack_kinetic()
