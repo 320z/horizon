@@ -862,6 +862,7 @@ impl Game<'_> {
                 None => {
                     let mut slot_after = None;
                     let mut sound = None;
+                    let mut restore = false;
                     if let Some(mut stack) = contents.remove_one(items) {
                         let (ok, cap) = self.slot_rules(slot, &stack);
                         if ok {
@@ -875,11 +876,21 @@ impl Game<'_> {
                         if stack.count > 0 {
                             let fits = fits_inside_container_items(&self.loop_context, &stack);
                             contents.try_insert(items, &mut stack, fits);
+                            if stack.count > 0 {
+                                // The rest refused to go back inside (a mod
+                                // part now refuses this kind inside container
+                                // items): keep the bundle as it was, and the
+                                // slot empty, instead of losing the rest.
+                                restore = true;
+                                slot_after = None;
+                            }
                         } else {
                             sound = Some(REMOVE_ONE);
                         }
                     }
-                    contents.store(&mut bundle);
+                    if !restore {
+                        contents.store(&mut bundle);
+                    }
                     *self.slot_mut(slot) = slot_after;
                     self.carried = Some(bundle);
                     sound.unwrap_or("")

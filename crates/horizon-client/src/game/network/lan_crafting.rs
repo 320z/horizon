@@ -1387,6 +1387,11 @@ impl Game<'_> {
                     for &s in changed.iter().filter(|&&s| s >= 10) {
                         g.menu_sent[s - 1] = menu.slot(s).cloned();
                     }
+                    // The client agreed to this carried stack too, as
+                    // `answer_click` records: it is the last sent one, so
+                    // the next broadcast's carried sync stays silent
+                    // instead of putting the stale cursor back.
+                    g.sent_carried = Some(g.carried.clone());
                 });
             }
             if let Some(mut observation) = observation {
