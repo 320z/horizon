@@ -685,8 +685,9 @@ impl Hub {
     }
 
     /// `AbstractContainerMenu.synchronizeCarriedToRemote`, which
-    /// `broadcastChanges` ends with: the carried stack reaches the client
-    /// whenever it stops being the one last sent, click or no click.
+    /// `broadcastChanges` runs after the slots and before the data slots:
+    /// the carried stack reaches the client whenever it stops being the
+    /// one last sent, click or no click.
     pub fn sync_carried(&mut self, i: usize) {
         let carried = self.guests[i].carried.clone();
         if self.guests[i].sent_carried.as_ref() == Some(&carried) {
@@ -1397,10 +1398,11 @@ impl Hub {
                     }
                 });
             }
-            // Then the data slots, as broadcastChanges does.
-            self.sync_container_data(i, world);
-            // And the carried stack, as broadcastChanges ends with.
+            // Then the carried stack (`synchronizeCarriedToRemote` runs
+            // before the data slots in broadcastChanges), then the data
+            // slots.
             self.sync_carried(i);
+            self.sync_container_data(i, world);
         }
     }
 }

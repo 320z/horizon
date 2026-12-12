@@ -276,11 +276,13 @@ impl Menu {
     }
 
     /// The `Menu Type` crash detail: the registered menu type's id, or
-    /// `null` for a menu with none (the inventory, the creative picker and
-    /// a mount menu pass no `MenuType` in vanilla).
+    /// `<no type>` for a menu with none (the inventory, the creative
+    /// picker and a mount menu pass no `MenuType` in vanilla).
     fn menu_type_name(&self) -> String {
         match self.state.kind {
-            Kind::Inventory | Kind::ItemPicker | Kind::Mount(_) => return "null".to_owned(),
+            Kind::Inventory | Kind::ItemPicker | Kind::Mount(_) => {
+                return "<no type>".to_owned();
+            }
             Kind::Mod(t) => {
                 return self
                     .registry_id()
@@ -314,13 +316,22 @@ impl Menu {
             Kind::Cartography => "minecraft:cartography_table".to_owned(),
             Kind::Lectern => "minecraft:lectern".to_owned(),
             Kind::Merchant => "minecraft:merchant".to_owned(),
-            Kind::Inventory | Kind::ItemPicker | Kind::Mount(_) => "null".to_owned(),
+            Kind::Inventory | Kind::ItemPicker | Kind::Mount(_) => "<no type>".to_owned(),
             Kind::Mod(t) => t.id.to_owned(),
         }
     }
 
-    /// The `Menu Class` crash detail: the vanilla menu class's name.
+    /// The `Menu Class` crash detail: the vanilla menu class's canonical
+    /// name (`Class.getCanonicalName()`).
     fn menu_class_name(&self) -> String {
+        // A nautilus's menu is NautilusInventoryMenu, not the horse one.
+        if matches!(self.state.kind, Kind::Mount(_)) {
+            let simple = match self.state.mount.as_deref() {
+                Some("minecraft:nautilus" | "minecraft:zombie_nautilus") => "NautilusInventoryMenu",
+                _ => "HorseInventoryMenu",
+            };
+            return format!("net.minecraft.world.inventory.{simple}");
+        }
         let simple = match self.state.kind {
             Kind::Inventory => "InventoryMenu",
             Kind::Crafting => "CraftingMenu",
@@ -328,7 +339,11 @@ impl Menu {
             Kind::Hopper => "HopperMenu",
             Kind::Dispenser => "DispenserMenu",
             Kind::Shulker => "ShulkerBoxMenu",
-            Kind::Furnace(_) => "FurnaceMenu",
+            Kind::Furnace(kind) => match kind {
+                "blasting" => "BlastFurnaceMenu",
+                "smoking" => "SmokerMenu",
+                _ => "FurnaceMenu",
+            },
             Kind::Brewing => "BrewingStandMenu",
             Kind::Crafter | Kind::CrafterBlock => "CrafterMenu",
             Kind::Loom => "LoomMenu",
@@ -344,7 +359,7 @@ impl Menu {
             Kind::Mount(_) => "HorseInventoryMenu",
             Kind::ItemPicker => {
                 return "net.minecraft.client.gui.screens.inventory.\
-                        CreativeModeInventoryScreen$ItemPickerMenu"
+                        CreativeModeInventoryScreen.ItemPickerMenu"
                     .to_owned();
             }
             Kind::Mod(t) => return t.id.to_owned(),
@@ -722,7 +737,7 @@ mod tests {
         // The inventory menu has no registered menu type in vanilla.
         let inventory = Menu::new(Kind::Inventory);
         let details = inventory.crash_details(-999, 0, Input::Pickup);
-        assert_eq!(details[0], ("Menu Type", "null".to_owned()));
+        assert_eq!(details[0], ("Menu Type", "<no type>".to_owned()));
         assert_eq!(
             details[1],
             (
@@ -731,6 +746,58 @@ mod tests {
             )
         );
         assert_eq!(details[2], ("Slot Count", "46".to_owned()));
+        // The cooking kinds are their own menu classes in vanilla.
+        for (kind, class) in [
+            ("smelting", "FurnaceMenu"),
+            ("blasting", "BlastFurnaceMenu"),
+            ("smoking", "SmokerMenu"),
+        ] {
+            let details = Menu::new(Kind::Furnace(kind)).crash_details(0, 0, Input::Pickup);
+            assert_eq!(
+                details[1],
+                (
+                    "Menu Class",
+                    format!("net.minecraft.world.inventory.{class}")
+                ),
+                "{kind}"
+            );
+        }
+        // A nautilus's mount menu is NautilusInventoryMenu; other mounts
+        // (and a mount menu told no entity type) are HorseInventoryMenu.
+        let mut mount = Menu::new(Kind::Mount(5));
+        let details = mount.crash_details(0, 0, Input::Pickup);
+        assert_eq!(details[0], ("Menu Type", "<no type>".to_owned()));
+        assert_eq!(
+            details[1],
+            (
+                "Menu Class",
+                "net.minecraft.world.inventory.HorseInventoryMenu".to_owned()
+            )
+        );
+        for entity in ["minecraft:nautilus", "minecraft:zombie_nautilus"] {
+            mount.mount = Some(entity.to_owned());
+            let details = mount.crash_details(0, 0, Input::Pickup);
+            assert_eq!(
+                details[1],
+                (
+                    "Menu Class",
+                    "net.minecraft.world.inventory.NautilusInventoryMenu".to_owned()
+                ),
+                "{entity}"
+            );
+        }
+        // The creative picker's canonical name uses a dot, not `$`.
+        let details = Menu::new(Kind::ItemPicker).crash_details(0, 0, Input::Pickup);
+        assert_eq!(details[0], ("Menu Type", "<no type>".to_owned()));
+        assert_eq!(
+            details[1],
+            (
+                "Menu Class",
+                "net.minecraft.client.gui.screens.inventory.\
+                 CreativeModeInventoryScreen.ItemPickerMenu"
+                    .to_owned()
+            )
+        );
         for input in [
             Input::Pickup,
             Input::QuickMove,

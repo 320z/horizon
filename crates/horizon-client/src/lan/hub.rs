@@ -4251,7 +4251,8 @@ impl Hub {
                 g.menu_sent[slot] = now;
             });
         }
-        // broadcastChanges ends with the carried stack's sync.
+        // broadcastChanges syncs the carried stack right after the slots
+        // (the inventory menu has no data slots after it).
         self.sync_carried(i);
     }
     /// `ServerRecipeBook.sendInitialRecipeBook`: each book's open and

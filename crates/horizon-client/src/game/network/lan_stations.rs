@@ -963,6 +963,7 @@ impl Game<'_> {
                     let net = host.hub.stack(&carried);
                     let _ = host.hub.update_guest(conn, |g| {
                         g.carried = carried;
+                        g.sent_carried = Some(g.carried.clone());
                         g.send(&C::SetCursorItem(play::SetCursorItem { item: net }));
                     });
                 }
