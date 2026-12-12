@@ -2316,27 +2316,27 @@ mod consume_tests {
         use crate::mobs::sensor_scan_tests::kind;
         use crate::mobs::world::with_built_test_world;
         use std::sync::Arc;
-        let shade = |world: &mut crate::world::World,
-                     registry: &horizon_world::registry::BlockRegistry| {
-            for cx in -1..=1 {
-                for cz in -1..=1 {
-                    world
-                        .chunks
-                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+        let shade =
+            |world: &mut crate::world::World, registry: &horizon_world::registry::BlockRegistry| {
+                for cx in -1..=1 {
+                    for cz in -1..=1 {
+                        world
+                            .chunks
+                            .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                    }
                 }
-            }
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            world.set(0, 0, 0, stone).unwrap();
-            // Skylight 14 at the fox's head block (0, 2, 0): not the full
-            // sky `canSeeSky` asks for, but bright enough that the animal
-            // walk-target value (magic brightness - 0.5) is not negative.
-            let chunk = Arc::make_mut(world.chunks.get_mut(&(0, 0)).unwrap());
-            let section = Arc::make_mut(&mut chunk.sections[4]);
-            let head = crate::chunk::index(0, 2, 0);
-            section.light = crate::chunk::Light::full(&std::array::from_fn(|i| {
-                if i == head { 0xE0 } else { 0 }
-            }));
-        };
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                world.set(0, 0, 0, stone).unwrap();
+                // Skylight 14 at the fox's head block (0, 2, 0): not the full
+                // sky `canSeeSky` asks for, but bright enough that the animal
+                // walk-target value (magic brightness - 0.5) is not negative.
+                let chunk = Arc::make_mut(world.chunks.get_mut(&(0, 0)).unwrap());
+                let section = Arc::make_mut(&mut chunk.sections[4]);
+                let head = crate::chunk::index(0, 2, 0);
+                section.light = crate::chunk::Light::full(&std::array::from_fn(|i| {
+                    if i == head { 0xE0 } else { 0 }
+                }));
+            };
         let mut outcomes = Vec::new();
         if !with_built_test_world(&[], shade, |w, _| {
             for end in [false, true] {

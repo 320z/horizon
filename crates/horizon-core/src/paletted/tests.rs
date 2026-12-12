@@ -1547,10 +1547,15 @@ fn benchmark_warm_reads() {
 
 #[test]
 fn packing_lets_the_saved_form_go() {
-    let (mut c, _) = warm_cases(3).swap_remove(1);
+    // A container whose storage is not already the saved form, saved twice so
+    // the save cache keeps (and charges for) its owned copy.
+    let mut c = stale_palette();
     let budget = Arc::new(SavedPaletteBudget::new(1 << 20));
     let saved = c.pack_nbt(Some(&budget), |id| Tag::Int(id as i32));
-    assert!(budget.used() > 0);
+    assert_eq!(budget.used(), 0, "the first save only marks the container");
+    assert_eq!(c.pack_nbt(Some(&budget), |id| Tag::Int(id as i32)), saved);
+    assert!(budget.used() > 0, "the repeat save earns the kept copy");
+    assert!(matches!(c.saved_nbt.get(), Some(Saved::Owned(_))));
     assert!(c.compress_words());
     assert_eq!(
         budget.used(),
