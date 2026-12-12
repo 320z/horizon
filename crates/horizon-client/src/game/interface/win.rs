@@ -101,8 +101,15 @@ impl Game<'_> {
         }
         Ok(())
     }
-    /// `WinScreen.tick`: done once everything has rolled past the top.
+    /// `WinScreen.tick`: ticks the music and sound managers (the global
+    /// tick ticks them again right after this screen tick, so on the
+    /// credits both run twice per client tick, as vanilla does), and is
+    /// done once everything has rolled past the top.
     pub(super) fn tick_win_screen(&mut self) -> Result<()> {
+        if self.win.is_some() {
+            self.tick_music();
+            self.tick_sound_engine();
+        }
         let height = self.gui_size().1;
         if self.win.as_ref().is_some_and(|w| w.screen.finished(height)) {
             self.close_win_screen()?;
@@ -160,6 +167,41 @@ mod tests {
             let mut batch = horizon_client::hud::HudBatch::scratch([320, 240]);
             game.draw_win_screen(&mut batch);
             assert_eq!(game.win.as_ref().unwrap().screen.scroll(), 1.25 * 0.5);
+        });
+    }
+
+    /// `WinScreen.tick` ticks the music and sound managers while the
+    /// credits are open, ahead of the global tick's own pair in
+    /// `client_tick_steps`: the sound engine ticks once from the screen
+    /// tick alone, and the credits track starts from it. With no win
+    /// screen open, the screen tick touches neither manager.
+    #[test]
+    #[ignore = "daily"]
+    fn the_win_screen_ticks_the_music_and_sound_managers() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let ticked = game.audio.engine.tick_count();
+            game.tick_win_screen().unwrap();
+            assert_eq!(
+                game.audio.engine.tick_count(),
+                ticked,
+                "no win screen: the screen tick ticks no manager"
+            );
+            assert!(
+                game.music.current_instance().is_none(),
+                "no win screen: no music starts"
+            );
+
+            game.open_win_screen(true, super::Finish::Closed);
+            game.tick_win_screen().unwrap();
+            assert_eq!(
+                game.audio.engine.tick_count(),
+                ticked + 1,
+                "WinScreen.tick ticks the sound manager once"
+            );
+            assert!(
+                game.music.current_instance().is_some(),
+                "WinScreen.tick ticks the music manager, starting the credits"
+            );
         });
     }
 }

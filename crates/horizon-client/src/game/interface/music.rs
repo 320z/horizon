@@ -10,7 +10,8 @@ use horizon_client::{
 };
 
 impl Game<'_> {
-    /// `Minecraft.tick` -> `MusicManager.tick`, once per client tick.
+    /// `Minecraft.tick` -> `MusicManager.tick`, once per client tick, and
+    /// again from `WinScreen.tick` while the credits are open.
     pub(super) fn tick_music(&mut self) {
         // Splitscreen: one music, P1's.
         if self.options.split_guest {
