@@ -79,8 +79,50 @@ pub(super) fn player_for(
             return Some(*conn);
         }
     }
+    // A warden or allay with a vibration on its way sees the player it came
+    // from, not the nearest: the info names that one player by UUID
+    // (`source_uuid`, a guest boat driver's splash included, or the
+    // projectile owner's), and what it does when the vibration arrives —
+    // the warden's anger above all — reads the player this tick sees. Seeing
+    // a nearer guest would put that anger on the wrong player.
+    if let Some(uuid) = vibration_player_uuid(m) {
+        if host.is_some_and(|v| v.uuid == uuid) {
+            return None;
+        }
+        if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == uuid) {
+            return Some(*conn);
+        }
+    }
     let aimed = m.ai.target == Some(Who::Player);
     choose(m.position, targeting, aimed, host, guests, bound)
+}
+
+/// The player a mob's pending vibration names, by the UUID its info saved
+/// when the event was posted: the source player, or the player who shot the
+/// projectile (`owner`). A loaded vibration's info has no live source, so a
+/// `None` source with a UUID counts too (a mob's UUID names no player view
+/// and falls through). `None` when no vibration is travelling or waiting, or
+/// it names no player.
+fn vibration_player_uuid(m: &Mob) -> Option<[i32; 4]> {
+    let data = match (&m.extra.warden, &m.extra.allay) {
+        (Some(w), _) => Some(&w.vibration),
+        (_, Some(a)) => Some(&a.vibration),
+        _ => None,
+    }?;
+    let pending = [data.current, data.selector.current.map(|(info, _)| info)];
+    for info in pending.into_iter().flatten() {
+        if (info.source == Some(Who::Player.into()) || info.source.is_none())
+            && let Some(uuid) = info.source_uuid
+        {
+            return Some(uuid);
+        }
+        if info.owner == Some(Who::Player)
+            && let Some(uuid) = info.owner_uuid
+        {
+            return Some(uuid);
+        }
+    }
+    None
 }
 
 fn choose(
@@ -391,6 +433,23 @@ impl Game<'_> {
         let uuid = horizon_client::lan::playerdata::uuid_ints(guest.uuid);
         let id = u32::try_from(guest.entity_id).ok()?;
         Some((uuid, id))
+    }
+
+    /// The entity id of the guest whose saved UUID `uuid` is: the concrete
+    /// player a game event names by UUID (`GameEvent.Context`'s source for a
+    /// guest driver) while nobody is acting, so a `VanillaGameEvent` hook
+    /// still hears who caused it. A fake guest names none, as
+    /// [`Self::guest_identity`] does.
+    pub(in crate::game) fn guest_entity_by_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
+        let host = self.lan.as_ref()?;
+        for g in host.hub.guests.iter() {
+            if let Some((u, id)) = self.guest_identity(g.conn)
+                && u == uuid
+            {
+                return Some(id);
+            }
+        }
+        None
     }
 
     /// Runs `f` as each guest in play here, for what strikes every player in
@@ -945,6 +1004,44 @@ mod tests {
             player_for(&cow, Some(&holder), &vec![(8, nearby)], None),
             None
         );
+    }
+
+    /// A warden with a guest's vibration travelling to it sees that guest,
+    /// not the nearer bystander: the anger the vibration raises on arrival
+    /// is read against the player the tick sees, so seeing the nearest would
+    /// put it on the wrong guest.
+    #[test]
+    fn a_warden_sees_the_guest_its_vibration_came_from_not_the_nearest() {
+        let Some(mut warden) = mob_of("minecraft:warden") else {
+            return;
+        };
+        horizon_client::mobs::warden::register(&mut warden);
+        let mut driver = view(20.0, false);
+        driver.uuid = [1, 2, 3, 4];
+        let mut nearby = view(2.0, false);
+        nearby.uuid = [5, 6, 7, 8];
+        let mut host = view(3.0, false);
+        host.uuid = [9, 10, 11, 12];
+        let guests = vec![(7, nearby.clone()), (8, driver.clone())];
+        // No vibration on its way: the nearest player is seen.
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(7));
+        // The driver's splash is travelling to the warden.
+        let info = horizon_client::sculk::Info {
+            event: "minecraft:splash",
+            distance: 4.0,
+            pos: [20.0, 64.0, 0.0],
+            source: Some(Who::Player.into()),
+            owner: None,
+            source_uuid: Some(driver.uuid),
+            owner_uuid: None,
+        };
+        warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(8));
+        // From the host: the host is seen.
+        let mut info = info;
+        info.source_uuid = Some(host.uuid);
+        warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
     }
 
     /// The mob of the prepared resources' type `kind` (None without them).

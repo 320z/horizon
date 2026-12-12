@@ -2027,6 +2027,11 @@ mod tests {
                 g.vehicle = Some(7);
                 g.vehicle_order = 1;
             });
+            assert_eq!(
+                game.guest_entity_by_uuid(horizon_client::lan::playerdata::uuid_ints(0x5eed)),
+                Some(50),
+                "the guest driver's UUID resolves to its entity for the hook cause"
+            );
 
             // The actor of the first splash the roll brings up (the roll is
             // one in a hundred a tick).

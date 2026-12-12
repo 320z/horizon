@@ -869,7 +869,16 @@ impl Game<'_> {
         }
         let ctx = if mod_api::__private::listened(mod_api::HookId::VanillaGameEvent) {
             let ctx = make_ctx(self);
-            let cause = event_cause(ctx.source, self.lan_acting_entity);
+            // A player source outside any guest's turn (a guest boat
+            // driver's splash on the common server tick) names its guest by
+            // UUID in the context: the hook's cause is that guest.
+            let named_player = match ctx.source {
+                Some(EventSource::Player) => ctx
+                    .source_uuid
+                    .and_then(|uuid| self.guest_entity_by_uuid(uuid)),
+                _ => None,
+            };
+            let cause = event_cause(ctx.source, self.lan_acting_entity, named_player);
             let mut cancel = false;
             self.native_vanilla_game_event(
                 self.dim.id(),
@@ -3087,9 +3096,15 @@ fn flaps(species: Species, resting: bool, on_ground: bool, age: u32) -> bool {
     }
 }
 
-fn event_cause(source: Option<EventSource>, acting_player: Option<u32>) -> Option<u32> {
+fn event_cause(
+    source: Option<EventSource>,
+    acting_player: Option<u32>,
+    named_player: Option<u32>,
+) -> Option<u32> {
     match source {
-        Some(EventSource::Player) => acting_player,
+        // The acting player while a turn runs; else the player the context
+        // names by UUID (a guest outside any turn).
+        Some(EventSource::Player) => acting_player.or(named_player),
         Some(EventSource::Mob(id) | EventSource::Entity(id)) => Some(id),
         None => None,
     }
@@ -3101,14 +3116,19 @@ mod tests {
 
     #[test]
     fn game_event_cause_uses_acting_guest() {
-        assert_eq!(event_cause(Some(Who::Player.into()), Some(42)), Some(42));
-        assert_eq!(event_cause(Some(Who::Player.into()), None), None);
-        assert_eq!(event_cause(Some(Who::Mob(7).into()), Some(42)), Some(7));
+        assert_eq!(event_cause(Some(Who::Player.into()), Some(42), None), Some(42));
+        assert_eq!(event_cause(Some(Who::Player.into()), None, None), None);
+        // Nobody acting, but the context names the player by UUID (a guest
+        // boat driver's splash): that guest is the cause.
+        assert_eq!(event_cause(Some(Who::Player.into()), None, Some(42)), Some(42));
+        // An acting guest still wins over the named one.
+        assert_eq!(event_cause(Some(Who::Player.into()), Some(7), Some(42)), Some(7));
+        assert_eq!(event_cause(Some(Who::Mob(7).into()), Some(42), None), Some(7));
         assert_eq!(
-            event_cause(Some(EventSource::Entity(99)), Some(42)),
+            event_cause(Some(EventSource::Entity(99)), Some(42), None),
             Some(99)
         );
-        assert_eq!(event_cause(None, Some(42)), None);
+        assert_eq!(event_cause(None, Some(42), Some(42)), None);
     }
 
     #[test]
