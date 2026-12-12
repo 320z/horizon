@@ -279,11 +279,11 @@ impl SessionLock {
     pub fn acquire(world: &Path) -> Result<Self> {
         use std::io::Write;
         fs::create_dir_all(world)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(world.join("session.lock"))?;
+        // A `session.lock` that is a link (one a downloaded world planted) is refused, not
+        // emptied and written where it points.
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        let mut file = horizon_core::no_follow::open(&options, &world.join("session.lock"))?;
         try_lock(&file)
             .map_err(|_| format!("{} is already open in another instance", world.display()))?;
         file.set_len(0)?;
@@ -295,11 +295,12 @@ impl SessionLock {
     /// A world without the file is not locked; one whose file may not be opened
     /// is.
     pub fn is_locked(world: &Path) -> bool {
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .open(world.join("session.lock"))
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true);
+        let file = match horizon_core::no_follow::open(&options, &world.join("session.lock")) {
             Ok(file) => file,
+            // A symlink (`InvalidInput`) is refused by `acquire` and reported by
+            // `world_management::symlinks`, not misclassified as another running instance.
             Err(e) => return e.kind() == std::io::ErrorKind::PermissionDenied,
         };
         match try_lock(&file) {
@@ -524,6 +525,24 @@ pub(crate) fn json_tag(value: &serde_json::Value) -> Tag {
         Value::Object(map) => Tag::compound(map.iter().map(|(k, v)| (k.as_str(), json_tag(v)))),
     }
 }
+/// `DataPackConfig.CODEC` of a level.dat's `Data`: its `DataPacks` `Enabled` and
+/// `Disabled` ids, `None` when it has none.
+fn data_pack_config(data: &Tag) -> Option<crate::datapack::Selection> {
+    let packs = data.get("DataPacks")?;
+    let ids = |key| match packs.get(key) {
+        Some(Tag::List(ids)) => ids.iter().filter_map(|id| text(Some(id))).collect(),
+        _ => Vec::new(),
+    };
+    Some((ids("Enabled"), ids("Disabled")))
+}
+/// The world's saved data pack selection (`WorldDataConfiguration.dataPacks`): the one an
+/// older Horizon kept in `datapacks.json` while that file is there
+/// ([`crate::datapack::legacy_selection`]), else level.dat's `DataPacks` (level.dat_old's
+/// when level.dat does not read).
+pub fn data_pack_selection(world: &Path) -> Option<crate::datapack::Selection> {
+    crate::datapack::legacy_selection(world)
+        .or_else(|| data_pack_config(read_level_dat(world)?.get("Data")?))
+}
 /// The level stems the world's enabled data packs define, as `WorldOpenFlows.loadWorldStem`'s
 /// `datapackDimensions`.
 fn datapack_dimensions(world: &Path) -> Vec<(String, Tag)> {
@@ -531,7 +550,8 @@ fn datapack_dimensions(world: &Path) -> Vec<(String, Tag)> {
     let enabled_features = Level::read(world)
         .map(|l| l.enabled_features)
         .unwrap_or_default();
-    let enabled = crate::datapack::enabled_ids(world, &packs, &enabled_features);
+    let saved = data_pack_selection(world);
+    let enabled = crate::datapack::enabled_ids(saved.as_ref(), &packs, &enabled_features);
     let enabled: Vec<&crate::datapack::DataPack> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -4217,16 +4237,9 @@ pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let temporary = path.with_file_name(format!("{file}_new"));
-    write_synced(&temporary, bytes)?;
+    horizon_core::no_follow::write(&temporary, bytes, true)?;
     fs::rename(&temporary, path)?;
     sync_folder(path)
-}
-
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has
@@ -4291,11 +4304,9 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
         .and_then(|n| n.to_str())
         .unwrap_or("data.dat");
     let temporary = path.with_file_name(format!("{file}_new"));
-    if durable {
-        write_synced(&temporary, &compressed)?;
-    } else {
-        fs::write(&temporary, compressed)?;
-    }
+    // A link at `<name>_new` is replaced, never written through. The rename then replaces a
+    // link at `path` itself, as vanilla's `Util.safeReplaceFile` does.
+    horizon_core::no_follow::write(&temporary, &compressed, durable)?;
     Ok(temporary)
 }
 
@@ -4862,13 +4873,7 @@ impl Level {
             level.enabled_features = flags.iter().filter_map(|f| text(Some(f))).collect();
         }
         level.saved_mods = level_mods::saved(&root);
-        if let Some(packs) = data.get("DataPacks") {
-            let ids = |key| match packs.get(key) {
-                Some(Tag::List(ids)) => ids.iter().filter_map(|id| text(Some(id))).collect(),
-                _ => Vec::new(),
-            };
-            level.data_packs = Some((ids("Enabled"), ids("Disabled")));
-        }
+        level.data_packs = data_pack_config(data);
         let registry = level.rule_registry.clone();
         let mut rules: BTreeMap<String, i32> = registry
             .available_rules(false)
@@ -5622,23 +5627,29 @@ impl Level {
                     Tag::List(self.enabled_features.iter().map(|s| string(s)).collect()),
                 );
             }
-            map.entry("DataPacks".into()).or_insert_with(|| {
-                let (enabled, disabled) = self.data_packs.clone().unwrap_or_else(|| {
-                    (
+            // `WorldDataConfiguration.dataPacks`: the selection the world runs with
+            // (`MinecraftServer.reloadResources` keeps it current), else the file's own, else
+            // vanilla's default.
+            let list = |ids: &[String]| Tag::List(ids.iter().map(|s| string(s)).collect());
+            let config = |(enabled, disabled): &crate::datapack::Selection| {
+                Tag::compound([("Enabled", list(enabled)), ("Disabled", list(disabled))])
+            };
+            if let Some(selection) = &self.data_packs {
+                map.insert("DataPacks".into(), config(selection));
+            } else {
+                map.entry("DataPacks".into()).or_insert_with(|| {
+                    config(&(
                         vec!["vanilla".into()],
                         [
                             "minecart_improvements",
                             "redstone_experiments",
                             "trade_rebalance",
                         ]
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect(),
-                    )
+                        .map(String::from)
+                        .to_vec(),
+                    ))
                 });
-                let list = |ids: Vec<String>| Tag::List(ids.iter().map(|s| string(s)).collect());
-                Tag::compound([("Enabled", list(enabled)), ("Disabled", list(disabled))])
-            });
+            }
         }
         // Saved data: weather, clocks, and (when missing or legacy) world
         // generation settings and game rules. An upload's temporary world carries only
@@ -6116,6 +6127,25 @@ fn decode_lod_surfaces(
 }
 
 impl SaveDir {
+    /// What the generator takes from the world beyond the dimension's folder: the world's seed and
+    /// generation settings, as a short digest (empty for a world that has none).
+    fn world_generation(&self) -> String {
+        use sha2::Digest;
+        // The world is the parent of this folder's `dimensions/` (as in `DatafixContext::of`):
+        // a dimension id with a path (`moon:system/planet`) puts the folder deeper than three
+        // ancestors below the world.
+        self.root
+            .ancestors()
+            .find(|at| at.file_name().is_some_and(|name| name == "dimensions"))
+            .and_then(|dimensions| dimensions.parent())
+            .and_then(world_gen_settings)
+            .map_or_else(String::new, |settings| {
+                sha2::Sha256::digest(format!("{settings:?}"))
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            })
+    }
     /// `lod_surfaces`, decoded once for all far sampling threads: each saved
     /// chunk lies under far tiles of several levels, sampled on any thread.
     fn lod_surfaces_shared(
@@ -6200,8 +6230,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             self.save.shape,
             self.registry.registry.len(),
             self.biomes.list.len(),
-        )
-        .map(Arc::new);
+            || self.save.world_generation(),
+            crate::lod_net::caches().disk,
+        );
         Box::new(SavedLodSampler {
             generator: self,
             inner,

@@ -1798,7 +1798,7 @@ impl Game<'_> {
                         "Received player chat packet for unknown player with ID: {:032x}",
                         p.sender
                     );
-                    self.handle_chat_message_error(&p.chat_type, signature.as_ref());
+                    self.handle_chat_message_error(&p.chat_type, signature.as_ref(), p.sender);
                     return Ok(());
                 }
                 let now = std::time::SystemTime::now()
@@ -1818,7 +1818,7 @@ impl Game<'_> {
                     filter: &p.filter,
                 };
                 let Some(validated) = r.validate_chat(&incoming, now) else {
-                    self.handle_chat_message_error(&p.chat_type, signature.as_ref());
+                    self.handle_chat_message_error(&p.chat_type, signature.as_ref(), p.sender);
                     return Ok(());
                 };
                 let signature = signature.filter(|_| validated == secure_chat::Validated::Signed);
@@ -1847,7 +1847,9 @@ impl Game<'_> {
                     p.unsigned_content.as_ref(),
                     &line,
                 );
-                // A hidden or fully filtered message counts as processed, not shown.
+                // A fully filtered message counts as processed, not shown.
+                // (Blocked and friend-restricted senders are dropped when
+                // the message shows, in `player_chat_line_body`.)
                 let Some((line, narration)) = self.shown_player_chat(&p, line, narration) else {
                     if let Some(signature) = &signature {
                         self.mark_message_processed(signature, false);
@@ -1908,18 +1910,27 @@ impl Game<'_> {
                                 });
                                 if let Some(t) = e.properties.iter().find(|p| p.name == "textures")
                                 {
-                                    // Without the services' profile property keys a
-                                    // signature can't be checked; a signed property
-                                    // counts as genuine.
+                                    // The raw property travels with the
+                                    // unpacked textures: `signed` is settled
+                                    // against the services' profile-property
+                                    // keys (`Remote::settle_skin_signatures`),
+                                    // never from the signature's presence.
                                     use horizon_client::skins::{self, Signature};
-                                    let signature = if t.signature.is_some() {
-                                        Signature::Signed
-                                    } else {
-                                        Signature::Unsigned
-                                    };
-                                    let textures =
-                                        skins::unpack(&t.value, signature, skins::texture_uris());
-                                    r.skin_textures.entry(e.uuid).or_insert(textures);
+                                    let textures = skins::unpack(
+                                        &t.value,
+                                        Signature::Unsigned,
+                                        skins::texture_uris(),
+                                    );
+                                    r.skin_textures
+                                        .entry(e.uuid)
+                                        .or_insert(super::StoredTextures {
+                                            textures,
+                                            property: Some((
+                                                t.value.clone(),
+                                                t.signature.clone(),
+                                            )),
+                                            verified: false,
+                                        });
                                 }
                             }
                         }
