@@ -688,6 +688,32 @@ impl Game<'_> {
             player: true,
         }
     }
+    /// `GameEvent.Context.of(guest, state)`: a server player other than the
+    /// window's own, read from its guest record (while it acts, its own turn
+    /// swaps it into the player slot and [`Self::player_context`] reads it).
+    /// Its UUID is known here, so the context names it as vanilla's does.
+    pub(in crate::game) fn guest_player_context(
+        &self,
+        conn: u32,
+        state: Option<BlockStateId>,
+    ) -> Option<Context> {
+        let g = self.lan.as_ref()?.hub.guest(conn)?;
+        let dead = g.dead || g.health <= 0.0;
+        Some(Context {
+            source: Some(Who::Player.into()),
+            owner: None,
+            affected_state: state,
+            source_uuid: Some(horizon_client::lan::playerdata::uuid_ints(g.uuid)),
+            owner_uuid: None,
+            dampening_state: self.state_dampens(state),
+            spectator: g.spectator(),
+            stepping_carefully: g.sneaking,
+            dampens: false,
+            targetable: !dead && !g.creative() && !g.spectator(),
+            living: true,
+            player: true,
+        })
+    }
     /// `GameEvent.Context.of(mob, state)`.
     pub(super) fn mob_context(&mut self, id: u32, state: Option<BlockStateId>) -> Context {
         let mob = self.mob_slot(id).map(|i| &self.mobs[i]);

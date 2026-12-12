@@ -911,6 +911,21 @@ impl Game<'_> {
         let state = self.level_block_state(level, pos)?;
         self.native_level_signals(level, |s| s.is_redstone_conductor(state, block_pos(pos)))
     }
+    /// `BlockState.isRedstoneConductor(level, pos)` for the block at `pos` in
+    /// this game's own level, through the redstone engine's query
+    /// ([`Self::level_is_redstone_conductor`]): an opening shulker box does
+    /// not conduct, which the state's static flag alone cannot say. The flag
+    /// answers where the level has no handle or the chunk is not held.
+    pub(in crate::game) fn own_block_conducts_redstone(&self, pos: [i32; 3]) -> bool {
+        let flag = self.res.behaviours().facts(self.world.block(pos[0], pos[1], pos[2])).flags
+            & horizon_world::level::data::state_flags::CONDUCTOR
+            != 0;
+        let Some(level) = self.level(self.dim.id()) else {
+            return flag;
+        };
+        self.level_is_redstone_conductor(level, pos)
+            .unwrap_or(flag)
+    }
     /// Whether `pos` is inside the world's height and its chunk is loaded
     /// (`Level.isLoaded`, which is false outside `isInValidBounds`): a block
     /// read or write there finds the world. False on a client or for a stale
