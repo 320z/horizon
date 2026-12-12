@@ -6134,12 +6134,15 @@ impl Game<'_> {
                     };
                     for _ in 0..n {
                         // EntityType.create(TRIGGERED): never persistent.
+                        // ThrownEgg.onHit snaps the chick to the egg's own
+                        // yaw (`snapTo(pos, getYRot(), 0)`), so it faces the
+                        // way the egg flew, with no level-random yaw draw.
                         let Some(mut c) = self.create_mob_reason(
                             "minecraft:chicken",
                             atp,
                             false,
                             SpawnSite::Raw,
-                            None,
+                            Some(p.yaw),
                         ) else {
                             continue;
                         };
@@ -6245,7 +6248,34 @@ impl Game<'_> {
                         && let Some(pl) = self.player.as_ref()
                     {
                         let from = pl.position;
-                        self.spawn_mob_raw("minecraft:endermite", [from.x, from.y, from.z], false);
+                        // ThrownEnderpearl snaps the mite to its owner:
+                        // `snapTo(owner pos, owner yRot, owner xRot)`.
+                        if let Some(mut mite) = self.create_mob_reason(
+                            "minecraft:endermite",
+                            [from.x, from.y, from.z],
+                            false,
+                            SpawnSite::Raw,
+                            Some(self.yaw),
+                        ) {
+                            mite.head_pitch = self.pitch.clamp(-90.0, 90.0);
+                            mite.previous_head_pitch = mite.head_pitch;
+                            self.insert_spawned_mob(mite);
+                        }
+                    }
+                    // ThrownEnderpearl: a pearl still on its own portal
+                    // cooldown leaves it on its owner
+                    // (`owner.setPortalCooldown()`, the player's delay).
+                    let pearl_on_cooldown = self.end.gateways.get(&p.id).map_or_else(
+                        || {
+                            self.portals
+                                .entities
+                                .get(&p.id)
+                                .is_some_and(|state| state.cooldown > 0)
+                        },
+                        |traveller| traveller.cooldown() > 0,
+                    );
+                    if pearl_on_cooldown {
+                        self.portals.player.cooldown = 10;
                     }
                     // ServerPlayer.teleport: removeVehicle before the placement.
                     let origin = self
@@ -10767,6 +10797,9 @@ mod pickable_projectile_tests {
 
 #[cfg(test)]
 mod mob_pearl_hook_tests;
+
+#[cfg(test)]
+mod projectile_spawn_rotation_tests;
 
 #[cfg(test)]
 mod breeding_orb_tests;
