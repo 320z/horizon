@@ -143,6 +143,12 @@ step('shoulder-wait-5', 'fallmove Alice 42.5 80 0.5 true')
 step('shoulder-wait-6', 'fallmove Alice 40.5 80 0.5 true')
 step('shoulder-wait-7', 'fallmove Alice 42.5 80 0.5 true')
 step('shoulder-wait-8', 'fallmove Alice 40.5 80 0.5 true')
+# Put the parrot at Alice's feet: vanilla's goal flies it onto her
+# shoulder from there at once, and Horizon's goal (which has no
+# move-to-shoulder movement of its own) fires on the bounds contact.
+# No-op when vanilla already landed it during the waits.
+step('shoulder-touch', cmd('execute if entity @e[type=minecraft:parrot,limit=1] '
+                            'run tp @e[type=minecraft:parrot,limit=1] 40.5 80 0.5'))
 execute_check('shoulder-landed-check', f'if entity {PARROT_BOX}', 'fail')
 step('shoulder-idle')
 step('shoulder-spectator', cmd('gamemode spectator'))
