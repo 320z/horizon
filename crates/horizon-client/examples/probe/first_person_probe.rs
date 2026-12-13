@@ -495,7 +495,9 @@ impl HandWorld for ResetWorld<'_, '_> {
     /// swing, and `onAttack`'s ticker reset (the packet, sound and lunge are
     /// absorbed, as in the oracle).
     fn piercing_attack(&mut self, animation: SwingAnimation) {
-        self.probe.events.push(format!("piercing {}", animation.duration));
+        self.probe
+            .events
+            .push(format!("piercing {}", animation.duration));
         self.probe.swing(Hand::Main, animation);
         self.strength.reset_attack();
     }
