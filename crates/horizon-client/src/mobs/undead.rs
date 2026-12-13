@@ -311,7 +311,7 @@ fn drowned_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let yd = t.position.y + (t.bounds.max_position().y - t.bounds.min_position().y) / 3.0 - start.y;
     let zd = t.position.z - m.position.z;
     let dist = (xd * xd + zd * zd).sqrt();
-<    // `Drowned.performRangedAttack`: the held trident's own stack (damage
+    // `Drowned.performRangedAttack`: the held trident's own stack (damage
     // and every other component carried), a plain trident when it holds none.
     let trident = super::finalize::item_stack(m, horizon_items::equipment::MAINHAND)
         .filter(|stack| stack.item.as_ref() == "minecraft:trident")
