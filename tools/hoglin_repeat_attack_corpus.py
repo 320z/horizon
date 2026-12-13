@@ -80,11 +80,8 @@ def hoglin_repeat_attack(full=False):
         for bx in (x0 + 6, x0 + 7):
             for by in (Y, Y + 1):
                 cmd(f'/execute if block {bx} {by} {Z} air', f'{name}-air-{bx - x0}-{by - Y}', 1)
-        sword = (',equipment:{mainhand:{id:"minecraft:iron_sword",count:1,'
-                 'components:{"minecraft:enchantments":{levels:{"minecraft:fire_aspect":2}}}}}}'
-                 if name == 'hit' else '')
         cmd(f'/summon hoglin {x0 + 6.5} {Y} {Z + 0.5} {{PersistenceRequired:1b,IsImmuneToZombification:1b,'
-            f'Health:40f,Rotation:[0f,0f],Motion:[0d,0d,0d],UUID:[I;24723,0,0,{n}]{sword}}}', f'{name}-hoglin',
+            f'Health:40f,Rotation:[0f,0f],Motion:[0d,0d,0d],UUID:[I;24723,0,0,{n}]}}', f'{name}-hoglin',
             admission=False)
         sturdy = 'attributes:[{id:"minecraft:max_health",base:100d}],Health:100f,'
         cmd(f'/summon pig {x0 + 7.5} {Y} {Z + 0.5} {{NoAI:1b,PersistenceRequired:1b,Silent:1b,'
@@ -96,6 +93,11 @@ def hoglin_repeat_attack(full=False):
             f'{name}-pig-is', 1)
         # AI on: an absent NoAI reads as no element, so the admission is a predicate.
         cmd(f'/execute as {hoglin(n)} if entity @s[nbt=!{{NoAI:1b}}]', f'{name}-hoglin-ai', 1)
+        if name == 'hit':
+            # Fire Aspect II for the ignite rows (item syntax, not summon NBT).
+            cmd('/item replace entity ' + hoglin(n) + ' weapon.mainhand with '
+                'minecraft:iron_sword[minecraft:enchantments={levels:{"minecraft:fire_aspect":2}}]',
+                'hit-sword', 1)
         for field in ('Health', 'Age', 'IsImmuneToZombification'):
             cmd(f'/data get entity {hoglin(n)} {field}', f'{name}-hoglin-{field.lower()}', admission=False)
         for field in ('Health', 'NoAI', 'attributes[{id:"minecraft:max_health"}].base'):
