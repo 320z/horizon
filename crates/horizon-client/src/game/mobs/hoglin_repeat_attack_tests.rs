@@ -241,11 +241,12 @@ fn a_broadcast_target_replaces_only_a_farther_one() {
         "pacified"
     );
     m.extra.ints[0] = 0;
-    // A nearer current target stays.
+    // A nearer current target stays: the selection is the current target
+    // itself (`setAttackTarget` on it still erases `BREED_TARGET`).
     m.ai.target = Some(Who::Mob(near));
     assert_eq!(
         receive_attack_target(m, Who::Mob(far), position),
-        None,
+        Some(Who::Mob(near)),
         "nearer current"
     );
     // A nearer incoming target replaces a farther current one.
@@ -372,11 +373,17 @@ fn hoglin_broadcast_obeys_target_cancellation_and_redirection() {
                     player: None,
                 }]
             };
+            game.mobs[0].extra.piglin.breed_target = Some(9002);
             game.handle_mob_events(broadcast()).unwrap();
             assert_eq!(state.lock().unwrap().0, 1);
             assert_eq!(
                 game.mobs[0].ai.target, None,
                 "cancellation preserves target"
+            );
+            assert_eq!(
+                game.mobs[0].extra.piglin.breed_target,
+                Some(9002),
+                "cancellation preserves the breed walk"
             );
 
             let epoch = game.native_lifecycle.epoch().unwrap();
@@ -393,8 +400,15 @@ fn hoglin_broadcast_obeys_target_cancellation_and_redirection() {
 
             // A nearer current target and a pacified receiver reject the proposal
             // before listener dispatch, preserving vanilla's broadcast selection.
+            // The nearer current still runs `setAttackTarget` on itself in
+            // vanilla, which erases `BREED_TARGET` though the target stays.
+            game.mobs[0].extra.piglin.breed_target = Some(9002);
             game.handle_mob_events(broadcast()).unwrap();
             assert_eq!(state.lock().unwrap().0, 2);
+            assert_eq!(
+                game.mobs[0].extra.piglin.breed_target, None,
+                "a farther broadcast still erases the breed target"
+            );
             game.mobs[0].ai.target = None;
             game.mobs[0].extra.ints[0] = 200;
             game.handle_mob_events(broadcast()).unwrap();

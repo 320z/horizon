@@ -23,17 +23,28 @@ impl Game<'_> {
                 Some(Vec3::new(p[0], p[1], p[2]))
             }
         };
-        let proposal =
-            self.mobs.iter().find(|m| m.id == mob).and_then(|m| {
-                horizon_client::mobs::piglin::receive_attack_target(m, target, position)
-            });
-        if let Some(target) = proposal
-            && self.set_event_ai_target(mob, Some(target), player)
+        let Some(receiver) = self.mobs.iter().find(|m| m.id == mob) else {
+            return;
+        };
+        let current = receiver.ai.target;
+        let Some(target) =
+            horizon_client::mobs::piglin::receive_attack_target(receiver, target, position)
+        else {
+            return;
+        };
+        // `HoglinAi.setAttackTarget` erases `BREED_TARGET` (the love timer
+        // itself keeps running) on every non-pacified broadcast, even when
+        // the nearest target is the current one and the target itself does
+        // not change. A changed target erases it only once the target
+        // change itself is accepted, as a cancelled proposal leaves the
+        // walk alone.
+        if Some(target) == current {
+            if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {
+                horizon_client::mobs::piglin::forget_breed_target(m);
+            }
+        } else if self.set_event_ai_target(mob, Some(target), player)
             && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
         {
-            // `HoglinAi.setAttackTarget` also erases `BREED_TARGET` (the
-            // love timer itself keeps running): taking the target ends
-            // the breed walk, once the target change itself is accepted.
             horizon_client::mobs::piglin::forget_breed_target(m);
         }
     }

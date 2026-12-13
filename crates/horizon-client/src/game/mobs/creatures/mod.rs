@@ -1560,6 +1560,7 @@ impl Game<'_> {
         for m in dead {
             self.mob_died(&m);
         }
+        let mut fuse_corpses = Vec::new();
         for mut m in corpses {
             // `SulfurCube.tickFuse` drops the lead before the discard; a
             // normal corpse's lead goes through `tick_leash` instead.
@@ -1569,6 +1570,13 @@ impl Game<'_> {
                 let at = [m.position.x, m.position.y, m.position.z];
                 let kind = super::native_hooks::mob_kind(&m);
                 self.drop_fuse_discarded_leash(m.id, holder, at, &kind);
+            }
+            if m.extra.fuse_discarded {
+                // Vanilla explodes before `triggerOnDeathMobEffects`: the
+                // blast is queued in the pending batch below, so a fuse
+                // cube's death effects run after its delivery, not here.
+                fuse_corpses.push(m);
+                continue;
             }
             let names: Vec<&'static str> = m
                 .extra
@@ -1580,6 +1588,16 @@ impl Game<'_> {
             self.effects_on_death(&names, bounds, m.silent, Some(m.id), Some(&mut m.random));
         }
         self.deliver_pending_mob_actions(level_id)?;
+        for mut m in fuse_corpses {
+            let names: Vec<&'static str> = m
+                .extra
+                .effects
+                .iter()
+                .map(|e| e.id.trim_start_matches("minecraft:"))
+                .collect();
+            let bounds = m.bounds();
+            self.effects_on_death(&names, bounds, m.silent, Some(m.id), Some(&mut m.random));
+        }
         self.finish_creature_entities(&mut laps, &primable)
     }
 

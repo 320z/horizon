@@ -1017,11 +1017,15 @@ fn hoglin_hurt(
     }
 }
 /// `HoglinAi.setAttackTargetIfCloserThanCurrent` for a hoglin that received a
-/// broadcast: nothing while pacified; otherwise `BehaviorUtils.getNearestTarget`,
-/// the new target unless the current one is strictly nearer
-/// (`getTargetNearestMe`). `position` gives the current (true) or incoming (false) target's place; a
-/// current target it cannot place counts as absent. Player positions must resolve the corresponding concrete identity. Returns a proposal for the event dispatcher to approve before
-/// committing the target, without changing the receiving mob.
+/// broadcast: nothing while pacified; otherwise `BehaviorUtils.getNearestTarget`
+/// and `setAttackTarget` on it — the new target unless the current one is
+/// strictly nearer (`getTargetNearestMe`), and that call erases
+/// `BREED_TARGET` either way. `position` gives the current (true) or incoming
+/// (false) target's place; a current target it cannot place counts as absent.
+/// Player positions must resolve the corresponding concrete identity. Returns
+/// the nearest target for the event dispatcher to approve before committing
+/// it, without changing the receiving mob; a returned current target means
+/// only the breed-target erasure of that call still applies.
 pub fn receive_attack_target(
     m: &Mob,
     target: Who,
@@ -1037,7 +1041,11 @@ pub fn receive_attack_target(
         return Some(target);
     };
     let new = position(target, false)?;
-    (m.distance_sqr(now) >= m.distance_sqr(new)).then_some(target)
+    Some(if m.distance_sqr(now) < m.distance_sqr(new) {
+        current
+    } else {
+        target
+    })
 }
 /// `PiglinAi.wasHurtBy`'s `stopHoldingOffHandItem` without bartering: the
 /// admiring ends, and the game, handling the `FinishAdmiring` raised here,
@@ -2157,13 +2165,11 @@ pub fn register_hoglin(m: &mut Mob) {
     g.add(6, LookAtPlayer::new(8.0));
     // The retaliation's broadcast is `hoglin_hurt`'s (`HoglinAi.broadcastAttackTarget`), not an alert.
     m.ai.targets.add(1, HurtByTarget::new());
-    // `HoglinAi.findNearestValidAttackTarget`: nothing while pacified, and
-    // `StartAttacking` is not in the retreat activity.
+    // `HoglinAi.findNearestValidAttackTarget`: nothing while pacified or
+    // breeding, and `StartAttacking` is not in the retreat activity.
     m.ai.targets.add(
         2,
-        NearestTarget::player(true).when(|m, _| {
-            !m.is_baby() && !is_pacified(m) && m.extra.piglin.activity != Activity::Avoid
-        }),
+        NearestTarget::player(true).when(|m, _| hoglin_seeks_player(m)),
     );
 }
 pub fn register_zoglin(m: &mut Mob) {
@@ -2438,6 +2444,17 @@ fn find_hoglin_repellent(m: &Mob, w: &MobWorld) -> Option<[i32; 3]> {
 /// `#hoglin_repellents` block is in `NEAREST_REPELLENT`.
 pub fn is_pacified(m: &Mob) -> bool {
     m.extra.ints[0] > 0
+}
+/// `HoglinAi.findNearestValidAttackTarget`'s guard and its `StartAttacking`
+/// placement: an adult, not pacified and not breeding (`isBreeding` is a
+/// present `BREED_TARGET`), outside the retreat activity, may take the
+/// nearest visible attackable player. A hoglin walking to its partner
+/// therefore does not acquire a nearby player.
+fn hoglin_seeks_player(m: &Mob) -> bool {
+    !m.is_baby()
+        && !is_pacified(m)
+        && m.extra.piglin.breed_target.is_none()
+        && m.extra.piglin.activity != Activity::Avoid
 }
 /// `Hoglin.canFallInLove` is `!HoglinAi.isPacified(this) && super.canFallInLove()`:
 /// a warped fungus nearby pacifies the adult, and it refuses the fungus in the
@@ -3220,7 +3237,9 @@ mod hurt_broadcast_tests {
         assert_eq!(receive_attack_target(&receiver, near, position), None);
         receiver.extra.ints[0] = 0;
         receiver.ai.target = Some(near);
-        assert_eq!(receive_attack_target(&receiver, far, position), None);
+        // The nearest target is the current one: `setAttackTarget` on it
+        // still erases `BREED_TARGET` at the game layer.
+        assert_eq!(receive_attack_target(&receiver, far, position), Some(near));
         receiver.ai.target = Some(far);
         assert_eq!(receive_attack_target(&receiver, near, position), Some(near));
         assert_eq!(receiver.ai.target, Some(far));
@@ -3241,6 +3260,19 @@ mod hurt_broadcast_tests {
             receive_attack_target(&receiver, Who::Player, position),
             Some(Who::Player)
         );
+    }
+
+    /// `HoglinAi.findNearestValidAttackTarget` is empty while pacified or
+    /// breeding: a hoglin with a `BREED_TARGET` does not take a player.
+    #[test]
+    fn a_breeding_hoglin_seeks_no_player() {
+        let mut m = mob(1, Species::Hoglin, Vec3::ZERO);
+        assert!(hoglin_seeks_player(&m), "an adult at idle");
+        m.extra.piglin.breed_target = Some(2);
+        assert!(!hoglin_seeks_player(&m), "breeding");
+        m.extra.piglin.breed_target = None;
+        m.extra.ints[0] = 1;
+        assert!(!hoglin_seeks_player(&m), "pacified");
     }
 
     /// `PiglinBruteAi.wasHurtBy` is `PiglinAi.maybeRetaliate`, which calls the adult piglins
