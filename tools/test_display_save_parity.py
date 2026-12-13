@@ -31,6 +31,14 @@ def program():
         cmd(f'/forceload add {EDGE} {EDGE}', expect_result=1),
         {'op': 'settle', 'required_chunks': [[CHUNK, CHUNK]]},
         cmd(f'/execute if loaded {EDGE} 200 {EDGE}', expect_result=1),
+        # What the loaded displays below resolve against: a dummy score, one
+        # command-storage compound and a pig (setup only, not compared).
+        cmd('/scoreboard objectives add pts dummy', False),
+        cmd('/scoreboard players set Holder pts 5', False),
+        cmd('/data merge storage test:displaytest {answer:42,pair:[1,2],'
+            'picked:{selector:"@e[type=minecraft:pig]"}}', False),
+        cmd(f'/summon minecraft:pig {EDGE + 0.5} 200 {EDGE + 0.5} '
+            '{NoAI:1b,NoGravity:1b,Tags:["displaypig"]}', False),
     ]
 
     def summon(kind, fields=''):
@@ -59,6 +67,17 @@ def program():
     summon('item_display', 'Rotation:[12.5f,-20f],item:{id:"diamond"},item_display:"on_shelf"')
     summon('text_display', 'text:123,alignment:"top",line_width:"wide",billboard:"top",'
            'transformation:{},teleport_duration:-7,brightness:{block:16,sky:0}')
+    # Loaded saved text resolves once at load against the display itself
+    # (`TextDisplay.readAdditionalSaveData`), and that resolved component is
+    # the saved and emitted one, before and after the chunk reload below:
+    # score, selector and storage parts together, an nbt part joining its
+    # matches with its own separator, a selector inside an interpreted
+    # value, and the original extra siblings behind the resolved contents.
+    summon('text_display', 'text:{text:"",extra:[{score:{name:"Holder",objective:"pts"}},"|",'
+           '{selector:"@e[type=minecraft:pig]"}," | ",{nbt:"answer",storage:"test:displaytest"}]}')
+    summon('text_display', 'text:{nbt:"pair[]",storage:"test:displaytest",separator:{text:"|"}}')
+    summon('text_display', 'text:{nbt:"picked",storage:"test:displaytest",interpret:true}')
+    summon('text_display', 'text:{nbt:"answer",storage:"test:displaytest",extra:[{text:"!"}]}')
     summon('block_display', 'block_state:"minecraft:not_a_block"')
     summon('item_display', 'Rotation:[12.5f,-20f],item:{id:"minecraft:air"},item_display:7')
     summon('interaction', 'Motion:[1d,2d],fall_distance:"far",Air:"air",Fire:"fire",'
@@ -76,6 +95,8 @@ def program():
         cmd(f'/data remove entity {interaction} width', expect_result=1),
         cmd(f'/data merge entity {interaction} {{height:3s,response:256}}', expect_result=1),
         cmd(f'/data get entity {interaction}', expect_result=1),
+        # The resolution pig is done: the unload checks below count none near.
+        cmd('/kill @e[tag=displaypig]', False),
         cmd(f'/forceload remove {EDGE} {EDGE}', expect_result=1),
         # Expire the temporary chunk tickets as well as draining the unload queue.
         cmd('/tick unfreeze'),

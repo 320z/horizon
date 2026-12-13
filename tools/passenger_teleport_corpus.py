@@ -47,4 +47,43 @@ def passenger_teleports(cmd, setup):
     ops += setup('/ride @s dismount', '/execute in minecraft:overworld run tp @s 8.5 230 8.5')
     ops.append({'op': 'settle'})
     ops += setup('/execute in minecraft:the_nether run kill @e[tag=tp_tree_vehicle]')
+    ops += end_departure_passengers(cmd, setup)
+    return ops
+
+
+def end_departure_passengers(cmd, setup):
+    """Leaving the End by its portal block turns the vehicle and every rider
+    by the world spawn's yaw and pitch (`Relative.ROTATION`), each rider's
+    pitch clamped on its own result (`Entity.calculatePassengerTransition`
+    through `PositionMoveRotation.calculateAbsolute`).
+
+    The spawn faces yaw 30, pitch 20: the vehicle at yaw 0, pitch 0 lands at
+    30/20, its rider at 10/80 clamps to 40/90 and the nested rider at -5/5
+    takes the full turn to 25/25. This exercises the `resolve_arrivals`
+    End-departure path (a wrongly zero passenger pitch fails the rider and
+    nested reads), which the command-teleport cases above do not reach.
+    """
+    ops = setup('/kill @e[type=!player]',
+                '/execute in minecraft:overworld run setworldspawn 8 215 8 30 20',
+                '/execute in minecraft:the_end run tp @s 8.5 230 8.5')
+    ops.append({'op': 'settle'})
+    ops += setup('/execute in minecraft:the_end run forceload add 0 0',
+                 'setblock 2 210 2 minecraft:end_portal',
+                 'summon horse 2.5 210 2.5 {NoGravity:1b,Tags:["enddep_vehicle"],'
+                 'Passengers:[{id:"minecraft:pig",NoAI:1b,NoGravity:1b,Tags:["enddep_rider"],'
+                 'Passengers:[{id:"minecraft:chicken",NoAI:1b,NoGravity:1b,Tags:["enddep_child"]}]}]}',
+                 '/rotate @e[tag=enddep_vehicle,limit=1] 0 0',
+                 '/rotate @e[tag=enddep_rider,limit=1] 10 80',
+                 '/rotate @e[tag=enddep_child,limit=1] -5 5')
+    ops.append({'op': 'settle'})
+    # The arrivals land in the Overworld while the player stayed in the End;
+    # from there both sides have loaded the destination level.
+    ops += setup('/execute in minecraft:the_end run fill 2 210 2 2 210 2 air',
+                 '/execute in minecraft:the_end run forceload remove 0 0',
+                 '/execute in minecraft:overworld run tp @s 8.5 230 8.5')
+    ops.append({'op': 'settle'})
+    for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
+        ops.append(cmd(f'/data get entity @e[tag={entity},limit=1] Rotation', expect_result=2))
+    ops += setup('/kill @e[type=!player]',
+                 '/execute in minecraft:overworld run setworldspawn 8 230 8')
     return ops
