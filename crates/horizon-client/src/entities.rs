@@ -2094,6 +2094,16 @@ impl horizon_world::climbing::ClimbingWorld for StandClimbing<'_> {
     }
     fn set_last_climbable_position(&mut self, _: BlockPos) {}
 }
+/// One travel's shaped movement: the tiny-motion-clamped velocity and
+/// the delta `LivingEntity.travel` moves by this tick (fluid first, then
+/// fall-flying, then air), before a stuck block scales it.
+#[derive(Clone, Copy)]
+struct StandMove {
+    clamped: Vec3,
+    wanted: Vec3,
+    gliding: bool,
+    climbable: bool,
+}
 /// What a stand's travel carries from [`ArmorStand::tick_move`] to
 /// [`ArmorStand::tick_settle`].
 #[derive(Clone, Copy)]
@@ -2116,7 +2126,12 @@ impl ArmorStand {
         border: Option<&BorderGeometry>,
     ) {
         let context = crate::test_resources::server_loop_context();
-        if let Some(step) = self.tick_move(scene, facts, climbing, in_water, border, &[], context) {
+        let medium = if in_water {
+            StandMedium::Water
+        } else {
+            StandMedium::Air
+        };
+        if let Some(step) = self.tick_move(scene, facts, climbing, medium, border, &[], context) {
             let medium = if in_water {
                 StandMedium::Water
             } else {
@@ -2552,6 +2567,85 @@ impl ArmorStand {
             ..Default::default()
         }
     }
+    /// `LivingEntity.travel`'s dispatch for one tick, without moving: the
+    /// clamped velocity shaped by the medium — fluid first (water and lava
+    /// travel in fluid, never gliding), then fall-flying (a climbable
+    /// travels as in air instead), then air. Pure: the caller gathers the
+    /// entity colliders for [`ArmorStand::planned_move_velocity`] with the
+    /// same shaping [`ArmorStand::tick_move_looking`] then moves by, so
+    /// the glide is shaped once, never twice.
+    fn shape_move(
+        &self,
+        world: &World,
+        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        medium: StandMedium,
+    ) -> StandMove {
+        let v = self.velocity;
+        let clamped = Vec3::new(
+            if v.x.abs() < 0.003 { 0.0 } else { v.x },
+            if v.y.abs() < 0.003 { 0.0 } else { v.y },
+            if v.z.abs() < 0.003 { 0.0 } else { v.z },
+        );
+        let mut wanted = clamped;
+        let fall_flying = self.fall_flying;
+        // LivingEntity.travelFallFlying: on a climbable the glide travels
+        // as in air and stops (the flag clears after the move); off one,
+        // the glide's own movement is this tick's move. In a fluid
+        // `travelInFluid` has already taken the tick, climbable or not.
+        let climbable = medium == StandMedium::Air
+            && horizon_world::climbing::on_climbable(
+                &mut StandClimbing {
+                    world,
+                    position: BlockPos::containing(self.position),
+                    fall_flying,
+                },
+                climbing,
+            )
+            .unwrap_or(false);
+        let gliding = fall_flying && medium == StandMedium::Air && !climbable;
+        if gliding {
+            wanted = crate::motion::fall_flying_movement(
+                wanted,
+                self.pitch,
+                self.yaw,
+                self.get_gravity(),
+            );
+        } else if climbable {
+            // LivingEntity.handleOnClimbable; suppressing slide is Player-only.
+            let limit = f64::from(0.15f32);
+            wanted.x = wanted.x.clamp(-limit, limit);
+            wanted.z = wanted.z.clamp(-limit, limit);
+            if !wanted.y.is_nan() {
+                wanted.y = wanted.y.max(-limit);
+            }
+        }
+        StandMove {
+            clamped,
+            wanted,
+            gliding,
+            climbable,
+        }
+    }
+    /// The delta this tick's travel moves by, before the move gate's mods
+    /// and after a stuck block's scale — what `Entity.collide` expands the
+    /// stand's box by to gather its colliders. A marker or NoGravity stand
+    /// does not travel, so its planned move is nothing.
+    pub fn planned_move_velocity(
+        &self,
+        world: &World,
+        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        medium: StandMedium,
+    ) -> Vec3 {
+        if self.marker || self.is_no_gravity() {
+            return Vec3::ZERO;
+        }
+        let move_ = self.shape_move(world, climbing, medium);
+        if self.stuck.length_squared() > 1.0e-7 {
+            move_.wanted.multiply(self.stuck)
+        } else {
+            move_.wanted
+        }
+    }
     /// LivingEntity.travel (armor stands have no other movement): clamp tiny
     /// velocity components (`LivingEntity.aiStep`), move by the velocity (a
     /// landing stops the fall, `Block.updateEntityMovementAfterFallOn`, and a
@@ -2573,7 +2667,7 @@ impl ArmorStand {
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
         climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
-        in_water: bool,
+        medium: StandMedium,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
         context: &horizon_world::native_load_context::LoopContext,
@@ -2582,7 +2676,7 @@ impl ArmorStand {
             scene,
             facts,
             climbing,
-            in_water,
+            medium,
             border,
             entities,
             context,
@@ -2598,7 +2692,7 @@ impl ArmorStand {
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
         climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
-        in_water: bool,
+        medium: StandMedium,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
         context: &horizon_world::native_load_context::LoopContext,
@@ -2609,21 +2703,25 @@ impl ArmorStand {
         if self.marker {
             return None;
         }
-        let v = self.velocity;
-        let mut wanted = Vec3::new(
-            if v.x.abs() < 0.003 { 0.0 } else { v.x },
-            if v.y.abs() < 0.003 { 0.0 } else { v.y },
-            if v.z.abs() < 0.003 { 0.0 } else { v.z },
-        );
-        self.velocity = wanted;
+        // The one shaping `LivingEntity.travel` dispatches on (fluid, then
+        // fall-flying, then air): the same movement `planned_move_velocity`
+        // gathered this tick's colliders for.
+        let move_ = self.shape_move(scene.world, climbing, medium);
+        let StandMove {
+            clamped,
+            wanted,
+            gliding,
+            climbable,
+        } = move_;
+        self.velocity = clamped;
         // ArmorStand.travel: no physics with NoGravity, the velocity stays.
         if self.is_no_gravity() {
             return None;
         }
         // `travelInFluid` reads `isFalling` before the move and any push;
         // `travelInAir` reads ground friction before the move.
-        let falling = wanted.y <= 0.0;
-        let friction = if !in_water && self.on_ground {
+        let falling = clamped.y <= 0.0;
+        let friction = if medium == StandMedium::Air && self.on_ground {
             let below =
                 BlockPos::containing(self.position.subtract(Vec3::new(0.0, 0.500_001, 0.0)));
             let kind = "minecraft:armor_stand";
@@ -2643,27 +2741,8 @@ impl ArmorStand {
             )
             .unwrap_or(false)
         };
-        // LivingEntity.travelFallFlying: on a climbable the glide travels
-        // as in air and stops (the flag clears after the move); off one,
-        // the glide's own movement is this tick's move.
-        let climbable = !in_water && on_climbable(self.position);
-        let gliding = fall_flying && !in_water && !climbable;
-        if gliding {
-            wanted = crate::motion::fall_flying_movement(
-                wanted,
-                self.pitch,
-                self.yaw,
-                self.get_gravity(),
-            );
-        } else if climbable {
+        if climbable {
             self.enchantment_fall_distance = 0.0;
-            // LivingEntity.handleOnClimbable; suppressing slide is Player-only.
-            let limit = f64::from(0.15f32);
-            wanted.x = wanted.x.clamp(-limit, limit);
-            wanted.z = wanted.z.clamp(-limit, limit);
-            if !wanted.y.is_nan() {
-                wanted.y = wanted.y.max(-limit);
-            }
         }
         // After the climb: powder snow reads the fall `handleOnClimbable` may have forgotten.
         scene.subject = Some(self.powder_snow_subject());
@@ -2728,7 +2807,11 @@ impl ArmorStand {
                 velocity.z = 0.0;
             }
         }
-        if !gliding && !in_water && horizontal_collision && on_climbable(self.position) {
+        if !gliding
+            && medium == StandMedium::Air
+            && horizontal_collision
+            && on_climbable(self.position)
+        {
             velocity.y = 0.2;
         }
         self.velocity = velocity;
@@ -5012,9 +5095,15 @@ mod armor_stand_motion_tests {
                     binding: collision,
                     subject: None,
                 };
-                if let Some(step) =
-                    stand.tick_move(&mut scene, facts, &climbing, false, None, boxes, context)
-                {
+                if let Some(step) = stand.tick_move(
+                    &mut scene,
+                    facts,
+                    &climbing,
+                    StandMedium::Air,
+                    None,
+                    boxes,
+                    context,
+                ) {
                     stand.tick_settle(StandMedium::Air, step);
                 }
             }
@@ -5046,7 +5135,8 @@ mod armor_stand_motion_tests {
     /// step is gravity × (−1 + 0.75) lifted by 10%, dragged 0.98:
     /// 0.08 × −0.25 × 0.9 × 0.98 = −0.01764 — instead of the air path's
     /// −0.0784 with no move. On a climbable it travels as in air and the
-    /// flag clears.
+    /// flag clears; in lava the fluid branch takes the tick and it does
+    /// not glide at all.
     #[test]
     #[ignore = "daily"]
     fn a_fall_flying_flag_glides_a_stand_until_a_climbable_stops_it() {
@@ -5064,14 +5154,30 @@ mod armor_stand_motion_tests {
                 binding: collision,
                 subject: None,
             };
-            if let Some(step) =
-                stand.tick_move(&mut scene, facts, climbing, false, None, &[], context)
-            {
+            if let Some(step) = stand.tick_move(
+                &mut scene,
+                facts,
+                climbing,
+                StandMedium::Air,
+                None,
+                &[],
+                context,
+            ) {
                 stand.tick_settle(StandMedium::Air, step);
             }
         };
         let mut gliding = ArmorStand::new(1, Vec3::new(20.5, 8.0, 20.5), 0.0);
         gliding.fall_flying = true;
+        // The collider query expands by this planned delta, glide included.
+        assert!(
+            (gliding
+                .planned_move_velocity(&world, climbing, StandMedium::Air)
+                .y
+                + 0.01764)
+                .abs()
+                < 1.0e-6,
+            "planned glide delta"
+        );
         tick(&mut gliding);
         assert!(
             (gliding.velocity.y + 0.01764).abs() < 1.0e-6,
@@ -5091,6 +5197,36 @@ mod armor_stand_motion_tests {
             plain.velocity.y
         );
         assert_eq!(plain.position.y, 8.0);
+        // In lava the fluid branch takes the tick (`LivingEntity.travel`
+        // dispatches fluid before fall-flying): no glide move, and the
+        // lava settle sinks a resting stand by gravity / 4.
+        let mut lava_stand = ArmorStand::new(1, Vec3::new(20.5, 8.0, 20.5), 0.0);
+        lava_stand.fall_flying = true;
+        {
+            let mut scene = SceneCollisions {
+                world: &world,
+                binding: collision,
+                subject: None,
+            };
+            if let Some(step) = lava_stand.tick_move(
+                &mut scene,
+                facts,
+                climbing,
+                StandMedium::Lava { shallow: false },
+                None,
+                &[],
+                context,
+            ) {
+                lava_stand.tick_settle(StandMedium::Lava { shallow: false }, step);
+            }
+        }
+        assert_eq!(lava_stand.position.y, 8.0, "lava does not glide");
+        assert!(
+            (lava_stand.velocity.y + 0.02).abs() < 1.0e-9,
+            "deep lava sink from rest, got {}",
+            lava_stand.velocity.y
+        );
+        assert!(lava_stand.fall_flying, "fluid travel leaves the flag");
         // On a ladder the glide stops: the air path's climb clamp moves
         // it −0.15, and the flag clears.
         let mut ladder_state = assets
@@ -5110,9 +5246,15 @@ mod armor_stand_motion_tests {
                 binding: collision,
                 subject: None,
             };
-            if let Some(step) =
-                stand.tick_move(&mut scene, facts, climbing, false, None, &[], context)
-            {
+            if let Some(step) = stand.tick_move(
+                &mut scene,
+                facts,
+                climbing,
+                StandMedium::Air,
+                None,
+                &[],
+                context,
+            ) {
                 stand.tick_settle(StandMedium::Air, step);
             }
         };

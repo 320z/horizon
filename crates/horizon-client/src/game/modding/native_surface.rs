@@ -211,7 +211,7 @@ mod tests {
                         &mut scene,
                         game.res.facts(),
                         &game.motion.climbing,
-                        false,
+                        StandMedium::Air,
                         None,
                         &[],
                         &game.loop_context,
