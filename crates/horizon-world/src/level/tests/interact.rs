@@ -176,8 +176,10 @@ fn a_cactus_flower_follows_a_shulker_boxs_live_support_shape() {
 /// `ScaffoldingBlockItem.updatePlacementContext`: sneaking inside the
 /// topmost scaffolding steps up out of the world, which fails as
 /// `FailedTooHigh` with the build limit (vanilla's `sendBuildLimitMessage`
-/// limit); one lower the same step places.
+/// limit); one lower the same step places. Through `world!()`, so it needs
+/// the prepared resources like the other fixture tests.
 #[test]
+#[ignore = "daily"]
 fn scaffolding_stepping_above_the_build_limit_fails_too_high() {
     let mut w = world!();
     let scaffold = w.id("scaffolding", &[]);
