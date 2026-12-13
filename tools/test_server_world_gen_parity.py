@@ -19,8 +19,8 @@ ChunkStatusTasks.generateStructureStarts does nothing).
 and MinecraftServer.setInitialSpawn places the spawn bonus chest; compared is how many chests with its loot table
 the saved chunks hold (where it stands comes from the level's unseeded random). On a world that already exists the
 flag does nothing: that case starts the server once without it, then again with it. One case installs a data pack
-replacing `minecraft:bonus_chest` with a simple dragon-egg feature: compared are the saved bonus-loot chests
-(none: the replacement places, not the hardcoded chest) and the chunk sections holding a dragon egg (one).
+replacing `minecraft:bonus_chest` with a simple beacon feature: compared are the saved bonus-loot chests
+(none: the replacement places, not the hardcoded chest) and the chunk sections holding a beacon (one).
 The bonus cases also compare how often `Selecting global world spawn...` is logged: once on a new world
 (`LoggingLevelLoadListener` at `PREPARE_GLOBAL_SPAWN`), never on the reopened one.
 
@@ -88,7 +88,7 @@ REPLACED = {'bonus-chest-replaced': {
                                          'min_format': 121, 'max_format': 121}}),
     'data/minecraft/worldgen/feature/bonus_chest.json': json.dumps(
         {'type': 'simple_block',
-         'to_place': {'type': 'simple', 'state': {'id': 'minecraft:dragon_egg'}}}),
+         'to_place': {'type': 'simple', 'state': {'id': 'minecraft:beacon'}}}),
 }}
 # Cases whose world is made by a first start without ARGS.
 EXISTING = {'bonus-chest-existing'}
@@ -132,16 +132,27 @@ def bonus_chests(world):
     return f'spawn bonus chests: {count}'
 
 
-def dragon_egg_sections(world):
-    """How many saved overworld chunk sections hold a dragon egg in their palette."""
+def palette_name(entry):
+    """A saved chunk palette entry's block id, in every form anvil_dump yields:
+    a bare string (single-entry palettes), a compound with a Name, and the
+    compound anvil_dump reads back with an empty key (multi-entry palettes)."""
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        return entry.get('Name') or entry.get('') or next(iter(entry.values()), None)
+    return None
+
+
+def replaced_sections(world):
+    """How many saved overworld chunk sections hold a beacon in their palette:
+    the replaced bonus-chest feature's block, placed once at the spawn."""
     count = 0
     for region in sorted((world / 'dimensions/minecraft/overworld/region').glob('*.mca')):
         for chunk in anvil_dump.region_chunks(region).values():
             for section in anvil_dump.plain(chunk, True).get('sections', []):
                 palette = section.get('block_states', {}).get('palette', [])
-                count += any(e.get('Name') == 'minecraft:dragon_egg' if isinstance(e, dict)
-                             else e == 'minecraft:dragon_egg' for e in palette)
-    return f'dragon egg sections: {count}'
+                count += any(palette_name(e) == 'minecraft:beacon' for e in palette)
+    return f'replaced feature sections: {count}'
 
 
 def global_spawn_logs(lines):
@@ -188,7 +199,7 @@ def run_case(label, command, build, case):
         out.append(bonus_chests(directory / 'world'))
         out.append(f'global spawn log lines: {global_spawn_logs(server.lines)}')
     if case in REPLACED:
-        out.append(dragon_egg_sections(directory / 'world'))
+        out.append(replaced_sections(directory / 'world'))
     out += [f'{m.group(1)}: {m.group(2)}' for l in server.lines if (m := WORKER.search(l))]
     settings = anvil_dump.plain(anvil_dump.read_dat(directory / 'world/data/minecraft/world_gen_settings.dat'),
                                 True, typed=True)
@@ -225,7 +236,7 @@ def main():
         raise AssertionError(f'vanilla made no flat world or logged no error (see {build})')
     if 'spawn bonus chests: 0' not in vanilla or 'spawn bonus chests: 1' not in vanilla:
         raise AssertionError(f'vanilla placed no bonus chest, or one on a world that existed (see {build})')
-    if vanilla.count('dragon egg sections: 1') != 1:
+    if vanilla.count('replaced feature sections: 1') != 1:
         raise AssertionError(f'vanilla did not place the replaced bonus-chest feature exactly once (see {build})')
     if 'global spawn log lines: 0' not in vanilla or not any(
             l.startswith('global spawn log lines: ') and not l.endswith(': 0') for l in vanilla):
@@ -237,9 +248,9 @@ def main():
         scope='a new dedicated-server world: level-type (flat, normal, amplified, large_biomes, '
               'single_biome_surface, unknown), a flat world\'s generator-settings, generate-structures, '
               '--bonusChest on a new (hardcore) world, on one that exists, and with bonus_chest replaced by a '
-              'dragon-egg feature, as world_gen_settings.dat and the lines logged; without structures, locate '
+              'beacon feature, as world_gen_settings.dat and the lines logged; without structures, locate '
               'structure\'s replies and the saved chunks\' structure starts and references; with --bonusChest, '
-              'the saved spawn bonus chests, the global-spawn log line count, and (replaced) dragon egg sections.'))
+              'the saved spawn bonus chests, the global-spawn log line count, and (replaced) beacon sections.'))
     print(f'server world gen: {len(CASES)} cases, {len(vanilla)} lines identical')
 
 
