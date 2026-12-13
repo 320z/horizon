@@ -1762,7 +1762,8 @@ pub mod tests {
     /// `EnchantmentHelper.processAmmoUse`: the weapon's `ammo_use` effects
     /// run over the amount with the ammo as the tool, read back as an int:
     /// Infinity's set-0 for plain arrows only, a fraction under 1 truncates
-    /// to using none, and a set 2 uses two.
+    /// to using none, a set 2 uses two, and a negative set stays negative
+    /// (a negative half truncates toward zero to using none).
     #[test]
     fn ammo_use_is_evaluated_as_an_int_amount() {
         let infinity_like = json!({"effects":{"minecraft:ammo_use":[{
@@ -1778,11 +1779,19 @@ pub mod tests {
         let two = json!({"effects":{"minecraft:ammo_use":[{
             "effect": {"type": "minecraft:set", "value": 2.0}
         }]}});
+        let negative = json!({"effects":{"minecraft:ammo_use":[{
+            "effect": {"type": "minecraft:set", "value": -2.0}
+        }]}});
+        let negative_half = json!({"effects":{"minecraft:ammo_use":[{
+            "effect": {"type": "minecraft:set", "value": -0.5}
+        }]}});
         let enchantments = Enchantments::default()
             .with_entries([
                 ("test:free_plain", &infinity_like),
                 ("test:half", &half),
                 ("test:two", &two),
+                ("test:negative", &negative),
+                ("test:negative_half", &negative_half),
             ])
             .unwrap()
             .unwrap();
@@ -1818,6 +1827,24 @@ pub mod tests {
         assert_eq!(
             enchantments.process_ammo_use(&bow, "minecraft:arrow", None, &mut random, 1),
             2
+        );
+        bow.data_mut().enchantments.clear();
+        bow.data_mut()
+            .enchantments
+            .push(("test:negative".into(), 1));
+        assert_eq!(
+            enchantments.process_ammo_use(&bow, "minecraft:arrow", None, &mut random, 1),
+            -2,
+            "a negative amount stays negative, for split to grow the stack"
+        );
+        bow.data_mut().enchantments.clear();
+        bow.data_mut()
+            .enchantments
+            .push(("test:negative_half".into(), 1));
+        assert_eq!(
+            enchantments.process_ammo_use(&bow, "minecraft:arrow", None, &mut random, 1),
+            0,
+            "-0.5 truncates toward zero, like intValue"
         );
     }
 

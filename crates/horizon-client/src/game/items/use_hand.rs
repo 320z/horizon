@@ -904,13 +904,20 @@ impl Game<'_> {
             critical: power >= 1.0,
             effect,
         };
-        // ProjectileWeaponItem.draw and shoot: the weapon's enchantments decide
-        // how many arrows leave and how far apart they fan (Multishot: two more
-        // arrows, ten degrees of spread).
-        let (count, spread) = self.bow_volley(stack);
+        // ProjectileWeaponItem.draw, then shoot: the weapon's enchantments
+        // decide how many arrows leave (`processProjectileCount`, Multishot:
+        // two more arrows), `useAmmo` settles how much of the stack the
+        // first drawn arrow uses, and only then does `shoot` fan the drawn
+        // arrows by `processProjectileSpread` (Multishot: ten degrees) —
+        // and only when at least one arrow was drawn, so a spread effect's
+        // random draws happen after the ammo_use draws, never for an empty
+        // volley.
+        let count = self.bow_projectile_count(stack);
         // `useAmmo` for the first drawn arrow: `processAmmoUse` over 1 (0 for
         // creative, whose materials are infinite), never for the rest. Over
-        // the stack's count it draws nothing; 0 draws an intangible arrow.
+        // the stack's count it returns empty; 0 draws an intangible arrow;
+        // any other amount goes through `split(amount)`, whose negative
+        // copy is not drawn but whose `shrink(amount)` grows the stack.
         let ammo_use = if self.creative || count == 0 {
             0
         } else {
@@ -929,6 +936,16 @@ impl Game<'_> {
         } else {
             count.saturating_sub(1)
         };
+        // `shoot` evaluates the spread only for a non-empty volley.
+        let spread = if drawn_count > 0 {
+            self.bow_projectile_spread(stack)
+        } else {
+            0.0
+        };
+        // The first drawn arrow is `split(ammo_use)` (an intangible count-1
+        // copy when the amount is 0); the extras after it are forced
+        // infinite count-1 copies.
+        let first_count = if ammo_use > 0 { ammo_use as u32 } else { 1 };
         let (velocity, on_ground) = self.player.as_ref().map_or((Vec3::ZERO, true), |pl| {
             (self.known_player_movement(), pl.ground.on_ground)
         });
@@ -960,7 +977,15 @@ impl Game<'_> {
             // volley are forced infinite the same way. Only a tangible first
             // arrow is the player's to take.
             if let Some(a) = arrow.arrow.as_mut() {
-                a.set_item(&horizon_client::arrows::drawn_ammo(&ammo, intangible));
+                a.set_item(&horizon_client::arrows::drawn_ammo_with_count(
+                    &ammo,
+                    if index == 0 && first_drawn {
+                        first_count
+                    } else {
+                        1
+                    },
+                    intangible,
+                ));
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
                 a.fired_from_weapon = weapon.clone();
                 a.pierce = pierce;
@@ -1003,28 +1028,29 @@ impl Game<'_> {
         self.audio
             .play("minecraft:entity.arrow.shoot", Some(feet), 1.0, pitch);
         self.award_stat("used", "minecraft:bow", 1);
-        // useAmmo splits the amount `processAmmoUse` left from the ammo stack
-        // for the first drawn projectile, and nothing for the rest: a 0
-        // (creative, Infinity) splits nothing, and an amount over the stack
-        // drew no first arrow and split nothing either.
-        if !self.creative
-            && ammo_use > 0
-            && !first_empty
-            && let Some(i) = arrow_slot
-        {
+        // useAmmo's `split(ammo_use)` settles the source stack for the first
+        // drawn projectile, and nothing for the rest: a positive amount
+        // shrinks the stack by it and an amount over the stack split
+        // nothing, a 0 (creative, Infinity) split nothing either, and a
+        // negative amount's split grew the stack by |amount|.
+        if !self.creative && let Some(i) = arrow_slot {
             let cell = self.stack_in_mut(i);
             if let Some(s) = cell.as_mut() {
-                s.count = s.count.saturating_sub(ammo_use as u32);
-                if s.count == 0 {
-                    *cell = None;
+                if ammo_use > 0 && !first_empty {
+                    s.count = s.count.saturating_sub(ammo_use as u32);
+                    if s.count == 0 {
+                        *cell = None;
+                    }
+                } else if ammo_use < 0 {
+                    s.count = s.count.saturating_add(ammo_use.unsigned_abs());
                 }
             }
         }
     }
-    /// `EnchantmentHelper.processProjectileCount` and `processProjectileSpread`
-    /// for `weapon`: the arrows a shot draws (1, plus Multishot's 2) and the
-    /// spread they fan over (0, plus Multishot's 10 degrees).
-    fn bow_volley(&mut self, weapon: &ItemStack) -> (usize, f32) {
+    /// `EnchantmentHelper.processProjectileCount` for `weapon`: the arrows a
+    /// shot draws (1, plus Multishot's 2). `ProjectileWeaponItem.draw`
+    /// evaluates this before the first projectile's `ammo_use`.
+    fn bow_projectile_count(&mut self, weapon: &ItemStack) -> usize {
         let ctx = horizon_client::enchant::EffectContext {
             this: Some("minecraft:player"),
             items: Some(world_items!(self)),
@@ -1035,22 +1061,38 @@ impl Game<'_> {
                 .map(|p| [p.position.x, p.position.y, p.position.z]),
             ..Default::default()
         };
-        let enchantments = &world_stations!(self).enchantments;
-        let count = enchantments.modify_value(
+        let count = world_stations!(self).enchantments.modify_value(
             Some(weapon),
             "minecraft:projectile_count",
             &ctx,
             &mut self.world.random,
             1.0,
         );
-        let spread = enchantments.modify_value(
+        count.floor().max(0.0) as usize
+    }
+    /// `EnchantmentHelper.processProjectileSpread` for `weapon`: the spread
+    /// the drawn arrows fan over (0, plus Multishot's 10 degrees).
+    /// `ProjectileWeaponItem.shoot` evaluates this after the draw, only for
+    /// a non-empty volley.
+    fn bow_projectile_spread(&mut self, weapon: &ItemStack) -> f32 {
+        let ctx = horizon_client::enchant::EffectContext {
+            this: Some("minecraft:player"),
+            items: Some(world_items!(self)),
+            // `Enchantment.entityContext`: ORIGIN is the player's position.
+            origin: self
+                .player
+                .as_ref()
+                .map(|p| [p.position.x, p.position.y, p.position.z]),
+            ..Default::default()
+        };
+        let spread = world_stations!(self).enchantments.modify_value(
             Some(weapon),
             "minecraft:projectile_spread",
             &ctx,
             &mut self.world.random,
             0.0,
         );
-        (count.floor().max(0.0) as usize, spread.max(0.0))
+        spread.max(0.0)
     }
     /// `EnchantmentHelper.getPiercingCount` for `ammo`: the weapon's
     /// `projectile_piercing` (Piercing, one entity per level).
