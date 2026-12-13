@@ -16,8 +16,9 @@ no move, landing or equipment change can run the effects instead:
   on-ground state this client cannot report in spectator; the daily
   Rust tests pin it on the local player by setting that state
   directly, and the exit run itself is the single vanilla call above.
-- Soul Speed: modifier off after a block change while flying in
-  spectator over soul sand; leaving spectator turns it back on.
+- Soul Speed: modifier on over soul sand, off with the boots off
+  and still off in spectator over soul sand; leaving spectator
+  turns it back on in the same cell.
 - Shoulder parrot: a tame parrot that has sat on Alice's shoulder past
   the 20-tick wait is back in the world after switching to spectator.
 
@@ -26,9 +27,9 @@ with this harness's per-step waits (each step is 30 ticks, so the sat
 age at the switch always passes 20); the daily Rust tests pin it by
 directly setting game time. Entering spectator also stops
 location-based effects in vanilla (`stopLocationBasedEffects`); the
-Soul Speed scenario reaches the off state by a spectator block change
-instead, which both servers agree on, so the entry stop itself is not
-pinned here.
+Soul Speed scenario reaches its off state by taking the boots off
+in survival, which both servers agree on, so the entry stop itself
+is not pinned here.
 """
 import json
 import struct
