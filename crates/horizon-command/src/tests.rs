@@ -1905,6 +1905,41 @@ fn a_free_identifier_keeps_vanillas_empty_paths_and_rejects_invalid_namespaces()
     }
 }
 
+/// A loot table entry's `#tag` value is read with `Identifier.read` on the
+/// substring (`TagKey.hashedCodec`): an invalid name fails the holder-set
+/// either with the identifier error, while bare names (an empty
+/// namespace, an empty path, `#` alone) stay valid.
+#[test]
+fn a_loot_table_tag_name_is_read_as_an_identifier() {
+    let registries = reg();
+    let decode_value = |value: &str| {
+        let text = format!(
+            "{{pools:[{{rolls:1,entries:[{{type:\"minecraft:loot_table\",value:\"{value}\"}}]}}]}}"
+        );
+        let tag = crate::snbt::parse_fully(&text).unwrap();
+        crate::codec::decode("minecraft:loot_table", &tag, &registries)
+    };
+    assert_eq!(
+        decode_value("#bad id!").unwrap_err(),
+        "Failed to parse either. First: Not a valid resource location: bad id! \
+         Non [a-z0-9/._-] character in path of location: minecraft:bad id!; \
+         Second: Failed to parse either. First: Not a list: \"#bad id!\"; \
+         Second: Not a valid resource location: #bad id! \
+         Non [a-z0-9/._-] character in path of location: minecraft:#bad id!"
+    );
+    assert_eq!(
+        decode_value("#..:x").unwrap_err(),
+        "Failed to parse either. First: Not a valid resource location: ..:x \
+         Non [a-z0-9_.-] character in namespace of identifier: ..:x; \
+         Second: Failed to parse either. First: Not a list: \"#..:x\"; \
+         Second: Not a valid resource location: #..:x \
+         Non [a-z0-9_.-] character in namespace of identifier: #..:x"
+    );
+    for value in ["#", "#:planks", "#planks", "#minecraft:", "#a:b/c", "#.."] {
+        assert!(decode_value(value).is_ok(), "{value}");
+    }
+}
+
 #[test]
 fn profiler_commands_parse_and_complete_for_a_player_without_operator_permission() {
     let reg = Registries {
