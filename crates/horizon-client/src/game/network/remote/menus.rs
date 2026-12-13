@@ -19,6 +19,11 @@ impl Game<'_> {
     /// engine doesn't model sends the clicks unpredicted. False when a click's
     /// slot isn't one of the menu's.
     pub(super) fn remote_menu_ops_body(&mut self, ops: &[(Option<usize>, i32, Input)]) -> bool {
+        if self.detached_menu().is_some() {
+            // The menu the shown mod screen was over is closed: its slot
+            // sends are refused, so a kept screen cannot act on it.
+            return false;
+        }
         // CrafterScreen.slotClicked: a slot toggle goes out before the click.
         if let [(Some(slot), button, input)] = ops {
             self.crafter_slot_clicked(*slot, *button, *input);
@@ -73,6 +78,9 @@ impl Game<'_> {
     /// the server (`broadcastChanges`), the answer the next step waits for.
     /// A prediction the server agrees with gets no answer at all.
     pub(super) fn remote_quick_move_unpredicted_body(&mut self, internal: usize) -> bool {
+        if self.detached_menu().is_some() {
+            return false;
+        }
         let (container, menu) = self.remote_menu();
         let Some(slot) = Self::menu_slot_index(&menu, internal) else {
             return false;
@@ -85,6 +93,9 @@ impl Game<'_> {
     /// A Shift double click on a server (`AbstractContainerScreen.mouseReleased`):
     /// a predicted QUICK_MOVE for every slot the engine moves, each sent.
     pub(super) fn remote_quick_move_all_body(&mut self, slot: usize, moved: &ItemStack) {
+        if self.detached_menu().is_some() {
+            return;
+        }
         let (container, _) = self.remote_menu();
         let mut sent: Vec<Predicted> = Vec::new();
         self.menu_session(|m, env, to_menu| {
@@ -103,6 +114,12 @@ impl Game<'_> {
         self.send_clicks(container, sent);
     }
     pub(super) fn send_clicks_body(&mut self, container: i32, clicks: Vec<Predicted>) {
+        if self
+            .detached_menu()
+            .is_some_and(|detached| container == detached.container)
+        {
+            return;
+        }
         // A result the engine claims to have changed is the one the server
         // agrees to (`click_agreed`), so it sends none: keep it. A result the
         // engine doesn't claim (a recipe it doesn't know) the server sends.
@@ -117,7 +134,7 @@ impl Game<'_> {
                 }
             }
         }
-        let state = self.remote.as_ref().map_or(0, |r| r.state_id);
+        let state = self.remote.as_ref().map_or(0, |r| r.state_id_for(container));
         let hashed = |g: &Self, s: &Option<ItemStack>| g.hashed_stack(s);
         for (slot, button, input, changed, carried) in clicks {
             let changed = changed.iter().map(|(i, s)| (*i, hashed(self, s))).collect();
@@ -166,7 +183,7 @@ impl Game<'_> {
             self.swing_arm();
         }
         let carried = self.hashed_stack(&self.carried);
-        let state = self.remote.as_ref().map_or(0, |r| r.state_id);
+        let state = self.remote.as_ref().map_or(0, |r| r.state_id_for(container));
         self.send(S::ContainerClick(play::ContainerClick {
             container,
             state,
@@ -225,6 +242,11 @@ impl Game<'_> {
     /// menu decides what it does (`clickMenuButton`). No sound: that is the
     /// screen's. False while no such menu is open.
     pub(super) fn remote_button_click_body(&self, button: i32) -> bool {
+        if self.detached_menu().is_some() {
+            // The menu the shown mod screen was over is closed: its button
+            // sends are refused, as its slot sends are.
+            return false;
+        }
         let Some(container) = self
             .remote
             .as_ref()
@@ -247,6 +269,45 @@ impl Game<'_> {
         }
         self.send(S::ContainerClose(play::ContainerClose { container }));
     }
+    /// Detaches the open menu for a shown mod screen (`Screen::Mod`): a
+    /// copy of its window id and type and its title, taken before
+    /// `remote_close_local` clears the live menu. The screen's reads and
+    /// title are served from it while the screen stays up (a
+    /// `screen_opening` veto kept it, or during that vetoed close itself);
+    /// gameplay keeps treating the menu as closed, and the snapshot drops
+    /// when the screen is removed.
+    fn detached_snapshot(&self) -> Option<DetachedMenu> {
+        if self.screen != Screen::Mod {
+            return None;
+        }
+        let r = self.remote.as_ref()?;
+        let (container, menu) = r.menu.as_ref()?;
+        Some(DetachedMenu {
+            container: *container,
+            menu: menu.clone(),
+            title: r.menu_title.clone(),
+            title_snapshot: r.menu_title_snapshot.clone(),
+        })
+    }
+    /// The detached menu a shown mod screen reads its identity and title
+    /// from: only while `Screen::Mod` is showing and no live menu has
+    /// replaced the closed one (a live menu's own reads win, and submits
+    /// against it go ahead).
+    pub(in crate::game) fn detached_menu(&self) -> Option<&DetachedMenu> {
+        if self.screen != Screen::Mod {
+            return None;
+        }
+        // Only against this connection's cleared menu: no connection (left
+        // or not yet made) has no menu this snapshot could be served for.
+        if !self
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.menu.as_ref().is_none())
+        {
+            return None;
+        }
+        self.mod_screen_detached_menu.as_ref()
+    }
     /// `LocalPlayer.clientSideCloseContainer`: the menu goes back to the
     /// inventory's (`Player.closeContainer`), then `Gui.setScreen(null)` takes
     /// down whatever screen is open, whichever window the server named. Each
@@ -258,7 +319,17 @@ impl Game<'_> {
     /// Horizon's own screens (a mod's, the HUD editor, Studio, the emote wheel)
     /// close as a Java mod's screen would; the HUD editor keeps its layout.
     pub(super) fn remote_client_side_close_container(&mut self) {
+        // Before the close clears the menu: if a mod's screen is showing
+        // over it, capture its identity and title for that screen, whose
+        // reads must outlive the menu while it stays up.
+        // `remote_close_local` drops any detached snapshot (a replacement
+        // or a non-detaching close must not resurrect it later), so the
+        // captured one is stored after it; a repeated close with no live
+        // menu left keeps the snapshot already detached.
+        let detached = self.detached_snapshot();
+        let prior = self.mod_screen_detached_menu.take();
         self.remote_close_local();
+        self.mod_screen_detached_menu = detached.or(prior);
         let before = self.screen;
         let overlay = self.screen_over_playing() || self.ui.chat_screen.is_some();
         if before == Screen::Playing && !overlay {
@@ -314,7 +385,13 @@ impl Game<'_> {
             Screen::CommandBlock => self.command_block_screen = None,
             Screen::BlockEditor => self.block_editor = None,
             Screen::DebugOptions => self.debug_options = None,
-            Screen::Mod => self.native_mod_screen = None,
+            Screen::Mod => {
+                self.native_mod_screen = None;
+                // The screen is actually removed now: its detached menu
+                // drops with it. (Kept by a veto, the early return above
+                // leaves both up until a later close removes them.)
+                self.mod_screen_detached_menu = None;
+            }
             Screen::EmoteWheel => self.close_emote_wheel(None),
             Screen::HudEditor => {
                 self.pvp.editor = None;
@@ -349,8 +426,13 @@ impl Game<'_> {
         // inventory moves the focus and closes the container in one press).
         self.pad_clear_focus();
         self.recipe_ui.reset_screen();
+        // Any menu detached for a shown mod screen is stale now: the
+        // server-close path stores its fresh capture after this, every
+        // other close or replacement leaves it dropped.
+        self.mod_screen_detached_menu = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(None);
+            r.menu_state_id = 0;
             r.set_menu_title(None);
             r.craft_result = None;
         }
@@ -379,9 +461,13 @@ impl Game<'_> {
         title: String,
         text: horizon_client::text::Text,
     ) {
+        self.remote_close_local();
+        self.book = None;
+        self.mod_screen = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu
                 .set(Some((container, "minecraft:merchant".to_owned())));
+            r.menu_state_id = 0;
             r.set_menu_title(Some(text.clone()));
         }
         let mut session = horizon_client::merchant::Session::new(Vec::new(), true);
@@ -463,8 +549,12 @@ impl Game<'_> {
             .map_or(target, |e| e.pos.map(|p| (p[0], p[1], p[2])));
         if menu == "minecraft:lectern" {
             // LecternScreen: the book and page come in the menu's content and data.
+            self.remote_close_local();
+            self.book = None;
+            self.mod_screen = None;
             if let Some(r) = self.remote.as_mut() {
                 r.menu.set(Some((p.container, menu)));
+                r.menu_state_id = 0;
                 r.set_menu_title(None);
             }
             // A menu whose screen opens replaces a dialog, as below.
@@ -475,6 +565,9 @@ impl Game<'_> {
         if let Some(kind) = Self::remote_station_kind(&menu) {
             let title = menu_title(&p.title);
             let pos = target.map_or([0, 0, 0], |t| [t.0, t.1, t.2]);
+            self.remote_close_local();
+            self.book = None;
+            self.mod_screen = None;
             self.close_dialogs();
             self.remote_open_station(p.container, menu, kind, title, pos);
             return;
@@ -555,10 +648,14 @@ impl Game<'_> {
         };
         // `MenuScreens.create` ends in `Gui.setScreen`: the menu's screen replaces a dialog
         // (and its waiting or warning screen), it does not open under it.
+        self.remote_close_local();
+        self.book = None;
+        self.mod_screen = None;
         self.close_dialogs();
         let title = menu_title(&p.title);
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(Some((p.container, menu.clone())));
+            r.menu_state_id = 0;
             r.set_menu_title(Some(title));
         }
         self.craft_size = if menu == "minecraft:crafting" { 3 } else { 2 };
@@ -611,15 +708,40 @@ impl Game<'_> {
     /// inventory; for another entity the window is closed again.
     pub(super) fn remote_open_mount_body(&mut self, p: play::MountScreenOpen) {
         let columns = usize::try_from(p.columns).unwrap_or(0).min(5);
+        // Captured before `open_remote_mount_menu`: showing the mount menu
+        // already drops `self.container`, but the prior container's copied
+        // block-entity slots still need clearing (as `remote_close_local_body` does).
+        let prior_container = self.container;
         if !self.open_remote_mount_menu(p.entity as u32, columns) {
             self.remote_reject_container(p.container);
             return;
+        }
+        // Clear any prior screen/container/station state without resetting the new mount menu.
+        self.pad_clear_focus();
+        self.recipe_ui.reset_screen();
+        // This path never calls `remote_close_local`, which drops a
+        // detached menu; the mount menu replaces any prior one.
+        self.mod_screen_detached_menu = None;
+        self.station = None;
+        self.book = None;
+        self.mod_screen = None;
+        self.craft_grid.fill(None);
+        self.carried = None;
+        self.craft_size = 2;
+        if let Some(key) = prior_container
+            && let Some(entity) = self.world.block_entities.get_mut(&key)
+        {
+            for s in entity.slots_mut() {
+                *s = None;
+            }
         }
         // `handleMountScreenOpen` sets the mount's inventory screen, over a dialog too.
         self.close_dialogs();
         if let Some(r) = self.remote.as_mut() {
             r.menu
                 .set(Some((p.container, format!("{MOUNT_MENU}{columns}"))));
+            r.menu_state_id = 0;
+            r.craft_result = None;
             r.set_menu_title(None);
         }
     }
