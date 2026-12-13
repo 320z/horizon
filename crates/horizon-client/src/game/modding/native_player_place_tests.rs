@@ -56,6 +56,56 @@ fn a_block_placed_as_a_player_runs_set_placed_by() {
     });
 }
 
+/// A wither skeleton wall skull written for a player as the pattern's fourth
+/// skull summons the wither (`WitherWallSkullBlock.setPlacedBy`).
+#[test]
+#[ignore = "daily"]
+fn a_wither_skull_placed_as_a_player_summons_the_wither() {
+    with_guests(|game| {
+        loaded(game);
+        game.ui.difficulty = 2;
+        let soul_sand = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:soul_sand")
+            .unwrap();
+        let wall_skull = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:wither_skeleton_wall_skull")
+            .unwrap();
+        // The wither T along X: soul sand at y=65 with its leg, the skull row
+        // at y=66 missing its centre.
+        for pos in [[2, 65, 4], [3, 65, 4], [4, 65, 4], [3, 64, 4]] {
+            game.world.set(pos[0], pos[1], pos[2], soul_sand).unwrap();
+        }
+        for pos in [[2, 66, 4], [4, 66, 4]] {
+            game.world.set(pos[0], pos[1], pos[2], wall_skull).unwrap();
+        }
+        let b = game.player(13).unwrap();
+        let level = game.level(game.dim.id()).unwrap();
+        let skull = api_state(game, "minecraft:wither_skeleton_wall_skull");
+        assert_eq!(b.place_block(game, level, [3, 66, 4], skull, true), Ok(()));
+        assert_eq!(
+            game.mobs
+                .iter()
+                .filter(|m| m.alive() && m.species() == horizon_client::mobs::Species::Wither)
+                .count(),
+            1,
+            "the completed pattern summons one wither"
+        );
+        let air = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:air")
+            .unwrap();
+        assert_eq!(game.world.block(3, 66, 4), air, "the pattern is cleared");
+    });
+}
+
 /// Each refusal is its own name and writes nothing.
 #[test]
 #[ignore = "daily"]
