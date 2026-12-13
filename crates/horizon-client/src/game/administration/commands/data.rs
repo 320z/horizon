@@ -1783,7 +1783,11 @@ mod tests {
             else {
                 return;
             };
-            let _ = game.world.set(pos[0], pos[1], pos[2], load_state);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            game.world.set(pos[0], pos[1], pos[2], load_state).unwrap();
             game.world.block_entities.insert(
                 key,
                 BlockEntity::StructureBlock(Box::new(
@@ -1816,11 +1820,11 @@ mod tests {
     /// `BlockDataAccessor.setData` captures the block state before loading the
     /// entity and re-sends that state (`sendBlockUpdated(pos, old, old, 3)`):
     /// a `/data merge` that loads a structure block's new mode into its entity
-    /// leaves the authoritative block state at the loaded mode, while the
-    /// immediate guest update packet still carries the pre-load state.
+    /// leaves the authoritative (stored) block state at the loaded mode, while
+    /// the immediate guest update packet still carries the pre-load state.
     #[test]
     #[ignore = "daily"]
-    fn a_data_merge_resends_the_state_from_before_the_load() {
+    fn a_data_merge_keeps_the_loaded_mode_in_the_stored_state() {
         with_game(|game| {
             let pos = [4, 64, 4];
             let key = (pos[0], pos[1], pos[2]);
@@ -1832,7 +1836,11 @@ mod tests {
             else {
                 return;
             };
-            let _ = game.world.set(pos[0], pos[1], pos[2], state);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            game.world.set(pos[0], pos[1], pos[2], state).unwrap();
             game.world.block_entities.insert(
                 key,
                 BlockEntity::StructureBlock(Box::new(
@@ -1843,6 +1851,13 @@ mod tests {
             );
             game.set_mode_property(key, "minecraft:structure_block", "save");
             let before = game.world.block(pos[0], pos[1], pos[2]);
+            let before_mode = game
+                .pack
+                .assets
+                .registry
+                .state(before)
+                .and_then(|s| s.properties.get("mode").map(String::as_str));
+            assert_eq!(before_mode, Some("save"));
             // The loaded mode's state, as `StructureBlockEntity.updateBlockState`
             // writes it: the same state with mode=load.
             let loaded = {
@@ -1869,6 +1884,13 @@ mod tests {
             ));
             // The authoritative state is the loaded one...
             assert_eq!(game.world.block(pos[0], pos[1], pos[2]), loaded);
+            let after_mode = game
+                .pack
+                .assets
+                .registry
+                .state(game.world.block(pos[0], pos[1], pos[2]))
+                .and_then(|s| s.properties.get("mode").map(String::as_str));
+            assert_eq!(after_mode, Some("load"));
             // ...while the immediate guest update re-sends the pre-load state, packet only.
             assert_eq!(game.world.block_packet_states.get(&key), Some(&before));
             assert_eq!(game.world.packet_block(key), before);
