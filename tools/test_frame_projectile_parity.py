@@ -96,8 +96,11 @@ def ops():
                 f'@e[type=minecraft:item_frame,tag=f_{tag},nbt={{Item:{{id:"minecraft:diamond"}}}}]',
                 holds_diamond)
 
-    def drop_read(z, item, expected=None, y=209):
-        near = f'x=5,y={y},z={z},dx=4,dy=4,dz=1'
+    def drop_read(z, item, expected=None, y=209, wide=False):
+        # Wide boxes for spawned items: spawn motion is random per run, and a
+        # narrow box there makes the read a coin flip between engines.
+        near = (f'x=0,y=208,z={z - 1},dx=15,dy=6,dz=3' if wide
+                else f'x=5,y={y},z={z},dx=4,dy=4,dz=1')
         exists_read(f'@e[type=minecraft:item,{near},nbt={{Item:{{id:"minecraft:{item}"}}}}]', expected)
 
     def shoot(z, tag, owner=''):
@@ -139,7 +142,7 @@ def ops():
         shoot(z, f'a_{name}', owner=f',Owner:{MOB_UUID}')
     out.append({'op': 'tick', 'n': 20})
     frame_reads('mobfilled', 12, present=1, holds_diamond=0)
-    drop_read(12, 'diamond', 1)
+    drop_read(12, 'diamond', 1, wide=True)
     drop_read(12, 'item_frame', 0)
     frame_reads('mobempty', 14, present=1)
     drop_read(14, 'diamond', 0)
@@ -160,10 +163,10 @@ def ops():
     # harness at the fixture control before the engines are compared.
     blast(4, 'b_invuln')
     frame_reads('invuln', 4)
-    drop_read(4, 'item_frame')
+    drop_read(4, 'item_frame', wide=True)
     blast(4, 'b_invuln_player', owner=f',owner:{PLAYER_UUID}')
     frame_reads('invuln', 4)
-    drop_read(4, 'item_frame')
+    drop_read(4, 'item_frame', wide=True)
 
     # The painting hangs on the west face of the wall at z=13 (own block 7,
     # facing west), a 1x1 kebab centred at y=211.
@@ -171,10 +174,10 @@ def ops():
         'variant:"minecraft:kebab",block_pos:[I;7,210,13],Pos:[7.96875d,211.0d,13.5d],Invulnerable:1b}', 1)
     blast(13, 'b_painting')
     exists_read('@e[type=minecraft:painting,tag=f_invuln_painting]')
-    drop_read(13, 'painting')
+    drop_read(13, 'painting', wide=True)
     blast(13, 'b_painting_player', owner=f',owner:{PLAYER_UUID}')
     exists_read('@e[type=minecraft:painting,tag=f_invuln_painting]')
-    drop_read(13, 'painting')
+    drop_read(13, 'painting', wide=True)
 
     # Below the world: `Entity.checkBelowWorld` discards at centre y < -128
     # (-64 - 64), silently, before the 100-tick survival check. Painting
