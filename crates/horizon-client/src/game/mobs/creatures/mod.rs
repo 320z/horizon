@@ -1587,7 +1587,11 @@ impl Game<'_> {
             let bounds = m.bounds();
             self.effects_on_death(&names, bounds, m.silent, Some(m.id), Some(&mut m.random));
         }
-        self.deliver_pending_mob_actions(level_id)?;
+        // The death effects run even when delivery fails after the blast
+        // itself landed (the batch is retained and retried next tick, its
+        // damage then turned away by invulnerability): the corpses are
+        // consumed either way, and losing them would lose the effects.
+        let delivery = self.deliver_pending_mob_actions(level_id);
         for mut m in fuse_corpses {
             let names: Vec<&'static str> = m
                 .extra
@@ -1598,6 +1602,7 @@ impl Game<'_> {
             let bounds = m.bounds();
             self.effects_on_death(&names, bounds, m.silent, Some(m.id), Some(&mut m.random));
         }
+        delivery?;
         self.finish_creature_entities(&mut laps, &primable)
     }
 
