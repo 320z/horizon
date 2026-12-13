@@ -80,11 +80,11 @@ def end_departure_passengers(cmd, setup):
     for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
         ops.append(cmd(f'/execute in minecraft:the_end run data get entity @e[tag={entity},limit=1] Rotation',
                        expect_result=2))
-    ops.append({'op': 'tick', 'n': 1})
-    for dimension in ('the_end', 'overworld'):
-        ops.append(cmd(f'/execute in minecraft:{dimension} run data get entity @e[tag=enddep_vehicle,limit=1] Pos',
-                       expect_result=3))
-    ops.append({'op': 'tick', 'n': 1})
+    for _ in range(3):
+        ops.append({'op': 'tick', 'n': 1})
+        for dimension in ('the_end', 'overworld'):
+            ops.append(cmd(f'/execute in minecraft:{dimension} run data get entity @e[tag=enddep_vehicle,limit=1] Pos',
+                           expect_result=3))
     for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
         ops.append(cmd(f'/execute in minecraft:overworld run data get entity @e[tag={entity},limit=1] Rotation',
                        expect_result=2))

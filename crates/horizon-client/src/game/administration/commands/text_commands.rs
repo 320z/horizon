@@ -78,6 +78,28 @@ fn default_separator() -> Text {
     Text::literal(", ").with_color(horizon_client::text::GRAY)
 }
 
+/// A resolved contents result as one component object: an array is an empty
+/// root over its elements, a string a plain literal.
+fn wrap_component(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(_) => v,
+        Value::Array(items) => serde_json::json!({ "text": "", "extra": items }),
+        Value::String(s) => serde_json::json!({ "text": s }),
+        _ => serde_json::json!({ "text": "" }),
+    }
+}
+
+/// `MutableComponent.append`: one more sibling under the root contents.
+fn append_sibling(root: &mut serde_json::Value, sibling: serde_json::Value) {
+    if let serde_json::Value::Object(fields) = root {
+        match fields.get_mut("extra") {
+            Some(serde_json::Value::Array(extra)) => extra.push(sibling),
+            slot => *slot = Some(serde_json::Value::Array(vec![sibling])),
+        }
+    }
+}
+
 impl Game<'_> {
     /// `ComponentArgument.getResolvedComponent` for the source
     /// (`ResolutionContext.create(source)`), selectors joined by
@@ -279,6 +301,42 @@ impl Game<'_> {
         depth: usize,
         contents: &mut dyn FnMut(&serde_json::Map<String, serde_json::Value>) -> Option<Text>,
     ) -> Text {
+        let plain = o.get("plain").and_then(|v| v.as_bool()) == Some(true);
+        let interpret = o.get("interpret").and_then(|v| v.as_bool()) == Some(true);
+        let separator = match o.get("separator") {
+            Some(sep) => horizon_client::component::to_text_with(
+                sep,
+                &mut |s| format_list(self.selector_names(s), &default_separator()),
+                contents,
+            ),
+            None => Text::literal(", "),
+        };
+        let mut out = Text::empty();
+        let mut first = true;
+        for tag in self.nbt_tag_values(o) {
+            if !first {
+                out.push(separator.clone());
+            }
+            first = false;
+            let piece = if interpret {
+                let json = horizon_client::scoreboard::tag_to_json(&tag);
+                let (json, _) = self.resolve_display_json(json, target, depth + 1);
+                horizon_client::scoreboard::comp_text(&json)
+            } else if plain {
+                Text::literal(horizon_client::snbt::pretty(&tag).plain())
+            } else {
+                horizon_client::snbt::pretty(&tag)
+            };
+            out.push(piece);
+        }
+        out
+    }
+    /// The values an `nbt` object's path matches, in source and path order
+    /// (the stream `NbtContents.resolve` formats).
+    fn nbt_tag_values(
+        &mut self,
+        o: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<horizon_core::nbt::Tag> {
         use horizon_core::nbt::Tag;
         let path = o.get("nbt").and_then(|v| v.as_str()).unwrap_or("");
         let mut sources: Vec<Tag> = Vec::new();
@@ -314,39 +372,112 @@ impl Game<'_> {
             }
         }
         let Ok(compiled) = horizon_client::nbt_path::NbtPath::parse(path) else {
-            return Text::empty();
+            return Vec::new();
         };
-        let plain = o.get("plain").and_then(|v| v.as_bool()) == Some(true);
-        let interpret = o.get("interpret").and_then(|v| v.as_bool()) == Some(true);
-        let separator = match o.get("separator") {
-            Some(sep) => horizon_client::component::to_text_with(
-                sep,
-                &mut |s| format_list(self.selector_names(s), &default_separator()),
-                contents,
-            ),
-            None => Text::literal(", "),
-        };
-        let mut out = Text::empty();
-        let mut first = true;
-        for data in &sources {
-            for tag in compiled.get(data).unwrap_or_default() {
-                if !first {
-                    out.push(separator.clone());
+        sources
+            .iter()
+            .flat_map(|data| compiled.get(data).unwrap_or_default())
+            .collect()
+    }
+    /// `SelectorContents.resolve` as a component tree: one match is its
+    /// display-name component itself, several are joined by the resolved
+    /// `separator` (else `ComponentUtils.DEFAULT_SEPARATOR`) under an empty
+    /// root, as `ComponentUtils.formatList` builds it.
+    fn resolve_selector_json(
+        &mut self,
+        raw: &str,
+        separator: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        use serde_json::Value;
+        let names: Vec<Value> = self
+            .selector_names(raw)
+            .iter()
+            .map(Text::component)
+            .collect();
+        match names.len() {
+            0 => serde_json::json!({ "text": "" }),
+            1 => names.into_iter().next().expect("one name"),
+            _ => {
+                let separator = separator.unwrap_or_else(|| default_separator().component());
+                let mut extra = Vec::new();
+                for (index, name) in names.into_iter().enumerate() {
+                    if index > 0 {
+                        extra.push(separator.clone());
+                    }
+                    extra.push(name);
                 }
-                first = false;
-                let piece = if interpret {
-                    let json = horizon_client::scoreboard::tag_to_json(&tag);
-                    let (json, _) = self.resolve_display_json(json, target, depth + 1);
-                    horizon_client::scoreboard::comp_text(&json)
-                } else if plain {
-                    Text::literal(horizon_client::snbt::pretty(&tag).plain())
-                } else {
-                    horizon_client::snbt::pretty(&tag)
-                };
-                out.push(piece);
+                serde_json::json!({ "text": "", "extra": extra })
             }
         }
-        out
+    }
+    /// `NbtContents.resolve` as a component tree: the pieces are reduced as
+    /// vanilla reduces them (`acc.append(separator).append(piece)`), each
+    /// rich or plain piece an empty root over its styled (or plain) spans,
+    /// an interpreted piece the parsed component resolved against `target`.
+    fn resolve_nbt_json(
+        &mut self,
+        o: &serde_json::Map<String, serde_json::Value>,
+        target: Option<Target>,
+        depth: usize,
+    ) -> serde_json::Value {
+        use serde_json::Value;
+        let plain = o.get("plain").and_then(|v| v.as_bool()) == Some(true);
+        let interpret = o.get("interpret").and_then(|v| v.as_bool()) == Some(true);
+        // `DEFAULT_NO_STYLE_SEPARATOR`: ", " with no style.
+        let separator = o
+            .get("separator")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({ "text": ", " }));
+        let mut result: Option<Value> = None;
+        for tag in self.nbt_tag_values(o) {
+            let piece = if interpret {
+                let json = horizon_client::scoreboard::tag_to_json(&tag);
+                let (json, _) = self.resolve_display_json(json, target, depth + 1);
+                wrap_component(json)
+            } else if plain {
+                let pretty = horizon_client::snbt::pretty(&tag);
+                Value::Object(
+                    [
+                        ("text".into(), Value::String(String::new())),
+                        (
+                            "extra".into(),
+                            Value::Array(
+                                pretty
+                                    .spans
+                                    .iter()
+                                    .map(|s| Value::String(s.text.clone()))
+                                    .collect(),
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            } else {
+                // `TextComponentTagVisitor` appends its styled spans to an
+                // empty root, so even a one-span piece keeps that wrapper.
+                let component = horizon_client::snbt::pretty(&tag).component();
+                match component {
+                    Value::Object(fields)
+                        if !fields.contains_key("extra") && !fields.is_empty() =>
+                    {
+                        let mut wrapper = serde_json::Map::new();
+                        wrapper.insert("text".into(), Value::String(String::new()));
+                        wrapper.insert("extra".into(), Value::Array(vec![Value::Object(fields)]));
+                        Value::Object(wrapper)
+                    }
+                    other => other,
+                }
+            };
+            match &mut result {
+                None => result = Some(piece),
+                Some(acc) => {
+                    append_sibling(acc, separator.clone());
+                    append_sibling(acc, piece);
+                }
+            }
+        }
+        result.unwrap_or_else(|| serde_json::json!({ "text": "" }))
     }
     /// `TextDisplay.readAdditionalSaveData` on a server level: the saved text
     /// resolves once, here at load, against the display itself as the
@@ -473,11 +604,16 @@ impl Game<'_> {
                 {
                     return (Value::Object(o), changed);
                 }
-                let (resolved, drop): (Option<Text>, &[&str]) =
+                let (resolved, drop): (Option<Value>, &[&str]) =
                     if (typed.as_deref() == Some("score") || typed.is_none())
                         && o.contains_key("score")
                     {
-                        (self.resolve_score_component(&o, target).ok(), &["score"])
+                        (
+                            self.resolve_score_component(&o, target)
+                                .ok()
+                                .map(|text| text.component()),
+                            &["score"],
+                        )
                     } else if (typed.as_deref() == Some("selector") || typed.is_none())
                         && o.contains_key("selector")
                     {
@@ -486,19 +622,15 @@ impl Game<'_> {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned();
-                        let separator = match o.get("separator") {
-                            Some(separator) => horizon_client::scoreboard::comp_text(separator),
-                            None => default_separator(),
-                        };
                         (
-                            Some(format_list(self.selector_names(&raw), &separator)),
+                            Some(self.resolve_selector_json(&raw, o.get("separator").cloned())),
                             &["selector", "separator"],
                         )
                     } else if (typed.as_deref() == Some("nbt") || typed.is_none())
                         && o.contains_key("nbt")
                     {
                         (
-                            Some(self.resolve_nbt_component(&o, target, depth, &mut |_| None)),
+                            Some(self.resolve_nbt_json(&o, target, depth)),
                             &[
                                 "nbt", "entity", "block", "storage", "interpret", "plain",
                                 "separator",
@@ -509,8 +641,8 @@ impl Game<'_> {
                     };
                 match resolved {
                     None => (Value::Object(o), changed),
-                    Some(text) => {
-                        let mut base = text.component();
+                    Some(mut base) => {
+                        base = wrap_component(base);
                         if let Value::Object(fields) = &mut base {
                             for (key, value) in o {
                                 if key == "type" || drop.contains(&key.as_str()) {

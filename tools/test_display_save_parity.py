@@ -37,8 +37,10 @@ def program():
         cmd('/scoreboard players set Holder pts 5', False),
         cmd('/data merge storage test:displaytest {answer:42,pair:[1,2],'
             'picked:{selector:"@e[type=minecraft:pig]"}}', False),
+        # A fixed UUID: the selector's show_entity hover carries it into the
+        # saved text, and a random one would differ on every run.
         cmd(f'/summon minecraft:pig {EDGE + 0.5} 200 {EDGE + 0.5} '
-            '{NoAI:1b,NoGravity:1b,Tags:["displaypig"]}', False),
+            '{UUID:[I;12556,0,0,99],NoAI:1b,NoGravity:1b,Tags:["displaypig"]}', False),
     ]
 
     def summon(kind, fields=''):
