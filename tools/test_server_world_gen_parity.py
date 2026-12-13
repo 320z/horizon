@@ -18,7 +18,11 @@ ChunkStatusTasks.generateStructureStarts does nothing).
 `--bonusChest` (Main.createNewWorldData: `WorldOptions.withBonusChest`, hardcore or not) saves `bonus_chest: 1b`
 and MinecraftServer.setInitialSpawn places the spawn bonus chest; compared is how many chests with its loot table
 the saved chunks hold (where it stands comes from the level's unseeded random). On a world that already exists the
-flag does nothing: that case starts the server once without it, then again with it.
+flag does nothing: that case starts the server once without it, then again with it. One case installs a data pack
+replacing `minecraft:bonus_chest` with a simple dragon-egg feature: compared are the saved bonus-loot chests
+(none: the replacement places, not the hardcoded chest) and the chunk sections holding a dragon egg (one).
+The bonus cases also compare how often `Selecting global world spawn...` is logged: once on a new world
+(`LoggingLevelLoadListener` at `PREPARE_GLOBAL_SPAWN`), never on the reopened one.
 
 Horizon generates the normal, flat, amplified, large-biome and single-biome presets:
 `debug_all_block_states` isn't tested.
@@ -73,9 +77,19 @@ CASES = {
     'unknown': {'level-type': 'Some Type', 'level-seed': '42'},
     'bonus-chest': {'level-seed': '5', 'hardcore': 'true'},
     'bonus-chest-existing': {'level-seed': '6'},
+    'bonus-chest-replaced': {'level-seed': '7', 'hardcore': 'true'},
 }
 # Server arguments after `nogui`, per case.
-ARGS = {'bonus-chest': ['--bonusChest'], 'bonus-chest-existing': ['--bonusChest']}
+ARGS = {'bonus-chest': ['--bonusChest'], 'bonus-chest-existing': ['--bonusChest'],
+        'bonus-chest-replaced': ['--bonusChest']}
+# Cases installing REPLACED_PACK under world/datapacks before the (only) start.
+REPLACED = {'bonus-chest-replaced': {
+    'pack.mcmeta': json.dumps({'pack': {'description': 'Replaces the bonus chest feature',
+                                         'min_format': 121, 'max_format': 121}}),
+    'data/minecraft/worldgen/feature/bonus_chest.json': json.dumps(
+        {'type': 'simple_block',
+         'to_place': {'type': 'simple', 'state': {'id': 'minecraft:dragon_egg'}}}),
+}}
 # Cases whose world is made by a first start without ARGS.
 EXISTING = {'bonus-chest-existing'}
 BONUS_LOOT = 'minecraft:chests/spawn_bonus_chest'
@@ -118,6 +132,23 @@ def bonus_chests(world):
     return f'spawn bonus chests: {count}'
 
 
+def dragon_egg_sections(world):
+    """How many saved overworld chunk sections hold a dragon egg in their palette."""
+    count = 0
+    for region in sorted((world / 'dimensions/minecraft/overworld/region').glob('*.mca')):
+        for chunk in anvil_dump.region_chunks(region).values():
+            for section in anvil_dump.plain(chunk, True).get('sections', []):
+                palette = section.get('block_states', {}).get('palette', [])
+                count += any(e.get('Name') == 'minecraft:dragon_egg' if isinstance(e, dict)
+                             else e == 'minecraft:dragon_egg' for e in palette)
+    return f'dragon egg sections: {count}'
+
+
+def global_spawn_logs(lines):
+    """How often the PREPARE_GLOBAL_SPAWN log line appears in a server's lines."""
+    return sum('Selecting global world spawn...' in l for l in lines)
+
+
 def escape(value):
     """java.util.Properties.store's escaping of a value."""
     return value.replace('\\', '\\\\').replace(':', '\\:').replace('=', '\\=').replace('#', '\\#')
@@ -132,6 +163,10 @@ def run_case(label, command, build, case):
     (directory / 'server.properties').write_text(''.join(f'{k}={escape(v)}\n' for k, v in props.items()),
                                                  encoding='iso-8859-1')
     (directory / 'eula.txt').write_text('eula=true\n')
+    for rel, text in REPLACED.get(case, {}).items():
+        path = directory / 'world/datapacks/replaced-bonus-chest' / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + '\n', encoding='utf-8')
     if case in EXISTING:
         first = Server(command, directory, f'{label}-{case}-first')
         try:
@@ -151,6 +186,9 @@ def run_case(label, command, build, case):
         out.append(structure_chunks(directory / 'world'))
     if case in ARGS:
         out.append(bonus_chests(directory / 'world'))
+        out.append(f'global spawn log lines: {global_spawn_logs(server.lines)}')
+    if case in REPLACED:
+        out.append(dragon_egg_sections(directory / 'world'))
     out += [f'{m.group(1)}: {m.group(2)}' for l in server.lines if (m := WORKER.search(l))]
     settings = anvil_dump.plain(anvil_dump.read_dat(directory / 'world/data/minecraft/world_gen_settings.dat'),
                                 True, typed=True)
@@ -187,15 +225,21 @@ def main():
         raise AssertionError(f'vanilla made no flat world or logged no error (see {build})')
     if 'spawn bonus chests: 0' not in vanilla or 'spawn bonus chests: 1' not in vanilla:
         raise AssertionError(f'vanilla placed no bonus chest, or one on a world that existed (see {build})')
+    if vanilla.count('dragon egg sections: 1') != 1:
+        raise AssertionError(f'vanilla did not place the replaced bonus-chest feature exactly once (see {build})')
+    if 'global spawn log lines: 0' not in vanilla or not any(
+            l.startswith('global spawn log lines: ') and not l.endswith(': 0') for l in vanilla):
+        raise AssertionError(f'vanilla spawn log line is not new-world-only (see {build})')
     lab.write_json(report, dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],
         cases=list(CASES), lines=len(vanilla), output_sha256=lab.digest(build / 'horizon.txt', 'sha256'),
         scope='a new dedicated-server world: level-type (flat, normal, amplified, large_biomes, '
               'single_biome_surface, unknown), a flat world\'s generator-settings, generate-structures, '
-              '--bonusChest on a new (hardcore) world and on one that exists, as world_gen_settings.dat and the '
-              'lines logged; without structures, locate structure\'s replies and the saved chunks\' structure '
-              'starts and references; with --bonusChest, the saved spawn bonus chests.'))
+              '--bonusChest on a new (hardcore) world, on one that exists, and with bonus_chest replaced by a '
+              'dragon-egg feature, as world_gen_settings.dat and the lines logged; without structures, locate '
+              'structure\'s replies and the saved chunks\' structure starts and references; with --bonusChest, '
+              'the saved spawn bonus chests, the global-spawn log line count, and (replaced) dragon egg sections.'))
     print(f'server world gen: {len(CASES)} cases, {len(vanilla)} lines identical')
 
 
