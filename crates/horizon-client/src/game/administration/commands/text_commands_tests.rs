@@ -175,7 +175,7 @@ fn a_loaded_text_display_resolves_its_saved_text_once() {
             .filter(|o| o.kind == "minecraft:text_display")
             .filter_map(|o| game.persist.raw.get(&o.id))
             .filter_map(|raw| raw.get("text"))
-            .map(|tag| plain(tag))
+            .map(&plain)
             .collect::<Vec<_>>()
     };
     for line in [
