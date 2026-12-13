@@ -744,10 +744,11 @@ def main():
                            os.pathsep.join(map(str, [jars['server'], *libraries])), 'net.minecraft.server.Main',
                            'nogui']
             else:
-                typed = ('server-port', 'online-mode', 'view-distance', 'simulation-distance')
+                typed = ('server-port', 'online-mode', 'view-distance', 'simulation-distance', 'white-list')
                 toml = ''.join(f'"{k}" = {json.dumps(v)}\n' for k, v in props.items() if k not in typed)
                 (folder / 'server.toml').write_text(
-                    f'[server]\nport = {port}\nonline_mode = false\nview_distance = 3\nsimulation_distance = 3\n\n'
+                    f'[server]\nport = {port}\nonline_mode = false\nwhitelist = false\n'
+                    f'view_distance = 3\nsimulation_distance = 3\n\n'
                     f'[properties]\n{toml}\n'
                     f'[engine]\npath = {json.dumps(str(target / f"horizon-client{EXE}"))}\n'
                     f'resources = {json.dumps(str(lab.RESOURCES.resolve()))}\nrestart_on_crash = false\n\n'
