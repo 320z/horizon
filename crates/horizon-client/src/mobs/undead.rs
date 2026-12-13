@@ -2240,10 +2240,16 @@ mod drowned_target_tests {
                 drowned_can_attack(&m, &w)
             };
             // Box clear of the water block (max x 0.99): no touch.
-            assert!(!shore(Vec3::new(0.69, 64.0, 0.5)), "clear of the water block");
+            assert!(
+                !shore(Vec3::new(0.69, 64.0, 0.5)),
+                "clear of the water block"
+            );
             // Box reaches 0.000005 into the water block: a touch (the mob_ai
             // oracle targets a player at this offset too).
-            assert!(shore(Vec3::new(0.700005, 64.0, 0.5)), "0.000005 penetration");
+            assert!(
+                shore(Vec3::new(0.700005, 64.0, 0.5)),
+                "0.000005 penetration"
+            );
             assert!(shore(Vec3::new(0.7005, 64.0, 0.5)), "0.0005 penetration");
             assert!(shore(Vec3::new(0.702, 64.0, 0.5)), "0.002 penetration");
             // Box bottom at 64.5: the shallow top (64 + h) never reaches the
