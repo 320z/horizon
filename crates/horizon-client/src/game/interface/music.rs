@@ -10,19 +10,33 @@ use horizon_client::{
 };
 
 impl Game<'_> {
-    /// `Minecraft.tick` -> `MusicManager.tick`, once per client tick, and
-    /// again from `WinScreen.tick` while the credits are open.
+    /// `Minecraft.tick` -> `MusicManager.tick`, once per client tick. This
+    /// is the pass that asks the native music hooks, which are documented
+    /// once a client tick; `WinScreen.tick`'s own earlier pass
+    /// (`tick_music_from_win_screen`) ticks only the vanilla manager, so
+    /// on the credits the manager runs twice but the hooks and the layers
+    /// they feed run once.
     pub(super) fn tick_music(&mut self) {
+        self.tick_music_inner(true);
+    }
+    /// `WinScreen.tick` -> `MusicManager.tick`: the vanilla manager only,
+    /// none of the native choice or layers the global pass asks.
+    pub(super) fn tick_music_from_win_screen(&mut self) {
+        self.tick_music_inner(false);
+    }
+    fn tick_music_inner(&mut self, native: bool) {
         // Splitscreen: one music, P1's.
         if self.options.split_guest {
             return;
         }
         let (mut music, mut volume) = self.situational_music();
-        // A native mod's own choice of track and volume, then its layers.
-        self.native_music(&mut music, &mut volume);
-        let mut layers = Vec::new();
-        self.native_music_layers(&mut layers);
-        self.music_layers.tick(&layers, &mut self.audio);
+        if native {
+            // A native mod's own choice of track and volume, then its layers.
+            self.native_music(&mut music, &mut volume);
+            let mut layers = Vec::new();
+            self.native_music_layers(&mut layers);
+            self.music_layers.tick(&layers, &mut self.audio);
+        }
         // Options.musicFrequency's listener: MusicManager.setMinutesBetweenSongs.
         let frequency = MusicFrequency::parse(&self.settings.file.name("musicFrequency"));
         if frequency != self.music.frequency {
@@ -172,15 +186,27 @@ impl Game<'_> {
     /// closes that return to play), so swapping a pausing screen for a
     /// non-pausing one leaves the paused channels paused.
     pub(super) fn tick_sound_engine(&mut self) {
+        self.tick_sound_engine_inner(self.pause);
+    }
+    /// `WinScreen.tick` -> `SoundManager.tick(false)`: the credits tick
+    /// the sound manager unpaused even when the credits without the poem
+    /// pause the game; the global pass right after ticks it with the
+    /// client's pause again (`client_tick_steps`). The bundled starts in
+    /// the shared body are guarded/drained, so this second pass in a tick
+    /// starts nothing new.
+    pub(super) fn tick_sound_engine_from_win_screen(&mut self) {
+        self.tick_sound_engine_inner(false);
+    }
+    fn tick_sound_engine_inner(&mut self, paused: bool) {
         update_bound_entities(self.audio.engine.bound_entities(), |id| {
             self.sound_entity_state(id)
         });
 
-        if self.pause != self.sound_paused {
-            if self.pause {
+        if paused != self.sound_paused {
+            if paused {
                 self.audio.pause();
             }
-            self.sound_paused = self.pause;
+            self.sound_paused = paused;
         }
         let (vehicle, carts) = self.start_cart_sounds();
         let mobs = self.start_mob_sounds();
@@ -219,7 +245,7 @@ impl Game<'_> {
         // Client mods' sounds asked for since the last update start with it, then their stops
         // and fades apply.
         self.apply_mod_sounds();
-        self.audio.tick(self.pause, &ctx);
+        self.audio.tick(paused, &ctx);
     }
     /// `Minecraft.setLevel` -> `updateLevelInEngines`: `SoundManager.stop()`.
     /// The music manager keeps its stopped track and, on its next tick, waits

@@ -101,14 +101,17 @@ impl Game<'_> {
         }
         Ok(())
     }
-    /// `WinScreen.tick`: ticks the music and sound managers (the global
-    /// tick ticks them again right after this screen tick, so on the
-    /// credits both run twice per client tick, as vanilla does), and is
-    /// done once everything has rolled past the top.
+    /// `WinScreen.tick`: ticks the music manager and the sound manager
+    /// unpaused (`SoundManager.tick(false)`), ahead of the global tick's
+    /// own pair in `client_tick_steps`, so on the credits the vanilla
+    /// managers run twice per client tick as vanilla does — but the
+    /// native music hooks/layers only in the global pass, and the sound
+    /// manager with the client's pause there. Done once everything has
+    /// rolled past the top.
     pub(super) fn tick_win_screen(&mut self) -> Result<()> {
         if self.win.is_some() {
-            self.tick_music();
-            self.tick_sound_engine();
+            self.tick_music_from_win_screen();
+            self.tick_sound_engine_from_win_screen();
         }
         let height = self.gui_size().1;
         if self.win.as_ref().is_some_and(|w| w.screen.finished(height)) {
@@ -201,6 +204,26 @@ mod tests {
             assert!(
                 game.music.current_instance().is_some(),
                 "WinScreen.tick ticks the music manager, starting the credits"
+            );
+
+            // The credits without the poem pause the game
+            // (`win_screen_pauses`), but `WinScreen.tick` ticks the sound
+            // manager with `false`: its pass runs the engine in-game even
+            // while the client's pause holds (the global pass right after
+            // it re-pauses, as in `client_tick_steps`).
+            game.open_win_screen(false, super::Finish::Closed);
+            game.pause = true;
+            game.tick_sound_engine();
+            assert!(
+                game.audio.engine.game_paused(),
+                "the global pass pauses the engine"
+            );
+            let ticked = game.audio.engine.tick_count();
+            game.tick_win_screen().unwrap();
+            assert_eq!(
+                game.audio.engine.tick_count(),
+                ticked + 1,
+                "WinScreen.tick ticks the sound manager unpaused on the pausing credits"
             );
         });
     }
