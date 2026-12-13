@@ -835,8 +835,11 @@ public final class VanillaDispenserOracle {
         @Override public void setItemSlot(EquipmentSlot slot, ItemStack stack) {
             if (slot == EquipmentSlot.MAINHAND) hand = stack;
         }
-        /** `startUsingItem(OFF_HAND)`'s flag: the off hand is the used one. */
-        void useOffHand() { setLivingEntityFlag(2, true); }
+        /** `startUsingItem`'s flags: bit 1 is using an item, bit 2 the off hand. */
+        void useHand(boolean off) {
+            setLivingEntityFlag(1, true);
+            if (off) setLivingEntityFlag(2, true);
+        }
         @Override public void onEquippedItemBroken(ItemStack stack, EquipmentSlot slot) { }
         @Override public void awardStat(net.minecraft.stats.Stat<?> stat, int count) {
             stats.add("stat " + User.key(stat) + " " + BuiltInRegistries.STAT_TYPE.getKey(stat.getType()) + " " + count);
@@ -982,7 +985,7 @@ public final class VanillaDispenserOracle {
             var hand = used.equals("main") ? net.minecraft.world.InteractionHand.MAIN_HAND : net.minecraft.world.InteractionHand.OFF_HAND;
             VanillaBlockUpdateOracle.set(LivingEntity.class, player, "useItem",
                 hand == net.minecraft.world.InteractionHand.MAIN_HAND ? player.hand : stack("{id:\"minecraft:shield\",count:1}"));
-            if (hand == net.minecraft.world.InteractionHand.OFF_HAND) player.useOffHand();
+            player.useHand(hand == net.minecraft.world.InteractionHand.OFF_HAND);
         }
         var at = op.getAsJsonArray("player");
         double tx = at.get(0).getAsDouble(), ty = at.get(1).getAsDouble(), tz = at.get(2).getAsDouble();
