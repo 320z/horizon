@@ -6509,7 +6509,28 @@ impl Game<'_> {
                         |traveller| traveller.cooldown() > 0,
                     );
                     if pearl_on_cooldown {
-                        self.portals.player.cooldown = 10;
+                        // A pearl lands in the level tick, outside any guest
+                        // turn, where `portals.player` is not the owner's
+                        // stored state (guest turns swap it in and out):
+                        // write the owner's own slot, as the server travel
+                        // pass reads it. Without a hosted owner (a dedicated
+                        // or local game) `portals.player` is the player's.
+                        let mut stored = false;
+                        if let Some(host) = self.lan.as_mut()
+                            && let Some(owner) = host.hub.singleplayer_owner
+                            && let Some(conn) = host
+                                .hub
+                                .guests
+                                .iter()
+                                .find(|g| g.uuid == owner)
+                                .map(|g| g.conn)
+                        {
+                            host.play.entry(conn).or_default().portal.cooldown = 10;
+                            stored = true;
+                        }
+                        if !stored {
+                            self.portals.player.cooldown = 10;
+                        }
                     }
                     // ServerPlayer.teleport: removeVehicle before the placement.
                     let origin = self
