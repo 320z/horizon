@@ -97,11 +97,16 @@ def scenarios():
     # Fixed-time dimensions (isBrightOutside) have no harness option: both oracles build one flat
     # overworld level per run. The touch and surface scenarios stop early: past them the probe's
     # shore-climb movement (tick 70) and its empty-scan draw count (tick 32) diverge for reasons
-    # outside these predicates, while the refusal itself is decided by the first scans.
+    # outside these predicates, while the refusal itself is decided by the first scans. A glass
+    # block fills the player's feet cell in the shore pair: without it the oracle's water, filled
+    # to feet level, flows west into that cell during setup (the probe does not tick fluids) and
+    # the supposedly dry player is in water on the vanilla side only.
     add('drowned_shore_touch', 60, ['fill 1 -64 -6 6 -60 6 minecraft:water',
+                                    'block 0 -60 0 minecraft:glass',
                                     'player 0.9 -60 0.5',
                                     'mob minecraft:drowned 3.5 -62 0.5 0 501 persistent'])
     add('drowned_shore_miss', 200, ['fill 1 -64 -6 6 -60 6 minecraft:water',
+                                    'block 0 -60 0 minecraft:glass',
                                     'player 0.69 -60 0.5',
                                     'mob minecraft:drowned 3.5 -62 0.5 0 502 persistent'])
     add('drowned_surface_miss', 30, ['fill 1 -64 -6 6 -62 6 minecraft:water',
