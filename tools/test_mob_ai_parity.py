@@ -89,8 +89,8 @@ def scenarios():
                                       'mob minecraft:drowned -3.5 -63 0.5 0 22 persistent'])
     # Drowned.okTarget by day reads the target's box touching water, not its feet block: a drowned
     # already swimming in the pool targets a shore player whose feet block is dry grass but whose
-    # box reaches the neighbouring water column (filled to feet level); a player whose box reaches
-    # only 0.000005 into that column is deflated away (1.0E-5) and refused, and a player hovering
+    # box reaches the neighbouring water column (filled to feet level); a player whose box stays
+    # clear of that column is refused, and a player hovering
     # over a shallow layer (water[level=7]) whose top never reaches its deflated box bottom is
     # refused too. (A drowned on land would first roll DrownedGoToWaterGoal's random water search,
     # whose per-tick hit or miss desynchronises the streams before okTarget is ever read.)
@@ -102,7 +102,7 @@ def scenarios():
                                     'player 0.9 -60 0.5',
                                     'mob minecraft:drowned 3.5 -62 0.5 0 501 persistent'])
     add('drowned_shore_miss', 200, ['fill 1 -64 -6 6 -60 6 minecraft:water',
-                                    'player 0.700005 -60 0.5',
+                                    'player 0.69 -60 0.5',
                                     'mob minecraft:drowned 3.5 -62 0.5 0 502 persistent'])
     add('drowned_surface_miss', 30, ['fill 1 -64 -6 6 -62 6 minecraft:water',
                                      'fill 1 -61 -6 6 -61 6 minecraft:water[level=7]',

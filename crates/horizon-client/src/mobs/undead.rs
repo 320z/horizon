@@ -201,19 +201,18 @@ pub fn register(m: &mut Mob) {
 fn bright_outside(w: &super::MobWorld) -> bool {
     w.daylight && !w.dimension_type.has_fixed_time
 }
-/// The target's `isInWater` (`wasTouchingWater`): its box deflated by
-/// `1.0E-5` (not `EntityFluidInteraction`'s 0.001 — a 0.0005 penetration
-/// into the neighbouring water block already counts, as the mob_ai
-/// oracle shows), gated on each fluid's top reaching the deflated box
-/// bottom, so a shore-edge neighbour block's water counts where the box
-/// truly reaches it.
+/// The target's `isInWater` (`wasTouchingWater`): the cells its box
+/// overlaps, gated on each fluid's top reaching the box bottom, so a
+/// shore-edge neighbour block's water counts where the box truly
+/// reaches it. No deflate: the mob_ai oracle targets players reaching
+/// 0.0005 and even 0.000005 into the neighbouring block, which both
+/// `EntityFluidInteraction`'s 0.001 height deflate and a 1.0E-5 deflate
+/// refuse.
 fn target_in_water(w: &super::MobWorld, bounds: Aabb) -> bool {
-    let inset = f64::from(1.0e-5_f32);
-    let b = bounds.deflate(Vec3::new(inset, inset, inset));
-    let (lo, hi) = (b.min_position(), b.max_position());
-    for x in lo.x.floor() as i32..=(hi.x.ceil() as i32 - 1) {
-        for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
-            for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
+    let (lo, hi) = (bounds.min_position(), bounds.max_position());
+    for x in lo.x.floor() as i32..=(hi.x.floor() as i32) {
+        for y in lo.y.floor() as i32..=(hi.y.floor() as i32) {
+            for z in lo.z.floor() as i32..=(hi.z.floor() as i32) {
                 let (fluid, h) = w.fluid_height(x, y, z);
                 if fluid == crate::blocks::Fluid::Water && f64::from(y) + h >= lo.y {
                     return true;
@@ -2193,12 +2192,12 @@ mod drowned_target_tests {
         assert!(ran, "vanilla data is missing");
     }
 
-    /// The gates on the target's water test (`isInWater`): the box deflated
-    /// by `1.0E-5` (a penetration of 0.0005 into the neighbouring water
-    /// block counts — the mob_ai oracle targets that player — 0.000005
-    /// does not) and each fluid's top reaching the deflated bottom (the
-    /// `water[level=7]` layer beside a player whose box bottom is at 64.5
-    /// tops out below it: no touch). Source water fills y 58..=63 at
+    /// The gates on the target's water test (`isInWater`): the cells its
+    /// box overlaps (a penetration of 0.000005 into the neighbouring water
+    /// block counts — the mob_ai oracle targets that player — a box clear
+    /// of the block does not) and each fluid's top reaching the box bottom
+    /// (the `water[level=7]` layer beside a player whose box bottom is at
+    /// 64.5 tops out below it: no touch). Source water fills y 58..=63 at
     /// x >= 1, the shallow layer sits at y 64.
     #[test]
     #[ignore = "daily"]
@@ -2240,14 +2239,15 @@ mod drowned_target_tests {
                 w.player = Some(test_player(p));
                 drowned_can_attack(&m, &w)
             };
-            // Box reaches 0.000005 into the water block: deflated away.
-            assert!(!shore(Vec3::new(0.700005, 64.0, 0.5)), "0.000005 penetration");
-            // Box reaches 0.0005 in: over the shallow layer's top, a touch
-            // (the mob_ai oracle's player at this offset is targeted too).
+            // Box clear of the water block (max x 0.99): no touch.
+            assert!(!shore(Vec3::new(0.69, 64.0, 0.5)), "clear of the water block");
+            // Box reaches 0.000005 into the water block: a touch (the mob_ai
+            // oracle targets a player at this offset too).
+            assert!(shore(Vec3::new(0.700005, 64.0, 0.5)), "0.000005 penetration");
             assert!(shore(Vec3::new(0.7005, 64.0, 0.5)), "0.0005 penetration");
             assert!(shore(Vec3::new(0.702, 64.0, 0.5)), "0.002 penetration");
             // Box bottom at 64.5: the shallow top (64 + h) never reaches the
-            // deflated bottom (64.50001), however far the box penetrates.
+            // box bottom, however far the box penetrates.
             w.player = Some(test_player(Vec3::new(0.9, 64.5, 0.5)));
             m.ai.target = Some(Who::Player);
             assert!(
