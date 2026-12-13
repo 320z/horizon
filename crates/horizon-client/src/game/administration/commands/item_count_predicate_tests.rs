@@ -368,4 +368,14 @@ fn overstacked_contained_stacks_are_malformed_on_the_command_path() {
     )
     .unwrap_or_else(|_| panic!("17 pearls fit under a raised maximum"));
     assert_eq!(raised.data().unwrap().bundle_contents[0].count, 17);
+    // The abbreviated component key resolves the same way.
+    let abbreviated = build(
+        &game,
+        "minecraft:bundle",
+        r#"[bundle_contents=[{id:"minecraft:ender_pearl",count:17,components:{max_stack_size:32}}]]"#,
+    )
+    .unwrap_or_else(|_| panic!("17 pearls fit under the abbreviated raised maximum"));
+    let pearl = &abbreviated.data().unwrap().bundle_contents[0];
+    assert_eq!(pearl.count, 17);
+    assert_eq!(pearl.own_max_stack_size(), Some(32));
 }

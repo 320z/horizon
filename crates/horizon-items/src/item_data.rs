@@ -2236,6 +2236,41 @@ fn decode_component_patch(
     let Some(c) = components else {
         return (0, None);
     };
+    // A patch written by hand (command SNBT, a nested template's
+    // `components`) may abbreviate `minecraft:`; vanilla's patch-key codec
+    // parses the key as an identifier with the default namespace, so
+    // `{max_stack_size:32}` is `minecraft:max_stack_size`. Saved and wire
+    // patches always carry the namespace and are left untouched.
+    let normalized;
+    let c = match c {
+        Tag::Compound(map)
+            if map.keys().any(|k| {
+                let key = k.to_string_lossy();
+                let id = key.strip_prefix('!').unwrap_or(&key);
+                !id.is_empty() && !id.contains(':')
+            }) =>
+        {
+            normalized = Tag::Compound(
+                map.iter()
+                    .map(|(k, v)| {
+                        let key = k.to_string_lossy();
+                        let (bang, id) = match key.strip_prefix('!') {
+                            Some(rest) => ("!", rest),
+                            None => ("", key.as_str()),
+                        };
+                        let key = if id.is_empty() || id.contains(':') {
+                            JavaString::from(key.as_str())
+                        } else {
+                            JavaString::from(format!("{bang}minecraft:{id}").as_str())
+                        };
+                        (key, v.clone())
+                    })
+                    .collect(),
+            );
+            &normalized
+        }
+        other => other,
+    };
     let seen = Seen::read(c);
     let template = |tag: &Tag| decode_template(tag, disk);
     // NbtOps.getNumberValue supplies a boxed number; Codec.INT truncates its value.
@@ -2588,9 +2623,11 @@ pub fn apply_components_and_validate(
 }
 
 /// `ItemStack.validateComponents`' contained-stack rules, in vanilla's
-/// order: `minecraft:container` sizes, `minecraft:bundle_contents` sizes
-/// then its weight, `minecraft:charged_projectiles` sizes. The message is
-/// vanilla's (`ItemStack.validateContainedItemSizes`, and
+/// order: `minecraft:container` sizes (in slot order, as
+/// `ItemContainerContents.nonEmptyItems` iterates them),
+/// `minecraft:bundle_contents` sizes then its weight,
+/// `minecraft:charged_projectiles` sizes. The message is vanilla's
+/// (`ItemStack.validateContainedItemSizes`, and
 /// `BundleContents.computeContentWeight`'s overflow error). Only the
 /// immediate templates are checked: `ItemStackTemplate.create` validates
 /// a child when the template becomes a stack.
@@ -2608,7 +2645,9 @@ pub fn strict_contained_violation(
             )
         })
     };
-    for child in data.container.iter().map(|(_, stack)| stack) {
+    let mut slots: Vec<&(u8, ItemStack)> = data.container.iter().collect();
+    slots.sort_by_key(|(slot, _)| *slot);
+    for (_, child) in slots {
         if let Some(message) = oversized(child) {
             return Some(message);
         }
@@ -2910,6 +2949,32 @@ mod tests {
             strict_contained_violation(&ItemStack::new("minecraft:bundle", 1), &items),
             None
         );
+        // Container children are named in slot order, not the order the
+        // templates were written in.
+        let mut unordered = ItemStack::new("minecraft:chest", 1);
+        unordered.data_mut().container = vec![(1, child(3, 1)), (0, child(2, 1))];
+        assert_eq!(
+            strict_contained_violation(&unordered, &items).as_deref(),
+            Some(oversized(2).as_str())
+        );
+    }
+
+    #[test]
+    fn abbreviated_component_keys_decode_with_the_default_namespace() {
+        // Vanilla's patch-key codec reads an unnamespaced key under
+        // `minecraft:`, at the stack's own patch and in a nested template's.
+        let stack = parse_stack(
+            r#"{id:"minecraft:bundle",count:1,components:{bundle_contents:[
+                {id:"minecraft:ender_pearl",count:17,components:{max_stack_size:32}}
+            ]}}"#,
+        )
+        .unwrap()
+        .expect("the bundle stack");
+        let pearl = &stack.data().unwrap().bundle_contents[0];
+        assert_eq!(pearl.count, 17);
+        assert_eq!(pearl.own_max_stack_size(), Some(32));
+        let items = crate::items::Items::empty();
+        assert_eq!(strict_contained_violation(&stack, &items), None);
     }
 
     #[test]
