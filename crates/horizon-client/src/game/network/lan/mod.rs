@@ -707,8 +707,9 @@ pub(super) fn mob_meta_sync(
             }
             defaults.push((16, serializer::INT, Value::Int(0)));
         }
-        // AbstractCubeMob.ID_SIZE; SulfurCube then syncs MAX_FUSE (-1 until primed;
-        // clients tick it for the swell / white flash) and FROM_BUCKET (#13721).
+        // AbstractCubeMob.ID_SIZE; SulfurCube then syncs MAX_FUSE (its -1
+        // default until primed or loaded otherwise; clients tick it for the
+        // swell / white flash) and FROM_BUCKET (#13721).
         "minecraft:slime" | "minecraft:magma_cube" | "minecraft:sulfur_cube" => {
             if e.size > 1 {
                 meta.push((18, serializer::INT, Value::Int(e.size)));
@@ -716,7 +717,7 @@ pub(super) fn mob_meta_sync(
             defaults.push((18, serializer::INT, Value::Int(1)));
             if kind == "minecraft:sulfur_cube" {
                 let fuse = horizon_client::mobs::sulfur_cube::fuse(m);
-                if fuse >= 0 {
+                if fuse != -1 {
                     meta.push((19, serializer::INT, Value::Int(fuse)));
                 }
                 defaults.push((19, serializer::INT, Value::Int(-1)));
@@ -1594,7 +1595,12 @@ impl Game<'_> {
                 .and_then(|host| host.owner.as_ref())
                 .is_some_and(|o| o.uuid == guest.uuid)
             {
-                playerdata::save_owner(guest, &mut self.level, &self.world_root)
+                playerdata::save_owner_live(
+                    guest,
+                    &mut self.level,
+                    &self.world_root,
+                    Some(&self.player_state.attachments),
+                )
             } else {
                 self.player_autosaves
                     .save_after_disk(guest, &self.world_root, census.is_some())
