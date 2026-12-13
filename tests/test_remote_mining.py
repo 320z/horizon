@@ -78,7 +78,7 @@ struct Game {
     remote: Option<Remote>, mining: Option<Mining>, creative: bool,
     world: World, res: Resources, player: Option<Player>, audio: Audio,
     hit: Hit, sequence: i32, packets: Vec<play::PlayerAction>, restricted: bool,
-    veto: bool, border: Border,
+    veto: bool, border: Border, lit_predictions: Vec<([i32; 3], u32, i32)>,
 }
 impl Game {
     fn main_hand_key(&self) -> String { String::new() }
@@ -94,6 +94,7 @@ impl Game {
             audio: Audio { played: Vec::new() },
             hit: Hit { pos: [0, 64, 0], face: 1 }, sequence: 0, packets: vec![],
             restricted: false, veto: false, border: Border { half: 1.0e6 },
+            lit_predictions: Vec::new(),
         }
     }
     fn pick(&self) -> Option<Hit> { Some(self.hit) }
@@ -113,6 +114,11 @@ impl Game {
     fn crack_particle(&mut self, _: [i32; 3], _: u8, _: u32) {}
     // RedStoneOreBlock.attack's dust (sculk.rs): no particles in this fixture.
     fn redstone_ore_particles(&mut self, _: [i32; 3]) {}
+    // RedStoneOreBlock.interact's lit preview (break_prediction.rs): recorded
+    // under the START sequence instead of set on this fixture's world.
+    fn predict_redstone_ore_lit(&mut self, pos: [i32; 3], state: u32, seq: i32) {
+        self.lit_predictions.push((pos, state, seq));
+    }
     // ClientLevel.addBreakingBlockEffects: the hit sound once, when the dig
     // starts; the server's level events play it while the block is mined.
     fn breaking_block_effects(&mut self, _: [i32; 3], _: u8, play_sound: bool) {
@@ -130,8 +136,12 @@ fn main() {
     assert!(!game.remote_mining(true));
     assert!(game.packets.is_empty());
     assert!(game.mining.is_none());
+    // A vetoed start predicts nothing, lit included.
+    assert!(game.lit_predictions.is_empty());
     game.veto = false;
     assert!(game.remote_mining(true));
+    // state.attack previews the ore lit under the START sequence.
+    assert_eq!(game.lit_predictions, [([0, 64, 0], 1, 1)]);
     let before = game.remote.as_ref().unwrap().destroying;
     game.veto = true;
     assert!(!game.remote_mining(false));

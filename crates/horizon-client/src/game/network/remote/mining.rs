@@ -150,8 +150,10 @@ impl Game<'_> {
             }));
             self.tutorial_destroy(state, 0.0);
             // startDestroyBlock: BlockState.attack on the client, so a redstone
-            // ore's dust (RedStoneOreBlock.attack) comes before the break.
+            // ore's dust (RedStoneOreBlock.attack) comes before the break,
+            // and interact lights the ore locally as predicted.
             self.redstone_ore_particles(hit.pos);
+            self.predict_redstone_ore_lit(hit.pos, state, seq);
             if progress >= 1.0 {
                 // startDestroyBlock: instant survival breaks have no destroy delay.
                 if !debug_stick {

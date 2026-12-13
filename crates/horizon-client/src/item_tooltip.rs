@@ -1590,6 +1590,9 @@ pub fn container_lines(
 }
 
 /// Every line of `stack`'s tooltip, name first. `style` is as [`detail_lines`]'s.
+/// The lines are the search trees' (`SessionSearchTrees.getTooltipLines`), so
+/// literal `§` codes in a custom name or lore are stripped as
+/// `ChatFormatting.stripFormatting` strips them.
 pub fn lines(
     stack: &ItemStack,
     info: Option<&ItemInfo>,
@@ -1611,6 +1614,9 @@ pub fn lines(
         style,
     ));
     lines
+        .into_iter()
+        .map(|l| crate::clipboard::strip_formatting(&l))
+        .collect()
 }
 
 /// `ItemLore.addToTooltip`: each lore component under dark purple italic, with
@@ -1737,6 +1743,33 @@ mod tests {
         assert_eq!(text.spans[1].style.color, Some(0x0000ff));
         assert!(!text.spans[0].style.is_italic());
         assert!(text.spans[1].style.is_italic());
+    }
+
+    #[test]
+    fn tooltip_lines_strip_literal_section_codes() {
+        // `SessionSearchTrees.getTooltipLines` maps each line through
+        // `ChatFormatting.stripFormatting`: valid codes (colour, `§r`, an
+        // uppercase decoration) go, an invalid `§z` and a trailing lone `§`
+        // stay.
+        let mut stack = ItemStack::new("minecraft:stick", 1);
+        stack.data_mut().custom_name = Some(Tag::compound([(
+            "text",
+            Tag::String("§aRed§r Blade §z§".into()),
+        )]));
+        stack.data_mut().set_other(
+            "minecraft:lore",
+            Some(Tag::List(vec![Tag::String("§cSharp §Kedge".into())])),
+        );
+        let lines = lines(
+            &stack,
+            None,
+            &NoAttributeListener,
+            &Enchantments::default(),
+            &|_| None,
+            &|_| None,
+        );
+        assert_eq!(lines[0], "Red Blade §z§");
+        assert_eq!(lines[1], "Sharp edge");
     }
 
     #[test]
