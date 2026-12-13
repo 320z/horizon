@@ -284,6 +284,8 @@ def main():
         sources_sha256=source_hashes, binary_sha256=binary_hash,
         input_sha256=lab.digest(input_path, 'sha256'),
         server_jar_sha256=lab.digest(jars['server'], 'sha256'), scope=__doc__))
+    for difference in all_differences:
+        print(f'difference: {difference}')
     assert not all_differences, f'{len(all_differences)}/{len(fixtures)} differ: {all_differences[:3]}'
     print(f'{len(fixtures)}/{len(fixtures)} actual special-target attack tails, spear stabs and guest reaches match vanilla')
 

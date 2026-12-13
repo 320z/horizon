@@ -339,11 +339,12 @@ impl Game<'_> {
     /// `dealsKnockback` as `pushes`: a redirectable projectile turns along
     /// the view (`deflectProjectile`) and the stab is spent on it alone. One
     /// that refuses the turn (a wind charge in its first five ticks) takes
-    /// the pushes instead (`causeExtraKnockback`'s push branch, and the
-    /// attacker's own slowdown with each), and the stab's tail still runs:
-    /// with no living target there is no wear, stats or damage indicator
-    /// (`itemAttackInteraction`/`damageStatsAndHearts` are living-gated),
-    /// but the exhaustion does. True when the stab affected it.
+    /// `causeExtraKnockback`'s pushes instead — but a wind charge's
+    /// `push` is empty, so its motion is unchanged (the attacker's own
+    /// slowdown with each push still runs), and the stab's tail still
+    /// runs: with no living target there is no wear, stats or damage
+    /// indicator (`itemAttackInteraction`/`damageStatsAndHearts` are
+    /// living-gated), but the exhaustion does. True when it was affected.
     pub(super) fn stab_projectile(&mut self, index: usize, deals_knockback: bool) -> bool {
         if !deals_knockback {
             return false;
@@ -371,7 +372,13 @@ impl Game<'_> {
             _ => "minecraft:projectile",
         };
         // causeExtraKnockback twice, as stabAttack calls it: 0.4, then the
-        // weapon's Knockback. A non-living target is pushed, not knocked back.
+        // weapon's Knockback. A non-living target is pushed, not knocked
+        // back — except a wind charge, whose `push` does nothing.
+        let wind_charge = matches!(
+            self.creatures.projectiles[index].kind,
+            horizon_client::projectiles::ProjectileKind::WindCharge
+                | horizon_client::projectiles::ProjectileKind::BreezeWindCharge
+        );
         let victim = self.creatures.projectiles[index].position;
         let (strength, _) = self.extra_knockback(
             kind,
@@ -381,11 +388,13 @@ impl Game<'_> {
         let (xd, zd) = self.extra_knockback_direction();
         for amount in [0.4f32, strength] {
             if amount > 0.0 {
-                let push = Vec3::new(-xd * f64::from(amount), 0.1, -zd * f64::from(amount));
-                self.creatures.projectiles.update(index, |p| {
-                    p.velocity = p.velocity.add_vector(push);
-                    p.needs_sync = true;
-                });
+                if !wind_charge {
+                    let push = Vec3::new(-xd * f64::from(amount), 0.1, -zd * f64::from(amount));
+                    self.creatures.projectiles.update(index, |p| {
+                        p.velocity = p.velocity.add_vector(push);
+                        p.needs_sync = true;
+                    });
+                }
                 self.special_attack_slowdown(amount);
             }
         }
