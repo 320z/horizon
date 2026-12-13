@@ -1375,11 +1375,6 @@ impl Game<'_> {
                     return Ok(());
                 }
                 if let Some((_, mut new)) = self.decode_block_entity_at(key, &tag) {
-                    // `BlockDataAccessor` captures the block state before the load:
-                    // its `sendBlockUpdated(pos, old, old, 3)` after loading re-sends
-                    // that state, even when the load changed a property (a structure
-                    // block's mode) under it.
-                    let before = self.world.block(p[0], p[1], p[2]);
                     let was_auto = self.command_block_auto(key);
                     if self.data_block_name(*p) == "minecraft:hopper" {
                         self.hoppers
@@ -1414,9 +1409,14 @@ impl Game<'_> {
                     // even when the block state itself stays the same.
                     self.mark_block_entity_updated(key);
                     // Redraw what shows the block entity (signs, banners), with the
-                    // state captured before the load, as `sendBlockUpdated(old, old)`
-                    // sends it: guests are not shown the mode the load just wrote.
-                    let _ = self.world.set(p[0], p[1], p[2], before);
+                    // state now stored, as `block_entity_updated` does: the load's
+                    // `updateBlockState` already wrote the new mode into storage,
+                    // and `sendBlockUpdated` sends the level's current state, so
+                    // guests get that mode and storage and entity stay in step.
+                    // Writing the pre-load state back would leave storage showing
+                    // the old mode over a loaded entity with the new one.
+                    let state = self.world.block(p[0], p[1], p[2]);
+                    let _ = self.world.set(p[0], p[1], p[2], state);
                 }
                 Ok(())
             }
@@ -1780,7 +1780,11 @@ mod tests {
             else {
                 return;
             };
-            let _ = game.world.set(pos[0], pos[1], pos[2], load_state);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            game.world.set(pos[0], pos[1], pos[2], load_state).unwrap();
             game.world.block_entities.insert(
                 key,
                 BlockEntity::StructureBlock(Box::new(
@@ -1810,14 +1814,16 @@ mod tests {
         });
     }
 
-    /// `BlockDataAccessor.setData` captures the block state before loading the
-    /// entity and re-sends that state (`sendBlockUpdated(pos, old, old, 3)`):
-    /// a `/data merge` that loads a structure block's new mode into its entity
-    /// leaves the block state's mode at the pre-load one in the immediate
-    /// update, where reading the state after the load would show the new mode.
+    /// `BlockDataAccessor.setData` loads the entity and then re-sends the
+    /// level's current block state (`sendBlockUpdated`): for a structure
+    /// block, `loadAdditional`'s `updateBlockState` has already written the
+    /// loaded mode into the block state, so a `/data merge` loading mode LOAD
+    /// leaves the entity and the stored block state at `load` together.
+    /// Writing the pre-load state back would leave storage showing `save`
+    /// over an entity that is `Load`.
     #[test]
     #[ignore = "daily"]
-    fn a_data_merge_resends_the_state_from_before_the_load() {
+    fn a_data_merge_keeps_the_loaded_mode_in_the_stored_state() {
         with_game(|game| {
             let pos = [4, 64, 4];
             let key = (pos[0], pos[1], pos[2]);
@@ -1829,7 +1835,11 @@ mod tests {
             else {
                 return;
             };
-            let _ = game.world.set(pos[0], pos[1], pos[2], state);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            game.world.set(pos[0], pos[1], pos[2], state).unwrap();
             game.world.block_entities.insert(
                 key,
                 BlockEntity::StructureBlock(Box::new(
@@ -1839,7 +1849,13 @@ mod tests {
                 )),
             );
             game.set_mode_property(key, "minecraft:structure_block", "save");
-            let before = game.world.block(pos[0], pos[1], pos[2]);
+            let before = game
+                .pack
+                .assets
+                .registry
+                .state(game.world.block(pos[0], pos[1], pos[2]))
+                .and_then(|s| s.properties.get("mode").map(String::as_str));
+            assert_eq!(before, Some("save"));
             // What `/data merge block 4 64 4 {mode:"LOAD"}` hands `setData`: the
             // entity's saved tag with the merged mode.
             let mut tag = game.block_entity_nbt(pos).expect("the entity encodes");
@@ -1853,8 +1869,14 @@ mod tests {
                 Some(BlockEntity::StructureBlock(b))
                     if b.mode == horizon_client::structure_block::StructureMode::Load
             ));
-            // ...but the immediate update re-sends the state from before the load.
-            assert_eq!(game.world.block(pos[0], pos[1], pos[2]), before);
+            // ...and into the stored block state the immediate update sends.
+            let after = game
+                .pack
+                .assets
+                .registry
+                .state(game.world.block(pos[0], pos[1], pos[2]))
+                .and_then(|s| s.properties.get("mode").map(String::as_str));
+            assert_eq!(after, Some("load"));
         });
     }
 

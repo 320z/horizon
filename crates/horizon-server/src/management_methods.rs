@@ -441,15 +441,17 @@ fn component(message: &Value) -> Option<Value> {
         .map(|text| json!({ "text": text }))
 }
 
-/// The request the game answers for one `PlayerService.kick` entry: the player as asked
-/// for, and its `Message.asComponent` (null when the message has neither a translatable
-/// key nor a literal, so the game sends vanilla's default kicked component).
-fn kick_request(kick: &Value) -> Value {
-    json!({
+/// The request the game answers for one `PlayerService.kick` entry: the player as the
+/// game takes it (`player()`: the id in 32 hex digits, so a dashed UUID parses there
+/// instead of falling back to the name or to nobody), and its `Message.asComponent`
+/// (null when the message has neither a translatable key nor a literal, so the game
+/// sends vanilla's default kicked component).
+fn kick_request(kick: &Value) -> Result<Value, Failure> {
+    Ok(json!({
         "method": "players/kick",
-        "player": kick["player"].clone(),
+        "player": player(&kick["player"])?,
         "message": kick.get("message").and_then(component),
-    })
+    }))
 }
 
 /// `MinecraftServerSettingsServiceImpl.setStatusHeartbeatInterval`: the supervisor owns the heartbeat, so
@@ -1080,7 +1082,7 @@ impl Game<'_> {
             // with it: its translatable key and parameters (or its literal text, empty
             // or with a selector in it) reach the player unexpanded, which a console
             // `kick` line could not carry.
-            let request = kick_request(kick);
+            let request = kick_request(kick)?;
             let reply = self.ask(&format!("management {client} {request}"))?;
             if let Some(error) = reply["error"].as_str() {
                 return Err((INTERNAL_ERROR, Some(error.to_owned())));
@@ -1303,8 +1305,9 @@ mod tests {
     #[test]
     fn a_kick_carries_its_component_to_the_game() {
         let player = json!({ "name": "Kim0" });
-        let request =
-            |message: Value| kick_request(&json!({ "player": player.clone(), "message": message }));
+        let request = |message: Value| {
+            kick_request(&json!({ "player": player.clone(), "message": message })).unwrap()
+        };
         assert_eq!(
             request(json!({
                 "translatable": "multiplayer.disconnect.kicked",
@@ -1312,7 +1315,7 @@ mod tests {
             })),
             json!({
                 "method": "players/kick",
-                "player": player,
+                "player": { "id": null, "name": "Kim0" },
                 "message": {
                     "translate": "multiplayer.disconnect.kicked",
                     "with": [{ "text": "again" }, { "text": "@a" }],
@@ -1331,8 +1334,16 @@ mod tests {
         );
         assert_eq!(request(json!({}))["message"], Value::Null);
         assert_eq!(
-            kick_request(&json!({ "player": player }))["message"],
+            kick_request(&json!({ "player": player })).unwrap()["message"],
             Value::Null
+        );
+        assert_eq!(
+            kick_request(&json!({
+                "player": { "id": "93e029a5-04a0-349d-90b2-f7e145b2644f" },
+            }))
+            .unwrap()["player"],
+            json!({ "id": "93e029a504a0349d90b2f7e145b2644f", "name": null }),
+            "a dashed UUID reaches the game in the undashed form it parses"
         );
     }
 
