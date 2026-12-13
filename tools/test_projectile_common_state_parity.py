@@ -302,21 +302,28 @@ def groups():
     # ThrownSplashPotion branches on MobEffect.isInstantaneous for mobs too:
     # saturation applies once (a no-op on the cow) and never lands as a timed
     # effect, while speed beside it lands timed as usual.
+    splash_item = ('Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":'
+                   '{custom_effects:[{id:"minecraft:saturation",duration:600,amplifier:0},'
+                   '{id:"minecraft:speed",duration:600,amplifier:0}]}}}')
     splash = [*setup(*floor, '/kill @e[type=minecraft:cow]',
                      '/kill @e[type=minecraft:splash_potion]',
                      '/summon minecraft:cow 12.5 234 8.5 {NoAI:1b,Silent:1b,Tags:["splash_cow"]}'),
-              cmd('/summon minecraft:splash_potion 12.5 237 8.5 {Motion:[0d,-0.55d,0d],'
-                  'Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":'
-                  '{custom_effects:[{id:"minecraft:saturation",duration:600,amplifier:0},'
-                  '{id:"minecraft:speed",duration:600,amplifier:0}]}}}}', False),
+              cmd(f'/summon minecraft:splash_potion 12.5 235.2 8.5 '
+                  f'{{Motion:[0d,-0.05d,0d],{splash_item}}}', False),
               cmd('/data get entity @e[type=minecraft:splash_potion,limit=1] Item'),
-              {'op': 'tick', 'n': 4},
+              {'op': 'tick', 'n': 2},
               cmd('/execute unless entity @e[type=minecraft:splash_potion]', expect_result=1),
               cmd('/execute if data entity @e[type=minecraft:cow,tag=splash_cow,limit=1] '
                   'ActiveEffects[{id:"minecraft:speed"}]', expect_result=1),
               cmd('/execute unless data entity @e[type=minecraft:cow,tag=splash_cow,limit=1] '
                   'ActiveEffects[{id:"minecraft:saturation"}]', expect_result=1),
-              cmd('/data get entity @e[type=minecraft:cow,tag=splash_cow,limit=1] ActiveEffects')]
+              cmd('/data get entity @e[type=minecraft:cow,tag=splash_cow,limit=1] ActiveEffects'),
+              *setup('/tp @s 20.5 234 8.5 0 0',
+                     f'/summon minecraft:splash_potion 20.5 236.5 8.5 '
+                     f'{{Motion:[0d,-0.55d,0d],{splash_item}}}'),
+              {'op': 'tick', 'n': 4},
+              cmd('/execute if data entity @s ActiveEffects[{id:"minecraft:speed"}]',
+                  expect_result=1)]
     splash += setup('/kill @e[type=minecraft:cow]',
                     '/kill @e[type=minecraft:splash_potion]', *unfill)
 
