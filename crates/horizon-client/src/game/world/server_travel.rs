@@ -936,13 +936,18 @@ impl Game<'_> {
                 })
                 .map(|g| g.conn)
                 .collect();
-            // Entity.canTeleport: out of the End, every rider has seen the
-            // credits.
-            if plan.end
-                && self.dim == Dim::End
-                && riders
+            // Entity.canTeleport: out of the End into the Overworld, a
+            // direct ServerPlayer passenger who has not seen the credits
+            // blocks the whole vehicle (`getPassengers`, not the indirect
+            // riders who travel with it anyway).
+            if self.dim == Dim::End
+                && plan.dim == Dim::Overworld
+                && host
+                    .hub
+                    .guests
                     .iter()
-                    .any(|c| !host.hub.guest(*c).is_some_and(|g| g.seen_credits))
+                    .filter(|g| g.vehicle == Some(vehicle))
+                    .any(|g| !g.seen_credits)
             {
                 continue;
             }
@@ -2352,6 +2357,68 @@ mod tests {
             assert_eq!(game.mob_object(held).unwrap().extra.mount, Some(root));
             assert_eq!(game.lan.as_ref().unwrap().hub.guests[0].vehicle, Some(held));
         });
+    }
+
+    /// `Entity.canTeleport` for a vehicle through an End portal: out of the
+    /// End into the Overworld, only a direct player passenger who has not
+    /// seen the credits holds the vehicle; a rider on a passenger mob
+    /// travels with it, and a direct rider who has seen them does too.
+    #[test]
+    #[ignore = "daily"]
+    fn an_end_portal_vehicle_credits_gate_only_blocks_direct_unseen_riders() {
+        // (rides the vehicle directly, has seen the credits, travels)
+        for (direct, seen, travels) in [(true, false, false), (true, true, true), (false, false, true)] {
+            super::super::native_entity_refs::tests::with_game(|game| {
+                game.options.dedicated = Some(Vec::new());
+                super::super::native_player_death::tests::add_guest(game);
+                game.enter_level(Dim::End).unwrap();
+                let tag = horizon_core::nbt::parse_snbt(
+                    r#"{
+                    id:"minecraft:pig",UUID:[I;731,0,0,1],Pos:[1.0d,80.0d,2.0d],NoAI:1b,
+                    Passengers:[{id:"minecraft:cow",UUID:[I;731,0,0,1],Pos:[1.0d,81.0d,2.0d],NoAI:1b}]
+                }"#,
+                )
+                .unwrap()
+                .0;
+                let root = game.load_mob(tag, None).unwrap();
+                let held = game.mob_passenger_ids(root)[0];
+                let mount = if direct { root } else { held };
+                game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+                    guest.vehicle = Some(mount);
+                    guest.seen_credits = seen;
+                });
+                super::super::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                    game,
+                    horizon_core::position::ChunkPos::new(0, 0),
+                );
+                assert!(
+                    game.set_state_named([1, 80, 2], "minecraft:end_portal", &[])
+                        .unwrap()
+                );
+                game.tickets.add_portal((0, 0));
+                game.update_chunk_tickets();
+                assert!(game.entity_ticking_area()(1, 2));
+                // Supply the block's real inside notification, then exercise
+                // the entity portal processor and the carrier path.
+                let delay = horizon_client::nether_portal::ENTITY_DELAY;
+                game.portals
+                    .entities
+                    .entry(root)
+                    .or_default()
+                    .set_inside(BlockPos::new(1, 80, 2), delay);
+                game.handle_entity_portals();
+                assert!(game.mob_object(root).is_some());
+                game.carry_riders_through_portals();
+                assert_eq!(
+                    game.server_trips.len(),
+                    usize::from(travels),
+                    "direct={direct} seen={seen}"
+                );
+                if travels {
+                    assert_eq!(game.server_trips[0].dim, Dim::Overworld);
+                }
+            });
+        }
     }
 
     /// A minecart a player rides through a portal rolls on at the motion it
