@@ -142,9 +142,16 @@ def main():
               'comparison': 'typed SNBT compounds and exact command records',
               'differences': differences}
     (build / 'save-report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    def plain(record):
+        return ''.join(span[0] for message in record.get('messages', []) for span in message)
+
     for difference in differences[:8]:
-        print(f"row {difference['row']}: vanilla {json.dumps(difference['vanilla'])[:900]}")
-        print(f"row {difference['row']}: horizon {json.dumps(difference['horizon'])[:900]}")
+        want, got = plain(difference['vanilla']), plain(difference['horizon'])
+        at = next((i for i, pair in enumerate(zip(want, got)) if pair[0] != pair[1]),
+                  min(len(want), len(got)))
+        print(f"row {difference['row']} first differs at {at}:")
+        print(f"  vanilla ...{want[max(0, at - 60):at + 240]!r}")
+        print(f"  horizon ...{got[max(0, at - 60):at + 240]!r}")
     print(f'Saved NBT and commands: {len(vanilla) - len(differences)}/{len(vanilla)} match')
     if differences:
         sys.exit(f'{len(differences)} saved NBT or command mismatches; see {build / "save-report.json"}')
