@@ -697,14 +697,7 @@ mod tests {
             assert!(parsed.is_some(), "{text}: {warnings:?}");
             assert!(warnings.is_empty(), "{text}");
         }
-        for text in [
-            "123",
-            "true",
-            "[]",
-            "[123]",
-            "{}",
-            "null",
-        ] {
+        for text in ["123", "true", "[]", "[123]", "{}", "null"] {
             let (parsed, warnings) = prompt(text);
             assert_eq!(parsed, None, "{text}");
             assert_eq!(
