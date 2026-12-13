@@ -2874,10 +2874,19 @@ impl Mob {
     /// by others, nor is a mob on a climbable block (`onClimbable`, cached
     /// by the last tick) unless its own `isPushable` says otherwise
     /// (`Parrot.isPushable` is a plain true), nor a ridden horse
-    /// (`AbstractHorse.isPushable` is `!isVehicle`).
+    /// (`AbstractHorse.isPushable` is `!isVehicle`). The ticking gate is
+    /// LivingEntity's own: the two overrides that never call super --
+    /// `Parrot.isPushable` (a plain true) and `AbstractHorse.isPushable`
+    /// (`!isVehicle`, the equines) -- bypass it entirely, while Creaking's
+    /// and Warden's overrides call super and keep it. The audited
+    /// `isPushable` declarations are Bat's and the armor stand's constant
+    /// false (neither a pushable mob here), the vehicles' plain true
+    /// (not mobs), and those five.
     pub fn pushable(&self) -> bool {
         self.alive()
-            && self.entity_ticking
+            && (self.entity_ticking
+                || self.species() == Species::Parrot
+                || super::equine::is_equine(self.species()))
             && !matches!(self.species(), Species::Bat | Species::Shulker)
             && (!self.on_climbable || self.species() == Species::Parrot)
             && (self.species() != Species::Creaking || super::creaking::can_move(self))
@@ -5856,7 +5865,10 @@ mod warden_push_tests {
     /// `LivingEntity.isPushable` refuses a mob whose position is not
     /// entity-ticking (mobs never override `isAlwaysTicking`): a ticking
     /// neighbour's push never reaches it, where the same mob in a ticking
-    /// chunk takes the push.
+    /// chunk takes the push. `Parrot.isPushable` (a plain true) and
+    /// `AbstractHorse.isPushable` (`!isVehicle`) never call super, so they
+    /// bypass the gate: a parrot and an unridden horse outside ticking
+    /// chunks stay pushable, a ridden horse stays unpushable.
     #[test]
     #[ignore = "daily"]
     fn a_mob_outside_entity_ticking_chunks_refuses_pushes() {
@@ -5902,6 +5914,28 @@ mod warden_push_tests {
                         pushes_to(&events, 2),
                         ticking,
                         "the ticking pusher pushes the target iff it ticks: {events:?}"
+                    );
+                }
+                for (kind, ridden, expected) in [
+                    ("minecraft:parrot", false, true),
+                    ("minecraft:horse", false, true),
+                    ("minecraft:horse", true, false),
+                ] {
+                    let mut m = Mob::new(
+                        3,
+                        std::sync::Arc::new(types.types[kind].clone()),
+                        Vec3::new(0.5, 64.0, 0.5),
+                        0.0,
+                    );
+                    m.entity_ticking = false;
+                    if ridden {
+                        m.rider = Some(super::super::equine::Rider::default());
+                    }
+                    assert_eq!(m.pushable(), expected, "{kind} ridden {ridden}");
+                    assert_eq!(
+                        m.seen(None, &crate::items::Items::empty()).pushable,
+                        expected,
+                        "{kind} ridden {ridden}"
                     );
                 }
             }),
