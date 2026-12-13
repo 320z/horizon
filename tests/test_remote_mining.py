@@ -49,10 +49,13 @@ impl Resources {
     fn correct_for_drops(&self, _: Option<&()>, _: &str) -> bool { true }
 }
 #[derive(Default)]
-struct World { broken: Vec<[i32; 3]> }
+struct World { broken: Vec<[i32; 3]>, lit: Vec<[i32; 3]> }
 impl World {
     fn block(&self, x: i32, y: i32, z: i32) -> u32 {
-        u32::from(!self.broken.contains(&[x, y, z]))
+        // 1: plain, 2: the lit preview's state, 0: broken away.
+        if self.broken.contains(&[x, y, z]) { 0 }
+        else if self.lit.contains(&[x, y, z]) { 2 }
+        else { 1 }
     }
 }
 struct Audio { played: Vec<String> }
@@ -79,6 +82,7 @@ struct Game {
     world: World, res: Resources, player: Option<Player>, audio: Audio,
     hit: Hit, sequence: i32, packets: Vec<play::PlayerAction>, restricted: bool,
     veto: bool, border: Border, lit_predictions: Vec<([i32; 3], u32, i32)>,
+    break_states: Vec<u32>,
 }
 impl Game {
     fn main_hand_key(&self) -> String { String::new() }
@@ -94,7 +98,7 @@ impl Game {
             audio: Audio { played: Vec::new() },
             hit: Hit { pos: [0, 64, 0], face: 1 }, sequence: 0, packets: vec![],
             restricted: false, veto: false, border: Border { half: 1.0e6 },
-            lit_predictions: Vec::new(),
+            lit_predictions: Vec::new(), break_states: Vec::new(),
         }
     }
     fn pick(&self) -> Option<Hit> { Some(self.hit) }
@@ -109,15 +113,19 @@ impl Game {
         self.res.speed / self.res.facts.hardness / 30.0
     }
     fn next_sequence(&mut self) -> i32 { self.sequence += 1; self.sequence }
-    fn predict_break(&mut self, pos: [i32; 3], _: u32, _: i32) { self.world.broken.push(pos); }
+    fn predict_break(&mut self, pos: [i32; 3], state: u32, _: i32) {
+        self.break_states.push(state);
+        self.world.broken.push(pos);
+    }
     fn send(&mut self, S::PlayerAction(packet): S) { self.packets.push(packet); }
     fn crack_particle(&mut self, _: [i32; 3], _: u8, _: u32) {}
     // RedStoneOreBlock.attack's dust (sculk.rs): no particles in this fixture.
     fn redstone_ore_particles(&mut self, _: [i32; 3]) {}
     // RedStoneOreBlock.interact's lit preview (break_prediction.rs): recorded
-    // under the START sequence instead of set on this fixture's world.
+    // under the START sequence and set on this fixture's world (state 2).
     fn predict_redstone_ore_lit(&mut self, pos: [i32; 3], state: u32, seq: i32) {
         self.lit_predictions.push((pos, state, seq));
+        self.world.lit.push(pos);
     }
     // ClientLevel.addBreakingBlockEffects: the hit sound once, when the dig
     // starts; the server's level events play it while the block is mined.
@@ -168,6 +176,9 @@ fn main() {
             });
         }
         assert_eq!(game.packets.len(), 8, "instant breaks only send START");
+        // Each instant break removes the lit preview attack just set.
+        assert!(game.break_states.iter().all(|s| *s == 2),
+            "instant break must start from the lit state: {:?}", game.break_states);
     }
     // Gradual breaking still sends STOP and waits five continuation ticks.
     let mut game = Game::new(1.0, 15.0, false);

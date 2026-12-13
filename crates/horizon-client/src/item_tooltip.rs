@@ -1603,7 +1603,7 @@ pub fn lines(
 ) -> Vec<String> {
     let mut lines = vec![name_line(stack, translate)];
     if tooltip_display(stack).shows("minecraft:lore") {
-        lines.extend(lore_texts(stack).into_iter().map(|t| t.plain()));
+        lines.extend(lore_search_lines(stack));
     }
     lines.extend(detail_lines(
         stack,
@@ -1617,6 +1617,26 @@ pub fn lines(
         .into_iter()
         .map(|l| crate::clipboard::strip_formatting(&l))
         .collect()
+}
+
+/// The lore lines as `Component.getString` gives them, for the search trees:
+/// the component text before any legacy resolution, so `strip_formatting`
+/// in [`lines`] sees the same codes vanilla's does (an invalid `§z` and a
+/// trailing lone `§` stay). A string entry is that literal itself; a
+/// component entry keeps its `§` codes in its spans until stripped.
+fn lore_search_lines(stack: &ItemStack) -> Vec<String> {
+    let Some(raw) = stack.data().and_then(|d| d.other("minecraft:lore")) else {
+        return Vec::new();
+    };
+    let plain = |entry: &Tag| match entry {
+        Tag::String(s) => s.to_string_lossy(),
+        t => crate::entity_nbt::name_text(t).plain(),
+    };
+    match raw {
+        Tag::List(entries) => entries.iter().map(plain).collect(),
+        Tag::Compound(_) | Tag::String(_) => vec![plain(raw)],
+        _ => Vec::new(),
+    }
 }
 
 /// `ItemLore.addToTooltip`: each lore component under dark purple italic, with
@@ -1758,7 +1778,13 @@ mod tests {
         )]));
         stack.data_mut().set_other(
             "minecraft:lore",
-            Some(Tag::List(vec![Tag::String("§cSharp §Kedge".into())])),
+            Some(Tag::List(vec![
+                Tag::String("§cSharp §Kedge".into()),
+                // Invalid and trailing codes in lore stay, in string and in
+                // component form alike (no legacy resolution runs first).
+                Tag::String("§zY§".into()),
+                Tag::compound([("text", Tag::String("§zY§".into()))]),
+            ])),
         );
         let lines = lines(
             &stack,
@@ -1770,6 +1796,8 @@ mod tests {
         );
         assert_eq!(lines[0], "Red Blade §z§");
         assert_eq!(lines[1], "Sharp edge");
+        assert_eq!(lines[2], "§zY§");
+        assert_eq!(lines[3], "§zY§");
     }
 
     #[test]

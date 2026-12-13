@@ -157,6 +157,10 @@ impl Game<'_> {
             if progress >= 1.0 {
                 // startDestroyBlock: instant survival breaks have no destroy delay.
                 if !debug_stick {
+                    // The break removes the state attack just lit: its sound,
+                    // particles and block-change event start from lit, not from
+                    // the unlit state captured above.
+                    let state = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
                     self.predict_break(hit.pos, state, seq);
                 }
                 return true;
