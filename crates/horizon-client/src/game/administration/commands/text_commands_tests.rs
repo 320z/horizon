@@ -125,6 +125,9 @@ fn a_selector_joins_with_its_own_separator_and_a_gray_comma_space_by_default() {
 /// summon, which loads its compound the same way) resolves its saved text
 /// once against itself, so the kept compound — and the synched data built
 /// from it — carry the score, the pig's name and the storage value as text.
+/// An `nbt` part joins several matches with its own `separator`, resolves a
+/// selector inside an interpreted value, and keeps the siblings in its
+/// `extra` behind the resolved contents.
 #[test]
 #[ignore = "daily"]
 fn a_loaded_text_display_resolves_its_saved_text_once() {
@@ -163,6 +166,29 @@ fn a_loaded_text_display_resolves_its_saved_text_once() {
             assert_eq!(plain(&tag), "5|Pig | 42")
         }
         other => panic!("text entry is not a component: {other:?}"),
+    }
+    // More loaded displays, each resolved the same way: the kept compound
+    // is checked by its plain text.
+    let loaded = |game: &Game| {
+        game.others
+            .iter()
+            .filter(|o| o.kind == "minecraft:text_display")
+            .filter_map(|o| game.persist.raw.get(&o.id))
+            .filter_map(|raw| raw.get("text"))
+            .map(|tag| plain(tag))
+            .collect::<Vec<_>>()
+    };
+    for line in [
+        "data merge storage test:displaytest {pair:[1,2],picked:{selector:\"@e[type=minecraft:pig]\"}}",
+        r#"summon minecraft:text_display 0.5 200.0 0.5 {text:'{"nbt":"pair[]","storage":"test:displaytest","separator":{"text":"|"}}'}"#,
+        r#"summon minecraft:text_display 0.5 200.0 0.5 {text:'{"nbt":"picked","storage":"test:displaytest","interpret":true}'}"#,
+        r#"summon minecraft:text_display 0.5 200.0 0.5 {text:'{"nbt":"answer","storage":"test:displaytest","extra":[{"text":"!"}]}'}"#,
+    ] {
+        assert!(game.run_command(line), "{line}");
+    }
+    let texts = loaded(&game);
+    for want in ["1|2", "Pig", "42!"] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
     }
 }
 

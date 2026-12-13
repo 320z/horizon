@@ -159,7 +159,12 @@ impl Game<'_> {
                     };
                     self.resolve_selector_component(o, &mut lookup)
                 } else if (typed == Some("nbt") || typed.is_none()) && o.contains_key("nbt") {
-                    self.resolve_nbt_component(o)
+                    let mut lookup = |m: &serde_json::Map<String, serde_json::Value>| {
+                        out.iter()
+                            .find(|(k, _)| std::ptr::eq(*k, m))
+                            .map(|(_, t)| t.clone())
+                    };
+                    self.resolve_nbt_component(o, target, 0, &mut lookup)
                 } else {
                     return Ok(());
                 };
@@ -263,8 +268,17 @@ impl Game<'_> {
             ));
         Ok(format.format(score.value))
     }
-    /// The text of an `nbt` component.
-    fn resolve_nbt_component(&mut self, o: &serde_json::Map<String, serde_json::Value>) -> Text {
+    /// The text of an `nbt` component (`NbtContents.resolve`): the path's
+    /// values joined by the object's own `separator`, else the no-style
+    /// `", "` default; an interpreted value is itself resolved against
+    /// `target` first, as vanilla resolves the parsed component.
+    fn resolve_nbt_component(
+        &mut self,
+        o: &serde_json::Map<String, serde_json::Value>,
+        target: Option<Target>,
+        depth: usize,
+        contents: &mut dyn FnMut(&serde_json::Map<String, serde_json::Value>) -> Option<Text>,
+    ) -> Text {
         use horizon_core::nbt::Tag;
         let path = o.get("nbt").and_then(|v| v.as_str()).unwrap_or("");
         let mut sources: Vec<Tag> = Vec::new();
@@ -304,18 +318,26 @@ impl Game<'_> {
         };
         let plain = o.get("plain").and_then(|v| v.as_bool()) == Some(true);
         let interpret = o.get("interpret").and_then(|v| v.as_bool()) == Some(true);
+        let separator = match o.get("separator") {
+            Some(sep) => horizon_client::component::to_text_with(
+                sep,
+                &mut |s| format_list(self.selector_names(s), &default_separator()),
+                contents,
+            ),
+            None => Text::literal(", "),
+        };
         let mut out = Text::empty();
         let mut first = true;
         for data in &sources {
             for tag in compiled.get(data).unwrap_or_default() {
                 if !first {
-                    out.push(Text::literal(", "));
+                    out.push(separator.clone());
                 }
                 first = false;
                 let piece = if interpret {
-                    horizon_client::scoreboard::comp_text(&horizon_client::scoreboard::tag_to_json(
-                        &tag,
-                    ))
+                    let json = horizon_client::scoreboard::tag_to_json(&tag);
+                    let (json, _) = self.resolve_display_json(json, target, depth + 1);
+                    horizon_client::scoreboard::comp_text(&json)
                 } else if plain {
                     Text::literal(horizon_client::snbt::pretty(&tag).plain())
                 } else {
@@ -364,7 +386,7 @@ impl Game<'_> {
         };
         let target = Some(Target::Other(id));
         let (resolved, changed) = self.with_source(source, move |g| {
-            g.resolve_display_json(value, target)
+            g.resolve_display_json(value, target, 0)
         });
         if !changed {
             return;
@@ -385,15 +407,22 @@ impl Game<'_> {
         &mut self,
         v: serde_json::Value,
         target: Option<Target>,
+        depth: usize,
     ) -> (serde_json::Value, bool) {
         use serde_json::Value;
+        // `ResolutionContext`'s depth limit (100 by default): past it the
+        // rest is copied untouched. Interpreted NBT re-enters here, so a
+        // storage value that interprets itself stops instead of recursing.
+        if depth > 100 {
+            return (v, false);
+        }
         match v {
             Value::Array(list) => {
                 let mut changed = false;
                 let list = list
                     .into_iter()
                     .map(|x| {
-                        let (x, c) = self.resolve_display_json(x, target);
+                        let (x, c) = self.resolve_display_json(x, target, depth + 1);
                         changed |= c;
                         x
                     })
@@ -407,7 +436,7 @@ impl Game<'_> {
                         let list = list
                             .into_iter()
                             .map(|x| {
-                                let (x, c) = self.resolve_display_json(x, target);
+                                let (x, c) = self.resolve_display_json(x, target, depth + 1);
                                 changed |= c;
                                 x
                             })
@@ -416,7 +445,8 @@ impl Game<'_> {
                     }
                 }
                 if let Some(separator) = o.remove("separator") {
-                    let (separator, c) = self.resolve_display_json(separator, target);
+                    let (separator, c) =
+                        self.resolve_display_json(separator, target, depth + 1);
                     changed |= c;
                     o.insert("separator".into(), separator);
                 }
@@ -425,7 +455,7 @@ impl Game<'_> {
                 {
                     for key in ["value", "contents"] {
                         if let Some(x) = hover.remove(key) {
-                            let (x, c) = self.resolve_display_json(x, target);
+                            let (x, c) = self.resolve_display_json(x, target, depth + 1);
                             changed |= c;
                             hover.insert(key.into(), x);
                         }
@@ -468,7 +498,7 @@ impl Game<'_> {
                         && o.contains_key("nbt")
                     {
                         (
-                            Some(self.resolve_nbt_component(&o)),
+                            Some(self.resolve_nbt_component(&o, target, depth, &mut |_| None)),
                             &[
                                 "nbt", "entity", "block", "storage", "interpret", "plain",
                                 "separator",
@@ -484,6 +514,19 @@ impl Game<'_> {
                         if let Value::Object(fields) = &mut base {
                             for (key, value) in o {
                                 if key == "type" || drop.contains(&key.as_str()) {
+                                    continue;
+                                }
+                                // `ComponentUtils.resolve` appends the
+                                // original siblings after the resolved
+                                // contents, so an `extra` the resolved text
+                                // already built keeps the original suffix
+                                // behind it instead of replacing it.
+                                if key == "extra"
+                                    && let Value::Array(ref original) = value
+                                    && let Some(Value::Array(existing)) =
+                                        fields.get_mut("extra")
+                                {
+                                    existing.extend(original.iter().cloned());
                                     continue;
                                 }
                                 fields.entry(key).or_insert(value);
