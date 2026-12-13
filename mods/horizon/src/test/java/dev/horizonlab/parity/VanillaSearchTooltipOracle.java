@@ -4,7 +4,6 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.stream.Stream;
 import net.minecraft.client.multiplayer.SessionSearchTrees;
 import net.minecraft.world.item.Item;
@@ -31,7 +30,7 @@ public final class VanillaSearchTooltipOracle {
             if (line.isBlank() || line.startsWith("#")) continue;
             var stack = ParityData.stack(line);
             @SuppressWarnings("unchecked")
-            var lines = (List<String>) getTooltipLines.invoke(null, Stream.of(stack), context, flag);
+            var lines = ((Stream<String>) getTooltipLines.invoke(null, Stream.of(stack), context, flag)).toList();
             output.add(lines.isEmpty() ? "-" : String.join(" | ", lines));
         }
         Files.write(Path.of(args[1]), output);

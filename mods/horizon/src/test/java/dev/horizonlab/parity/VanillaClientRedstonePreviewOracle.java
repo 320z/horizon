@@ -56,8 +56,8 @@ public final class VanillaClientRedstonePreviewOracle {
         }
     }
 
-    static World world(java.lang.reflect.Method allocate, BlockState stored) throws Exception {
-        var world = (World) allocate.invoke(null, World.class);
+    static World world(Object unsafe, java.lang.reflect.Method allocate, BlockState stored) throws Exception {
+        var world = (World) allocate.invoke(unsafe, World.class);
         // allocateInstance runs no constructor and no field initializers.
         world.stored = stored;
         world.sets = new ArrayList<>();
@@ -70,20 +70,19 @@ public final class VanillaClientRedstonePreviewOracle {
     }
 
     public static void main(String[] args) throws Exception {
-        net.minecraft.SharedConstants.tryDetectVersion();
-        net.minecraft.server.Bootstrap.bootStrap();
+        ParityData.init();
         var field = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
         field.setAccessible(true);
         var unsafe = field.get(null);
         var allocate = unsafe.getClass().getMethod("allocateInstance", Class.class);
         for (var block : List.of(Blocks.TNT, Blocks.PISTON, Blocks.STICKY_PISTON)) {
-            var world = world(allocate, Blocks.AIR.defaultBlockState());
+            var world = world(unsafe, allocate, Blocks.AIR.defaultBlockState());
             block.defaultBlockState().onPlace(world, BlockPos.ZERO, Blocks.AIR.defaultBlockState(), false);
         }
         for (var block : List.of(Blocks.REDSTONE_ORE, Blocks.DEEPSLATE_REDSTONE_ORE)) {
             for (boolean lit : List.of(false, true)) {
                 var state = block.defaultBlockState().setValue(BlockStateProperties.LIT, lit);
-                var world = world(allocate, state);
+                var world = world(unsafe, allocate, state);
                 state.attack(world, BlockPos.ZERO, null);
                 check(world.particles > 0, block + " attack must spawn the redstone dust");
                 if (lit) {
@@ -96,7 +95,7 @@ public final class VanillaClientRedstonePreviewOracle {
             }
             // useItemOn on the client is particles only: the ore is not lit.
             var state = block.defaultBlockState();
-            var world = world(allocate, state);
+            var world = world(unsafe, allocate, state);
             state.useItemOn(new ItemStack(Items.STICK), world, null, InteractionHand.MAIN_HAND,
                     new BlockHitResult(new Vec3(0.5, 0.5, 1.5), Direction.NORTH, BlockPos.ZERO, false));
             check(world.particles > 0, "using " + block + " on the client must spawn the dust");

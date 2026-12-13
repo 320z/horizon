@@ -21,16 +21,22 @@ except ImportError:
     import lab, oracle_harness as harness
 
 
-def component(value):
-    """A component entry: a plain string stays a string, an object is JSON in NBT single quotes."""
-    return "'" + json.dumps(value, separators=(',', ':'), ensure_ascii=False) + "'"
+def snbt(value):
+    """A component value as SNBT: a string stays a string, an object a compound."""
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool):
+        return '1b' if value else '0b'
+    if isinstance(value, list):
+        return '[' + ','.join(snbt(entry) for entry in value) + ']'
+    return '{' + ','.join(key + ':' + snbt(entry) for key, entry in value.items()) + '}'
 
 
 def stack(name, lore=(), hidden_lore=False):
     """SNBT of a stick with a custom name and the given lore entries."""
-    components = ['"minecraft:custom_name":' + component(name)]
+    components = ['"minecraft:custom_name":' + snbt(name)]
     if lore:
-        components.append('"minecraft:lore":[' + ','.join(component(entry) for entry in lore) + ']')
+        components.append('"minecraft:lore":[' + ','.join(snbt(entry) for entry in lore) + ']')
     if hidden_lore:
         components.append('"minecraft:tooltip_display":{hidden_components:["minecraft:lore"]}')
     return '{id:"minecraft:stick",count:1,components:{' + ','.join(components) + '}}'
