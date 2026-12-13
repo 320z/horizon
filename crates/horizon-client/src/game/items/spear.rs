@@ -164,11 +164,7 @@ impl Game<'_> {
             .filter(|(_, m)| {
                 m.alive()
                     && !m.removed
-                    && !shares_root_vehicle(
-                        &self.mobs,
-                        (own, self.riding),
-                        (m.id, m.extra.mount),
-                    )
+                    && !shares_root_vehicle(&self.mobs, (own, self.riding), (m.id, m.extra.mount))
             })
             .map(|(i, m)| (i, m.bounds()))
             .collect()
@@ -380,11 +376,7 @@ impl Game<'_> {
                 | horizon_client::projectiles::ProjectileKind::BreezeWindCharge
         );
         let victim = self.creatures.projectiles[index].position;
-        let (strength, _) = self.extra_knockback(
-            kind,
-            Some([victim.x, victim.y, victim.z]),
-            0.0,
-        );
+        let (strength, _) = self.extra_knockback(kind, Some([victim.x, victim.y, victim.z]), 0.0);
         let (xd, zd) = self.extra_knockback_direction();
         for amount in [0.4f32, strength] {
             if amount > 0.0 {
@@ -472,11 +464,8 @@ impl Game<'_> {
             self.mobs[index].knockback_full(level, 0.4, xd, zd, &source, total, false);
             self.special_attack_slowdown(0.4);
             let victim = self.mobs[index].position;
-            let (strength, _) = self.extra_knockback(
-                &kind,
-                Some([victim.x, victim.y, victim.z]),
-                0.0,
-            );
+            let (strength, _) =
+                self.extra_knockback(&kind, Some([victim.x, victim.y, victim.z]), 0.0);
             if strength > 0.0 {
                 let level = crate::game::entity::damage_level_of!(self, &attack);
                 self.mobs[index].knockback_full(

@@ -32,9 +32,7 @@ fn set_base(player: &mut PlayerMotion, name: &str, value: f64) {
 
 impl Game<'_> {
     pub(super) fn fixture_spear_stab(&mut self, op: &Value) -> Result<Vec<String>> {
-        let kind = op["target"]
-            .as_str()
-            .ok_or("spear stab target missing")?;
+        let kind = op["target"].as_str().ok_or("spear stab target missing")?;
         let creative = op["creative"].as_bool().unwrap_or(false);
         let pos = &op["player"];
         let at = Vec3::new(
@@ -118,11 +116,9 @@ impl Game<'_> {
                         Some(Who::Mob(7)),
                         [vel.x, vel.y, vel.z],
                     ),
-                    "breeze_wind_charge" => Projectile::new(
-                        ProjectileKind::BreezeWindCharge,
-                        there,
-                        Some(Who::Mob(7)),
-                    ),
+                    "breeze_wind_charge" => {
+                        Projectile::new(ProjectileKind::BreezeWindCharge, there, Some(Who::Mob(7)))
+                    }
                     _ => {
                         // wind_charge
                         let mut p =

@@ -163,7 +163,11 @@ fn a_jab_at_a_fresh_wind_charge_keeps_its_motion_and_costs_exhaustion() {
     game.player.as_mut().unwrap().velocity = Vec3::new(0.2, 0.0, 0.1);
     assert!(game.jab().is_some(), "the jab happened");
     let p = &game.creatures.projectiles[0];
-    assert_eq!(p.owner, Some(Who::Mob(7)), "the fresh charge kept its owner");
+    assert_eq!(
+        p.owner,
+        Some(Who::Mob(7)),
+        "the fresh charge kept its owner"
+    );
     assert_eq!(
         p.velocity,
         Vec3::new(0.0, 0.0, -1.5),
