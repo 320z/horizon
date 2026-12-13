@@ -94,8 +94,6 @@ KICK_UUID = str(UUID(bytes=hashlib.md5(f'OfflinePlayer:{KICK_NAME}'.encode()).di
 # (label, the kick entry's JSON) for `players/kick`: a selector stays literal text, an empty literal is
 # still a component, and the translatable case is addressed by UUID (dashed, as a client sends it).
 # No message at all is vanilla's default kicked component.
-# An operator on both servers, so the client's round trip (`time query gametime`) is answered.
-LISTS['ops.json'].append({'uuid': KICK_UUID, 'name': KICK_NAME, 'level': 4, 'bypassesPlayerLimit': False})
 KICK_CASES = [
     ('literal', '{"player":{"name":"Kick0"},"message":{"literal":"@a ruled"}}'),
     ('translatable-by-uuid', '{"player":{"id":"' + KICK_UUID + '"},"message":'
@@ -103,6 +101,8 @@ KICK_CASES = [
     ('empty', '{"player":{"name":"Kick0"},"message":{"literal":""}}'),
     ('default', '{"player":{"name":"Kick0"}}'),
 ]
+# An operator on both servers, so the client's round trip (`time query gametime`) is answered.
+LISTS['ops.json'].append({'uuid': KICK_UUID, 'name': KICK_NAME, 'level': 4, 'bypassesPlayerLimit': False})
 # What both servers are sent over the socket, in order; None marks what must get no answer.
 MESSAGES = [
     '{nope',
