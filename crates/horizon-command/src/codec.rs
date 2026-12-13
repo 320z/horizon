@@ -444,15 +444,20 @@ fn loot_table_holder_set(t: &Tag, reg: &Registries) -> Result<(), String> {
             if let Some(tag) = name.strip_prefix('#') {
                 // `TagKey.hashedCodec` reads the tag name with
                 // `Identifier.read`; a name that is not an identifier
-                // fails the first half of the either (and, as a single
-                // holder, the second half's element parse too).
+                // fails the first half of the either, whose second half
+                // is a list or one inline table. A readable name the
+                // loot-table registry does not hold as a tag fails with
+                // `Missing tag` (no either: measured on vanilla 26.3 by
+                // tools/test_inline_loot_reference_parity.py).
                 if parse_identifier(tag).is_none() {
                     let first = identifier_read_error(tag);
-                    let second = identifier_read_error(&name);
-                    return Err(either(first, either(not_list(t), second)));
+                    return Err(either(first, either(not_list(t), not_map(t))));
                 }
-                // A valid tag's contents are not checked here.
-                return Ok(());
+                let id = parse_identifier(tag).unwrap();
+                if reg.tags("minecraft:loot_table").contains(&id) {
+                    return Ok(());
+                }
+                return Err(format!("Missing tag: '{id}' in 'minecraft:loot_table'"));
             }
             // A string that is not an identifier would decode inline: not checked here.
             let Some(id) = parse_identifier(&name) else {

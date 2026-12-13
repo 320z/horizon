@@ -1255,8 +1255,13 @@ impl Game<'_> {
             .iter()
             .filter_map(|&key| {
                 let (cx, cz) = (key.0 >> 4, key.2 >> 4);
-                // `LevelChunk.isTicking`: its own chunk's entities loaded too.
-                if !ticks(cx, cz)
+                // `LevelChunk.isTicking`: inside the world border first,
+                // then its own chunk's entities loaded too.
+                if !self
+                    .border
+                    .geometry()
+                    .is_within_bounds(f64::from(key.0), f64::from(key.2), 0.0)
+                    || !ticks(cx, cz)
                     || pending.contains(&(cx, cz))
                     || matches!(entities.get(&key), Some(BlockEntity::Sculk(e)) if e.idle())
                 {

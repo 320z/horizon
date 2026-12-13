@@ -1026,6 +1026,8 @@ impl LootData {
             "worldgen/biome",
             // What `location_check`'s `structures` names.
             "worldgen/structure",
+            // What a `minecraft:loot_table` entry's `#tag` value names.
+            "loot_table",
         ] {
             let mut raw = HashMap::new();
             load_kind(&all, &format!("tags/{registry}"), &mut raw, overlay)?;
