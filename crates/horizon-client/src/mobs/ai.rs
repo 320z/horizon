@@ -1171,6 +1171,10 @@ pub fn tick_until_consumption(
         super::villager::stop_sleeping(m, w, events);
         super::villager_brain::woken(m, w.game_time);
     }
+    // LivingEntity.tick: a sleeper's xRot is 0.
+    if super::villager::sleeping(m) {
+        m.head_pitch = 0.0;
+    }
     // Fox.aiStep consumes before its super.aiStep, so the hook and its RNG
     // precede goals, travel and block effects at the resumed position.
     if m.species() == Species::Fox
@@ -6081,6 +6085,62 @@ mod bed_wake_tests {
             out = Some(m);
         });
         out
+    }
+
+    /// `LivingEntity.tick`: a sleeper's xRot is 0, every tick it stays
+    /// asleep — a pitch held when it lay down does not ride into the bed.
+    #[test]
+    #[ignore = "daily"]
+    fn a_sleeping_villagers_head_pitch_is_zeroed_each_tick() {
+        let build = |world: &mut crate::world::World,
+                     registry: &horizon_world::registry::BlockRegistry| {
+            world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+            );
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for x in 0..12 {
+                for z in 0..12 {
+                    world.set(x, 63, z, stone).unwrap();
+                }
+            }
+            let mut bed = registry
+                .state(registry.default_state("minecraft:red_bed").unwrap())
+                .unwrap()
+                .clone();
+            bed.properties.insert("facing".into(), "north".into());
+            bed.properties.insert("occupied".into(), "false".into());
+            for (part, z) in [("head", 0), ("foot", 1)] {
+                bed.properties.insert("part".into(), part.into());
+                world.set(0, 64, z, registry.id(&bed).unwrap()).unwrap();
+            }
+        };
+        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+            let types = [(
+                "minecraft:villager".to_owned(),
+                std::sync::Arc::new(types.types["minecraft:villager"].clone()),
+            )]
+            .into_iter()
+            .collect();
+            let input = horizon_core::nbt::parse_snbt(
+                r#"{id:"minecraft:villager",Pos:[0.5d,64.5625d,0.5d],Rotation:[0f,23f],Health:20f,NoAI:1b,NoGravity:1b,PersistenceRequired:1b,sleeping_pos:[I;0,64,0],Motion:[0d,0d,0d]}"#,
+            )
+            .unwrap()
+            .0;
+            let mut m =
+                crate::entity_nbt::mob_from_nbt(&input, &types, 241, Some(w.registry)).unwrap();
+            assert!(super::super::villager::sleeping(&m));
+            assert_eq!(m.head_pitch, 23.0, "loaded looking down");
+            let mut fixture = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            assert!(m.tick(w, &mut fixture.level(), &mut events));
+            assert!(
+                super::super::villager::sleeping(&m),
+                "still asleep in its bed"
+            );
+            assert_eq!(m.head_pitch, 0.0, "the sleeper's xRot is 0");
+        });
+        assert!(ran, "prepared Mob/bed world must actually run");
     }
 
     #[test]

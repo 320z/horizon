@@ -2100,6 +2100,9 @@ impl horizon_world::climbing::ClimbingWorld for StandClimbing<'_> {
 pub struct StandStep {
     falling: bool,
     friction: f32,
+    /// `LivingEntity.travelFallFlying` already shaped this tick's move, so
+    /// the settle adds no air gravity or drag after it.
+    gliding: bool,
 }
 #[cfg(test)]
 impl ArmorStand {
@@ -2640,7 +2643,19 @@ impl ArmorStand {
             )
             .unwrap_or(false)
         };
-        if !in_water && on_climbable(self.position) {
+        // LivingEntity.travelFallFlying: on a climbable the glide travels
+        // as in air and stops (the flag clears after the move); off one,
+        // the glide's own movement is this tick's move.
+        let climbable = !in_water && on_climbable(self.position);
+        let gliding = fall_flying && !in_water && !climbable;
+        if gliding {
+            wanted = crate::motion::fall_flying_movement(
+                wanted,
+                self.pitch,
+                self.yaw,
+                self.get_gravity(),
+            );
+        } else if climbable {
             self.enchantment_fall_distance = 0.0;
             // LivingEntity.handleOnClimbable; suppressing slide is Player-only.
             let limit = f64::from(0.15f32);
@@ -2713,11 +2728,18 @@ impl ArmorStand {
                 velocity.z = 0.0;
             }
         }
-        if !in_water && horizontal_collision && on_climbable(self.position) {
+        if !gliding && !in_water && horizontal_collision && on_climbable(self.position) {
             velocity.y = 0.2;
         }
         self.velocity = velocity;
-        Some(StandStep { falling, friction })
+        if fall_flying && climbable {
+            self.fall_flying = false;
+        }
+        Some(StandStep {
+            falling,
+            friction,
+            gliding,
+        })
     }
     /// `Entity.move(MoverType.SHULKER, delta)`: an opening shulker lid
     /// shoves the stand (one with physics) by `delta`. Blocks, the world
@@ -2904,7 +2926,11 @@ impl ArmorStand {
     /// effects after `travel`.
     pub fn tick_settle(&mut self, medium: StandMedium, step: StandStep) {
         use crate::entity_rules::EntityRules;
-        let StandStep { falling, friction } = step;
+        let StandStep {
+            falling,
+            friction,
+            gliding,
+        } = step;
         let velocity = self.velocity;
         let gravity = self.get_gravity();
         self.velocity = if let StandMedium::Lava { shallow } = medium {
@@ -2938,6 +2964,8 @@ impl ArmorStand {
                 y - sink
             };
             Vec3::new(velocity.x * slow, adjusted, velocity.z * slow)
+        } else if gliding {
+            velocity
         } else {
             let drag = f64::from(friction * 0.91f32);
             Vec3::new(
@@ -5013,6 +5041,93 @@ mod armor_stand_motion_tests {
         }
     }
 
+    /// `LivingEntity.travelFallFlying`: a stand whose FallFlying flag is
+    /// set (from its save) glides — from rest at pitch 0 the glide's first
+    /// step is gravity × (−1 + 0.75) lifted by 10%, dragged 0.98:
+    /// 0.08 × −0.25 × 0.9 × 0.98 = −0.01764 — instead of the air path's
+    /// −0.0784 with no move. On a climbable it travels as in air and the
+    /// flag clears.
+    #[test]
+    #[ignore = "daily"]
+    fn a_fall_flying_flag_glides_a_stand_until_a_climbable_stops_it() {
+        let Some(v) = crate::test_fixtures::vanilla() else {
+            return;
+        };
+        let (assets, render, facts) = (&v.assets, &v.render, &v.facts);
+        let collision = &v.collision;
+        let world = World::test_scene(assets, render, 3).unwrap();
+        let climbing = &v.motion.climbing;
+        let context = crate::test_resources::server_loop_context();
+        let tick = |stand: &mut ArmorStand| {
+            let mut scene = SceneCollisions {
+                world: &world,
+                binding: collision,
+                subject: None,
+            };
+            if let Some(step) =
+                stand.tick_move(&mut scene, facts, climbing, false, None, &[], context)
+            {
+                stand.tick_settle(StandMedium::Air, step);
+            }
+        };
+        let mut gliding = ArmorStand::new(1, Vec3::new(20.5, 8.0, 20.5), 0.0);
+        gliding.fall_flying = true;
+        tick(&mut gliding);
+        assert!(
+            (gliding.velocity.y + 0.01764).abs() < 1.0e-6,
+            "one glide step, got {}",
+            gliding.velocity.y
+        );
+        assert!(
+            (gliding.position.y - (8.0 - 0.01764)).abs() < 1.0e-6,
+            "the glide moves it, got {}",
+            gliding.position.y
+        );
+        let mut plain = ArmorStand::new(1, Vec3::new(20.5, 8.0, 20.5), 0.0);
+        tick(&mut plain);
+        assert!(
+            (plain.velocity.y + 0.0784).abs() < 1.0e-6,
+            "air gravity after a still move, got {}",
+            plain.velocity.y
+        );
+        assert_eq!(plain.position.y, 8.0);
+        // On a ladder the glide stops: the air path's climb clamp moves
+        // it −0.15, and the flag clears.
+        let mut ladder_state = assets
+            .registry
+            .state(assets.registry.default_state("minecraft:ladder").unwrap())
+            .unwrap()
+            .clone();
+        ladder_state
+            .properties
+            .insert("facing".into(), "west".into());
+        let ladder = assets.registry.id(&ladder_state).unwrap();
+        let mut world = world;
+        world.set(20, 6, 20, ladder).unwrap();
+        let tick = |stand: &mut ArmorStand| {
+            let mut scene = SceneCollisions {
+                world: &world,
+                binding: collision,
+                subject: None,
+            };
+            if let Some(step) =
+                stand.tick_move(&mut scene, facts, climbing, false, None, &[], context)
+            {
+                stand.tick_settle(StandMedium::Air, step);
+            }
+        };
+        let mut climbing_stand = ArmorStand::new(1, Vec3::new(20.5, 6.0, 20.5), 0.0);
+        climbing_stand.fall_flying = true;
+        climbing_stand.velocity = Vec3::new(0.0, -1.0, 0.0);
+        tick(&mut climbing_stand);
+        assert!(!climbing_stand.fall_flying, "the climbable stops the glide");
+        assert!(
+            (climbing_stand.position.y - 5.85).abs() < 1.0e-6,
+            "clamped to the climb slide, got {}",
+            climbing_stand.position.y
+        );
+    }
+
     #[test]
     fn a_stand_in_lava_halves_its_motion_and_sinks_by_a_quarter_of_gravity() {
         // LivingEntity.travelInLava, measured on the real server: a stand at
@@ -5020,6 +5135,7 @@ mod armor_stand_motion_tests {
         let step = StandStep {
             falling: true,
             friction: 1.0,
+            gliding: false,
         };
         let mut stand = ArmorStand::new(1, Vec3::new(0.5, 100.0, 0.5), 0.0);
         let mut seen = Vec::new();
