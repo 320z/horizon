@@ -201,13 +201,27 @@ pub fn register(m: &mut Mob) {
 fn bright_outside(w: &super::MobWorld) -> bool {
     w.daylight && !w.dimension_type.has_fixed_time
 }
-/// The target's `isInWater` (`wasTouchingWater`): `EntityFluidInteraction`
-/// over its box deflated by 0.001, gated on each fluid's top reaching the
-/// deflated box bottom — the same reading the target's own tick takes
-/// (`MobWorld::fluids`), so a shore-edge neighbour block's water counts
-/// where the box truly reaches it.
+/// The target's `isInWater` (`wasTouchingWater`): its box deflated by
+/// `1.0E-5` (not `EntityFluidInteraction`'s 0.001 — a 0.0005 penetration
+/// into the neighbouring water block already counts, as the mob_ai
+/// oracle shows), gated on each fluid's top reaching the deflated box
+/// bottom, so a shore-edge neighbour block's water counts where the box
+/// truly reaches it.
 fn target_in_water(w: &super::MobWorld, bounds: Aabb) -> bool {
-    w.fluids(bounds, bounds.max_position().y).in_water
+    let inset = f64::from(1.0e-5_f32);
+    let b = bounds.deflate(Vec3::new(inset, inset, inset));
+    let (lo, hi) = (b.min_position(), b.max_position());
+    for x in lo.x.floor() as i32..=(hi.x.ceil() as i32 - 1) {
+        for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
+            for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
+                let (fluid, h) = w.fluid_height(x, y, z);
+                if fluid == crate::blocks::Fluid::Water && f64::from(y) + h >= lo.y {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 /// Drowned.okTarget: at night, or when the target is in water.
 fn drowned_can_attack(_m: &Mob, w: &super::MobWorld) -> bool {
@@ -2179,12 +2193,13 @@ mod drowned_target_tests {
         assert!(ran, "vanilla data is missing");
     }
 
-    /// The `EntityFluidInteraction` gates on the target's water test: the
-    /// box deflated by 0.001 (a penetration of 0.0005 into the neighbouring
-    /// water block is no touch, 0.002 is) and each fluid's top reaching the
-    /// deflated bottom (the `water[level=7]` layer beside a player whose
-    /// box bottom is at 64.5 tops out below it: no touch). Source water
-    /// fills y 58..=63 at x >= 1, the shallow layer sits at y 64.
+    /// The gates on the target's water test (`isInWater`): the box deflated
+    /// by `1.0E-5` (a penetration of 0.0005 into the neighbouring water
+    /// block counts — the mob_ai oracle targets that player — 0.000005
+    /// does not) and each fluid's top reaching the deflated bottom (the
+    /// `water[level=7]` layer beside a player whose box bottom is at 64.5
+    /// tops out below it: no touch). Source water fills y 58..=63 at
+    /// x >= 1, the shallow layer sits at y 64.
     #[test]
     #[ignore = "daily"]
     fn the_drowned_water_test_uses_the_fluid_interaction_box() {
@@ -2225,12 +2240,14 @@ mod drowned_target_tests {
                 w.player = Some(test_player(p));
                 drowned_can_attack(&m, &w)
             };
-            // Box reaches 0.0005 into the water block: deflated away.
-            assert!(!shore(Vec3::new(0.7005, 64.0, 0.5)), "0.0005 penetration");
-            // Box reaches 0.002 in: over the shallow layer's top, a touch.
+            // Box reaches 0.000005 into the water block: deflated away.
+            assert!(!shore(Vec3::new(0.700005, 64.0, 0.5)), "0.000005 penetration");
+            // Box reaches 0.0005 in: over the shallow layer's top, a touch
+            // (the mob_ai oracle's player at this offset is targeted too).
+            assert!(shore(Vec3::new(0.7005, 64.0, 0.5)), "0.0005 penetration");
             assert!(shore(Vec3::new(0.702, 64.0, 0.5)), "0.002 penetration");
             // Box bottom at 64.5: the shallow top (64 + h) never reaches the
-            // deflated bottom (64.501), however far the box penetrates.
+            // deflated bottom (64.50001), however far the box penetrates.
             w.player = Some(test_player(Vec3::new(0.9, 64.5, 0.5)));
             m.ai.target = Some(Who::Player);
             assert!(
