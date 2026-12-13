@@ -12,7 +12,17 @@ impl TagLayers {
     /// the tags that built, so a failed tag is omitted here, as the registry
     /// binds it after the reload; a tag that built empty stays, with no
     /// members. A missing optional entry adds nothing, and a removal never
-    /// fails its tag. As in `loot/tags.rs`, a cycle fails every tag on it.
+    /// fails its tag.
+    ///
+    /// The sorter adds required edges first, then optional ones, each only
+    /// when it would not close a cycle (`addDependencyIfNotCyclic`), and
+    /// builds in postorder, so a required `#tag` whose target was not
+    /// published before it fails its tag, while an optional (or removal)
+    /// reference to a not-yet-built tag just adds/removes nothing. A cycle
+    /// through optional or removal references therefore publishes its tags,
+    /// truncated at the dropped back-edges; only a cycle through required
+    /// references fails every tag on it, whose required dependents then
+    /// fail in turn.
     ///
     /// Graph traversal is O(V + E), plus the work of applying members in
     /// entry order for successfully built tags.
@@ -35,47 +45,109 @@ impl TagLayers {
                     .collect()
             })
             .collect();
+        // Required references that add members: the edges a cycle through
+        // which fails its tags. Optional references and removals are in
+        // `dependencies` for ordering but never fail their tag.
+        let required_dependencies: Vec<Vec<_>> = layers
+            .iter()
+            .map(|layer| {
+                layer
+                    .0
+                    .iter()
+                    .filter(|entry| entry.required && !entry.remove)
+                    .filter_map(|entry| entry.id.strip_prefix('#'))
+                    .filter_map(|name| index.get(name).copied())
+                    .collect()
+            })
+            .collect();
         let mut resolved = vec![Vec::<String>::new(); names.len()];
         let mut failed = vec![false; names.len()];
+        let mut built = vec![false; names.len()];
 
         // Components come out of Kosaraju's second pass in dependents-first order.
-        for tags in components(&dependencies).into_iter().rev() {
-            let &[tag] = tags.as_slice() else {
-                for tag in tags {
-                    failed[tag] = true;
+        let all_components = components(&dependencies);
+        // Tags on a required cycle, computed only when a multi-tag component
+        // needs them decided (a required cycle is inside one by construction).
+        let mut required_cycle = vec![false; names.len()];
+        if all_components.iter().any(|tags| tags.len() > 1) {
+            for tags in components(&required_dependencies) {
+                if tags.len() > 1 {
+                    for tag in tags {
+                        required_cycle[tag] = true;
+                    }
                 }
-                continue;
-            };
-            let missing: Vec<&str> = layers[tag]
-                .0
-                .iter()
-                .filter(|entry| entry.required && !entry.remove)
-                .map(|Entry { id, .. }| id.as_str())
-                .filter(|id| match id.strip_prefix('#') {
-                    Some(name) => index
-                        .get(name)
-                        .is_none_or(|&child| child == tag || failed[child]),
-                    None => !known(id),
-                })
-                .collect();
-            if !missing.is_empty() {
-                log::error!(
-                    "Couldn't load tag {} as it is missing following references: {}",
-                    names[tag],
-                    missing.join(", ")
-                );
-                failed[tag] = true;
-                continue;
             }
-            resolved[tag] = layers[tag].build_ordered(
-                |name| {
-                    let members = index
-                        .get(name)
-                        .map_or(&[][..], |&id| resolved[id].as_slice());
-                    members.iter().map(|id| Cow::Borrowed(id.as_str()))
-                },
-                &known,
-            );
+            for (tag, required) in required_dependencies.iter().enumerate() {
+                if required.contains(&tag) {
+                    required_cycle[tag] = true;
+                }
+            }
+        }
+        let mut ordered_seen = vec![false; names.len()];
+        let mut buildable_mark = vec![false; names.len()];
+        for tags in all_components.into_iter().rev() {
+            let order: Vec<usize> = match tags.as_slice() {
+                &[tag] => vec![tag],
+                _ => {
+                    // A cycle through required references fails its tags; the
+                    // rest build in required-dependency order, expanding a
+                    // reference to a tag built later in the component as
+                    // nothing, as `TagEntry.build` does for an unpublished tag.
+                    let mut buildable = Vec::new();
+                    for &tag in &tags {
+                        if required_cycle[tag] {
+                            failed[tag] = true;
+                        } else {
+                            buildable.push(tag);
+                        }
+                    }
+                    for &tag in &buildable {
+                        buildable_mark[tag] = true;
+                    }
+                    let order =
+                        postorder(buildable.iter().copied(), &required_dependencies, |tag| {
+                            buildable_mark[tag] && !std::mem::replace(&mut ordered_seen[tag], true)
+                        });
+                    for &tag in &buildable {
+                        buildable_mark[tag] = false;
+                        ordered_seen[tag] = false;
+                    }
+                    order
+                }
+            };
+            for tag in order {
+                let missing: Vec<&str> = layers[tag]
+                    .0
+                    .iter()
+                    .filter(|entry| entry.required && !entry.remove)
+                    .map(|Entry { id, .. }| id.as_str())
+                    .filter(|id| match id.strip_prefix('#') {
+                        Some(name) => index
+                            .get(name)
+                            .is_none_or(|&child| child == tag || !built[child]),
+                        None => !known(id),
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    log::error!(
+                        "Couldn't load tag {} as it is missing following references: {}",
+                        names[tag],
+                        missing.join(", ")
+                    );
+                    failed[tag] = true;
+                    continue;
+                }
+                resolved[tag] = layers[tag].build_ordered(
+                    |name| {
+                        let members = index
+                            .get(name)
+                            .map_or(&[][..], |&id| resolved[id].as_slice());
+                        members.iter().map(|id| Cow::Borrowed(id.as_str()))
+                    },
+                    &known,
+                );
+                built[tag] = true;
+            }
         }
 
         names
@@ -182,6 +254,118 @@ mod tests {
     }
 
     #[test]
+    fn optional_only_cycle_builds_truncated_tags() {
+        let resolved = TagLayers::resolve_all(
+            HashMap::from([
+                (
+                    "minecraft:a".into(),
+                    layers(json!([
+                        "minecraft:stick",
+                        {"id": "#minecraft:b", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:b".into(),
+                    layers(json!([
+                        "minecraft:dirt",
+                        {"id": "#minecraft:a", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:c".into(),
+                    layers(json!(["minecraft:apple", "#minecraft:a"])),
+                ),
+            ]),
+            |_| true,
+        );
+        // Neither tag fails: the sorter drops whichever optional edge would
+        // close the cycle, so one tag builds before the other and expands
+        // nothing for the back-reference, the other expands the first.
+        let a = &resolved["minecraft:a"];
+        let b = &resolved["minecraft:b"];
+        assert!(a.contains(&"minecraft:stick".to_string()), "{a:?}");
+        assert!(b.contains(&"minecraft:dirt".to_string()), "{b:?}");
+        assert_ne!(
+            a.contains(&"minecraft:dirt".to_string()),
+            b.contains(&"minecraft:stick".to_string()),
+            "exactly one tag is truncated: a={a:?} b={b:?}"
+        );
+        // A required dependent of a cycle member still resolves.
+        let c = &resolved["minecraft:c"];
+        assert!(c.contains(&"minecraft:apple".to_string()), "{c:?}");
+        assert!(c.contains(&"minecraft:stick".to_string()), "{c:?}");
+        assert_eq!(
+            c.contains(&"minecraft:dirt".to_string()),
+            a.contains(&"minecraft:dirt".to_string()),
+            "c expands a as published: c={c:?} a={a:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_required_optional_cycles_build_truncated_like_the_sorter() {
+        // `#x` required, `#y` optional back to `#x`: `y` builds first and
+        // its optional reference to the not-yet-built `x` adds nothing.
+        let resolved = TagLayers::resolve_all(
+            HashMap::from([
+                (
+                    "minecraft:x".into(),
+                    layers(json!(["minecraft:stick", "#minecraft:y"])),
+                ),
+                (
+                    "minecraft:y".into(),
+                    layers(json!([
+                        "minecraft:dirt",
+                        {"id": "#minecraft:x", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:p".into(),
+                    layers(json!([
+                        "minecraft:stone",
+                        {"id": "#minecraft:q", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:q".into(),
+                    layers(json!(["minecraft:sand", "#minecraft:p"])),
+                ),
+            ]),
+            |_| true,
+        );
+        assert_eq!(resolved["minecraft:y"], ["minecraft:dirt"]);
+        assert_eq!(
+            resolved["minecraft:x"],
+            ["minecraft:stick", "minecraft:dirt"]
+        );
+        assert_eq!(resolved["minecraft:p"], ["minecraft:stone"]);
+        assert_eq!(
+            resolved["minecraft:q"],
+            ["minecraft:sand", "minecraft:stone"]
+        );
+    }
+
+    #[test]
+    fn removal_only_cycle_builds_without_failing() {
+        let mut a = layers(json!(["minecraft:stone", "minecraft:dirt"]));
+        a.push(&json!({"values": [], "remove": ["#minecraft:b"]}));
+        let mut b = layers(json!(["minecraft:dirt", "minecraft:apple"]));
+        b.push(&json!({"values": [], "remove": ["#minecraft:a"]}));
+        let resolved = TagLayers::resolve_all(
+            HashMap::from([("minecraft:a".into(), a), ("minecraft:b".into(), b)]),
+            |_| true,
+        );
+        // A removal never fails its tag: whichever builds second removes the
+        // first tag's members from its own list, the first removes nothing.
+        let a = &resolved["minecraft:a"];
+        let b = &resolved["minecraft:b"];
+        assert!(
+            (a == &["minecraft:stone", "minecraft:dirt"] && b == &["minecraft:apple"])
+                || (b == &["minecraft:dirt", "minecraft:apple"] && a == &["minecraft:stone"]),
+            "a={a:?} b={b:?}"
+        );
+    }
+
+    #[test]
     fn self_reference_rejects_its_tag() {
         let resolved = TagLayers::resolve_all(
             HashMap::from([(
@@ -273,8 +457,10 @@ mod tests {
             })
             .collect();
 
+        // Two SCC passes (all references, then required ones) over this
+        // dense graph, each linear in its edges.
         let resolved =
-            work_budget::with_limit(4 * TAGS * TAGS, || TagLayers::resolve_all(tags, |_| true));
+            work_budget::with_limit(8 * TAGS * TAGS, || TagLayers::resolve_all(tags, |_| true));
         assert!(resolved.is_empty());
     }
 
