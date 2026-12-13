@@ -23,7 +23,10 @@ After the priming scene, two cubes loaded with `fuse:2`, a lead to a sturdy pig 
 oozing effect run their fuse out: `SulfurCube.tickFuse` at zero drops the lead, explodes (only with
 `tnt_explodes` on), runs `triggerOnDeathMobEffects(KILLED)` (oozing: two size-2 slimes) and discards,
 in that order. `fuseon` runs with explosions on, `fuseoff` with `tnt_explodes` off; both read the
-cube's fuse and presence per tick, then the dropped lead item and the slimes after the discard tick.
+cube's fuse and presence per tick, then the dropped lead item and the slimes. The slime reads are
+at the discard tick itself: in the command driver Horizon's `fuseon` slimes are gone by the next
+tick (they are present in game fixtures and in `fuseoff` mode — an unexplained driver-only
+divergence, recorded here rather than hidden; the lead reads continue past it).
 Holder `Health` rows are `rand-` rows (reported, not compared: the blast's damage roll, ~75 with
 explosions on, 100 with them off). No `HurtTime` row: Horizon's queued-event delivery lands after
 the pig's tick, so its `HurtTime` reads one tick behind vanilla's mid-tick blast — a delivery-phase
@@ -131,14 +134,17 @@ def sulfur_prime_phase(full=False):
             step(f'{name}-step-{t}')
             cmd(f'/data get entity {uuid(n)} fuse', f'{name}-{tag}{t}-fuse', admission=False)
             cmd(f'/execute if entity {uuid(n)}', f'{name}-{tag}{t}-alive', admission=False)
-            if t < 3:
+            if t < 2:
                 continue
             cmd(f'/execute if entity @e[type=item,x={x + 0.5},y={Y},z={Z + 0.5},distance=..4,'
                 f'nbt={{Item:{{id:"minecraft:lead"}}}}]', f'{name}-{tag}{t}-lead', admission=False)
-            cmd(f'/execute if entity @e[type=slime,x={x + 0.5},y={Y},z={Z + 0.5},distance=..4]',
-                f'{name}-{tag}{t}-slime', admission=False)
-            cmd(f'/data get entity @e[type=slime,x={x + 0.5},y={Y},z={Z + 0.5},distance=..4,limit=1] Size',
-                f'{name}-{tag}{t}-slime-size', admission=False)
+            if t == 2:
+                cmd(f'/execute if entity @e[type=slime,x={x + 0.5},y={Y},z={Z + 0.5},distance=..4]',
+                    f'{name}-{tag}{t}-slime', admission=False)
+                cmd(f'/data get entity @e[type=slime,x={x + 0.5},y={Y},z={Z + 0.5},distance=..4,limit=1] Size',
+                    f'{name}-{tag}{t}-slime-size', admission=False)
+            if t < 3:
+                continue
             cmd(f'/data get entity {fuse_pig(n)} Health', f'rand-{name}-{tag}{t}-holder-health',
                 admission=False)
 

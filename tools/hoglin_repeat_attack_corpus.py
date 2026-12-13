@@ -96,7 +96,7 @@ def hoglin_repeat_attack(full=False):
         if name == 'hit':
             # Fire Aspect II for the ignite rows (item syntax, not summon NBT).
             cmd('/item replace entity ' + hoglin(n) + ' weapon.mainhand with '
-                'minecraft:iron_sword[minecraft:enchantments={levels:{"minecraft:fire_aspect":2}}]',
+                'minecraft:iron_sword[minecraft:enchantments={"minecraft:fire_aspect":2}]',
                 'hit-sword', 1)
         for field in ('Health', 'Age', 'IsImmuneToZombification'):
             cmd(f'/data get entity {hoglin(n)} {field}', f'{name}-hoglin-{field.lower()}', admission=False)
