@@ -250,10 +250,13 @@ def main():
     def stab_comparable(case, row):
         # The owner token says only whether the player took the projectile
         # over: the dummy owner's identity differs per side, so any
-        # non-player owner reads as one token.
+        # non-player owner reads as one token. A signed-zero bit pattern
+        # reads as zero: the view vector's zero components differ in sign
+        # of zero between the two runtimes.
+        parts = ['0' * len(part) if part in ('8000000000000000', '80000000') else part
+                 for part in row.split(' ')]
         if case['spear_stab']['target'] == 'pig':
-            return row
-        parts = row.split(' ')
+            return ' '.join(parts)
         if parts[5] != 'player':
             parts[5] = 'notplayer'
         return ' '.join(parts)
