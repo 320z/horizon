@@ -782,17 +782,20 @@ impl Shared {
     /// status (description, players and sample included), so a ping inside
     /// the window sees the status as of the build, not of the moment.
     pub fn status_parts(&self) -> StatusParts {
+        // Hold the cache lock across the check, the build and the publish,
+        // reading the clock only once it is held: two concurrent pings that
+        // both miss must not build twice in one window, nor let the slower
+        // build publish over the newer entry. `build_status_parts` never
+        // takes this lock, so holding it across the build cannot deadlock.
+        let mut cache = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.clock.now();
+        if let Some((built, parts)) = cache.as_ref()
+            && now.duration_since(*built) < STATUS_EXPIRE
         {
-            let cache = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((built, parts)) = cache.as_ref()
-                && now.duration_since(*built) < STATUS_EXPIRE
-            {
-                return parts.clone();
-            }
+            return parts.clone();
         }
         let parts = self.build_status_parts();
-        *self.status_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, parts.clone()));
+        *cache = Some((now, parts.clone()));
         parts
     }
     /// One fresh status build: [`Self::status_parts`] without the cache.
