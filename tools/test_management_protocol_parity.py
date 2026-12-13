@@ -676,6 +676,16 @@ def session(port, context, log, game_port, client_command, kick_out, kick_log, s
                 continue
             return value
 
+    # Horizon's supervisor prints the game's `Done` line before its phase flips to running, so a query
+    # sent at once can be refused as pre-initialization; wait (on a read-only method) until it answers.
+    deadline = time.time() + 180
+    while True:
+        reply = answer('{"jsonrpc":"2.0","id":430,"method":"minecraft:serversettings/force_game_mode"}')
+        if isinstance(reply, dict) and 'result' in reply:
+            break
+        if time.time() >= deadline:
+            raise AssertionError(f'{side}: still not answering after Done (last reply {reply!r})')
+        time.sleep(0.25)
     # Before the lists are touched below (when the allowlist turns on), an online player is kicked four
     # ways and the disconnect component it receives is compared with vanilla's.
     seen['kick_answers'], seen['kick_disconnects'] = kick_phase(
@@ -858,6 +868,21 @@ def main():
                 restarted.wait_for(DONE, 600)
                 ws = Socket(management, context, [f'Authorization: Bearer {SECRET}'])
                 try:
+                    # As at the first start: the supervisor's `Done` line precedes its running phase,
+                    # so wait on a read-only method until the restarted server answers it.
+                    ready_deadline = time.time() + 180
+                    while True:
+                        ws.send('{"jsonrpc":"2.0","id":64,"method":"minecraft:serversettings/force_game_mode"}')
+                        while True:
+                            ready = normal(ws.receive(timeout=60))
+                            if not isinstance(ready, dict) or 'method' not in ready or 'id' in ready:
+                                break
+                        if isinstance(ready, dict) and 'result' in ready:
+                            break
+                        if time.time() >= ready_deadline:
+                            raise AssertionError(f'{side}: restarted server still not answering after Done '
+                                                 f'(last reply {ready!r})')
+                        time.sleep(0.25)
                     ws.send('{"jsonrpc":"2.0","id":64,"method":"minecraft:serversettings/force_game_mode"}')
                     while True:
                         reply = normal(ws.receive(timeout=60))
