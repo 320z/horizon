@@ -604,7 +604,8 @@ def kick_phase(answer, game_port, client_command, kick_out, log_path, side):
                 return
             if time.time() >= deadline:
                 raise AssertionError(f'{side} kick {label}: {KICK_NAME} {"never appeared in" if present else "never left"} '
-                                     f'players (last answer {reply!r})')
+                                     f'players (last answer {reply!r}; client transcript '
+                                     f'{client.transcript().splitlines()[-10:]!r}, client output {client.recent[-10:]!r})')
             time.sleep(0.25)
 
     try:
@@ -614,6 +615,14 @@ def kick_phase(answer, game_port, client_command, kick_out, log_path, side):
             client.tell(f'join {KICK_NAME}')
             client.tell(f'sync {KICK_NAME}')
             client.expect(f'synced {KICK_NAME}')
+            # A failed join or a sync the server never answered still prints `synced`, so fail here with
+            # the client's own record instead of polling `players` for a player who never arrived.
+            client.dump(label)
+            errors = [line for line in client.transcript().splitlines()
+                      if f'step=kick-{label}' in line and (' error join ' in line or 'error no reply' in line)]
+            if errors:
+                raise AssertionError(f'{side} kick {label}: the client could not join ({errors!r}; '
+                                     f'client output {client.recent[-10:]!r})')
             online(True, label)
             answers.append(answer('{"jsonrpc":"2.0","id":%d,"method":"minecraft:players/kick",'
                                   '"params":{"kick":[%s]}}' % (410 + index, entry)))
@@ -720,7 +729,9 @@ def main():
             folder.mkdir()
             write_lists(folder)
             port, management = lab.free_port(), lab.free_port()
-            props = {'server-port': str(port), 'online-mode': 'false', 'level-type': 'minecraft:flat',
+            # white-list off and an empty server never paused, so the kick client can join at once.
+            props = {'server-port': str(port), 'online-mode': 'false', 'white-list': 'false',
+                     'pause-when-empty-seconds': '-1', 'level-type': 'minecraft:flat',
                      'generate-structures': 'false', 'view-distance': '3', 'simulation-distance': '3',
                      **management_properties(management, keystore)}
             if side == 'vanilla':

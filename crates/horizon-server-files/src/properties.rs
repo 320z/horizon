@@ -627,7 +627,10 @@ fn is_component(v: &Json) -> bool {
         // Vanilla's component codec (`ComponentSerialization.CODEC`): a string is a
         // literal component; a number or boolean is none of its shapes.
         Json::String(_) => true,
-        Json::Array(items) => !items.is_empty() && items.iter().all(is_component),
+        // Vanilla's list-of-components decoding is lenient: an element that is not a
+        // component is dropped, so the list decodes when one element does (`[1, "hi"]`
+        // is the literal "hi" against vanilla 26.3; a list of none of them is refused).
+        Json::Array(items) => items.iter().any(is_component),
         Json::Object(m) => [
             "text",
             "translate",
@@ -672,10 +675,10 @@ mod tests {
     use horizon_java_properties::line_separator;
 
     /// `parseResourcePackPrompt` decodes the property as a component
-    /// (`ComponentSerialization.CODEC`): a string (a literal), a non-empty
-    /// list of components, or an object with a content field. A number, a
-    /// boolean, an empty list or a list holding a non-component is refused,
-    /// with the same warning as unparseable JSON.
+    /// (`ComponentSerialization.CODEC`): a string (a literal), a list holding a
+    /// component (vanilla's list decoding drops the rest), or an object with a
+    /// content field. A number, a boolean, an empty list or a list holding no
+    /// component is refused, with the same warning as unparseable JSON.
     #[test]
     fn only_component_shapes_parse_as_a_resource_pack_prompt() {
         let prompt = |text: &str| {
@@ -687,6 +690,7 @@ mod tests {
             "\"hello\"",
             "[\"hello\"]",
             "[\"hello\", {\"text\": \"world\"}]",
+            "[1, \"hi\"]",
             "{\"translate\": \"pack.prompt\"}",
         ] {
             let (parsed, warnings) = prompt(text);
@@ -700,7 +704,6 @@ mod tests {
             "[123]",
             "{}",
             "null",
-            "[[\"x\"], false]",
         ] {
             let (parsed, warnings) = prompt(text);
             assert_eq!(parsed, None, "{text}");
