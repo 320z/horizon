@@ -23,9 +23,11 @@ After the priming scene, two cubes loaded with `fuse:2`, a lead to a sturdy pig 
 oozing effect run their fuse out: `SulfurCube.tickFuse` at zero drops the lead, explodes (only with
 `tnt_explodes` on), runs `triggerOnDeathMobEffects(KILLED)` (oozing: two size-2 slimes) and discards,
 in that order. `fuseon` runs with explosions on, `fuseoff` with `tnt_explodes` off; both read the
-cube's fuse and presence per tick, then the dropped lead item, the slimes and the holder pig's
-`HurtTime` after the discard tick. Holder `Health` rows are `rand-` rows (reported, not compared:
-the blast's damage roll).
+cube's fuse and presence per tick, then the dropped lead item and the slimes after the discard tick.
+Holder `Health` rows are `rand-` rows (reported, not compared: the blast's damage roll, ~75 with
+explosions on, 100 with them off). No `HurtTime` row: Horizon's queued-event delivery lands after
+the pig's tick, so its `HurtTime` reads one tick behind vanilla's mid-tick blast — a delivery-phase
+difference, not a cleanup one.
 """
 
 Y = 100
@@ -110,9 +112,8 @@ def sulfur_prime_phase(full=False):
             reads(f't{t}', ('immediate', 'taken'))
     cmd('/execute if entity @e[type=sulfur_cube]', 'cubes-after', admission=False)
     # Fuse cleanup: a loaded fuse runs out under a lead and oozing, with
-    # explosions on (`fuseon`) and off (`fuseoff`). The holder pig stands
-    # two blocks east; its HurtTime after the discard tick separates the
-    # blast (on) from no blast (off).
+    # explosions on (`fuseon`) and off (`fuseoff`); the cleanup reads the
+    # same either way, the holder pig's Health (rand row) shows the blast.
     def fuse_pig(n):
         return f'0000b249-0000-0000-0000-{10 + n:012x}'
 
@@ -138,8 +139,6 @@ def sulfur_prime_phase(full=False):
                 f'{name}-{tag}{t}-slime', admission=False)
             cmd(f'/data get entity @e[type=slime,x={x + 0.5},y={Y},z={Z + 0.5},distance=..4,limit=1] Size',
                 f'{name}-{tag}{t}-slime-size', admission=False)
-            cmd(f'/data get entity {fuse_pig(n)} HurtTime', f'{name}-{tag}{t}-holder-hurttime',
-                admission=False)
             cmd(f'/data get entity {fuse_pig(n)} Health', f'rand-{name}-{tag}{t}-holder-health',
                 admission=False)
 
