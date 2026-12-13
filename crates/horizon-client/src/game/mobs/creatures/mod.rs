@@ -6516,16 +6516,19 @@ impl Game<'_> {
                         // pass reads it. Without a hosted owner (a dedicated
                         // or local game) `portals.player` is the player's.
                         let mut stored = false;
+                        let own_id = self.own_entity_id();
                         if let Some(host) = self.lan.as_mut()
-                            && let Some(owner) = host
-                                .hub
-                                .singleplayer_owner
-                                .or_else(|| Some(horizon_protocol::crypto::offline_uuid("Player")))
                             && let Some(conn) = host
                                 .hub
                                 .guests
                                 .iter()
-                                .find(|g| g.uuid == owner)
+                                .find(|g| {
+                                    (own_id != 0 && g.entity_id == own_id)
+                                        || host
+                                            .hub
+                                            .singleplayer_owner
+                                            .is_some_and(|o| o == g.uuid)
+                                })
                                 .map(|g| g.conn)
                         {
                             host.play.entry(conn).or_default().portal.cooldown = 10;
