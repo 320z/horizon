@@ -87,23 +87,25 @@ def scenarios():
     add('drowned_pool_swimmer', 200, ['fill -6 -64 -6 6 -61 6 minecraft:water',
                                       'player 3.5 -62 0.5',
                                       'mob minecraft:drowned -3.5 -63 0.5 0 22 persistent'])
-    # Drowned.okTarget by day reads the target's box touching water, not its feet block: a shore
-    # player whose feet block is dry grass but whose box reaches the neighbouring water column
-    # (filled to feet level) counts as in water, so the drowned targets it in daylight. A player
-    # whose box reaches only 0.0005 into that column is deflated away (0.001) and refused, and a
-    # player hovering over a shallow layer (water[level=7]) whose top never reaches its deflated
-    # box bottom is refused too. Fixed-time dimensions (isBrightOutside) have no harness option:
-    # both oracles build one flat overworld level per run.
+    # Drowned.okTarget by day reads the target's box touching water, not its feet block: a drowned
+    # already swimming in the pool targets a shore player whose feet block is dry grass but whose
+    # box reaches the neighbouring water column (filled to feet level); a player whose box reaches
+    # only 0.0005 into that column is deflated away (0.001) and refused, and a player hovering
+    # over a shallow layer (water[level=7]) whose top never reaches its deflated box bottom is
+    # refused too. (A drowned on land would first roll DrownedGoToWaterGoal's random water search,
+    # whose per-tick hit or miss desynchronises the streams before okTarget is ever read.)
+    # Fixed-time dimensions (isBrightOutside) have no harness option: both oracles build one flat
+    # overworld level per run.
     add('drowned_shore_touch', 200, ['fill 1 -64 -6 6 -60 6 minecraft:water',
                                      'player 0.9 -60 0.5',
-                                     'mob minecraft:drowned -3.5 -60 0.5 0 501 persistent'])
+                                     'mob minecraft:drowned 3.5 -62 0.5 0 501 persistent'])
     add('drowned_shore_miss', 200, ['fill 1 -64 -6 6 -60 6 minecraft:water',
                                     'player 0.7005 -60 0.5',
-                                    'mob minecraft:drowned -3.5 -60 0.5 0 502 persistent'])
+                                    'mob minecraft:drowned 3.5 -62 0.5 0 502 persistent'])
     add('drowned_surface_miss', 200, ['fill 1 -64 -6 6 -62 6 minecraft:water',
                                       'fill 1 -61 -6 6 -61 6 minecraft:water[level=7]',
                                       'player 0.9 -59.5 0.5',
-                                      'mob minecraft:drowned -3.5 -60 0.5 0 503 persistent'])
+                                      'mob minecraft:drowned 3.5 -63 0.5 0 503 persistent'])
     # Night: undead do not burn, monsters seek darkness.
     add('zombie_night', 200, ['player 10.5 -60 0.5', 'mob minecraft:zombie 0.5 -60 0.5 0 31 persistent'], 'time=18000')
     add('skeleton_day_burn', 120, ['mob minecraft:skeleton 0.5 -60 0.5 0 32 persistent'])
