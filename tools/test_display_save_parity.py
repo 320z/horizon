@@ -152,8 +152,8 @@ def main():
         at = next((i for i, pair in enumerate(zip(want, got)) if pair[0] != pair[1]),
                   min(len(want), len(got)))
         print(f"row {difference['row']} first differs at {at}:")
-        print(f"  vanilla ...{want[max(0, at - 60):at + 240]!r}")
-        print(f"  horizon ...{got[max(0, at - 60):at + 240]!r}")
+        print(f"  vanilla ...{want[max(0, at - 60):at + 700]!r}")
+        print(f"  horizon ...{got[max(0, at - 60):at + 700]!r}")
     print(f'Saved NBT and commands: {len(vanilla) - len(differences)}/{len(vanilla)} match')
     if differences:
         sys.exit(f'{len(differences)} saved NBT or command mismatches; see {build / "save-report.json"}')

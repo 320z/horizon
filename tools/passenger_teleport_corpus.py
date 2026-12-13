@@ -80,14 +80,17 @@ def end_departure_passengers(cmd, setup):
     for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
         ops.append(cmd(f'/execute in minecraft:the_end run data get entity @e[tag={entity},limit=1] Rotation',
                        expect_result=2))
-    for _ in range(3):
-        ops.append({'op': 'tick', 'n': 1})
-        for dimension in ('the_end', 'overworld'):
-            ops.append(cmd(f'/execute in minecraft:{dimension} run data get entity @e[tag=enddep_vehicle,limit=1] Pos',
-                           expect_result=3))
+    ops.append({'op': 'tick', 'n': 1})
+    ops.append(cmd('/execute in minecraft:the_end run data get entity @e[tag=enddep_vehicle,limit=1] Pos',
+                   expect_result=3))
+    # The teleport tick, then the rotations as the transition left them,
+    # before another tick of entity movement can rewrite any of them.
+    ops.append({'op': 'tick', 'n': 1})
     for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
-        ops.append(cmd(f'/execute in minecraft:overworld run data get entity @e[tag={entity},limit=1] Rotation',
-                       expect_result=2))
+        ops.append(cmd(f'/data get entity @e[tag={entity},limit=1] Rotation', expect_result=2))
+    ops.append({'op': 'tick', 'n': 1})
+    for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
+        ops.append(cmd(f'/data get entity @e[tag={entity},limit=1] Rotation', expect_result=2))
     ops.append({'op': 'settle'})
     # The arrivals land in the Overworld while the player stayed in the End;
     # from there both sides have loaded the destination level.
@@ -95,6 +98,7 @@ def end_departure_passengers(cmd, setup):
                  '/execute in minecraft:the_end run forceload remove 0 0',
                  '/execute in minecraft:overworld run tp @s 8.5 230 8.5')
     ops.append({'op': 'settle'})
+    ops.append({'op': 'tick', 'n': 2})
     for entity in ('enddep_vehicle', 'enddep_rider', 'enddep_child'):
         for field in ('Pos', 'Rotation'):
             ops.append(cmd(f'/data get entity @e[tag={entity},limit=1] {field}',
