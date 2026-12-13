@@ -1413,10 +1413,13 @@ impl Game<'_> {
                     // BlockDataAccessor.setData: setChanged and sendBlockUpdated(3),
                     // even when the block state itself stays the same.
                     self.mark_block_entity_updated(key);
-                    // Redraw what shows the block entity (signs, banners), with the
-                    // state captured before the load, as `sendBlockUpdated(old, old)`
-                    // sends it: guests are not shown the mode the load just wrote.
-                    let _ = self.world.set(p[0], p[1], p[2], before);
+                    // The immediate update re-sends the state captured before the load,
+                    // as `sendBlockUpdated(old, old)` does — packet only: the hub sends
+                    // `before` for this position while the world keeps the loaded state
+                    // (and the loaded entity's mode). Writing `before` back into the
+                    // world would revert the authoritative state and fire neighbour
+                    // side effects vanilla's packet-only resend does not.
+                    self.world.block_packet_states.insert(key, before);
                 }
                 Ok(())
             }
@@ -1813,8 +1816,8 @@ mod tests {
     /// `BlockDataAccessor.setData` captures the block state before loading the
     /// entity and re-sends that state (`sendBlockUpdated(pos, old, old, 3)`):
     /// a `/data merge` that loads a structure block's new mode into its entity
-    /// leaves the block state's mode at the pre-load one in the immediate
-    /// update, where reading the state after the load would show the new mode.
+    /// leaves the authoritative block state at the loaded mode, while the
+    /// immediate guest update packet still carries the pre-load state.
     #[test]
     #[ignore = "daily"]
     fn a_data_merge_resends_the_state_from_before_the_load() {
@@ -1840,6 +1843,17 @@ mod tests {
             );
             game.set_mode_property(key, "minecraft:structure_block", "save");
             let before = game.world.block(pos[0], pos[1], pos[2]);
+            // The loaded mode's state, as `StructureBlockEntity.updateBlockState`
+            // writes it: the same state with mode=load.
+            let loaded = {
+                let registry = game.pack.assets.registry;
+                let mut wanted = registry
+                    .state(before)
+                    .expect("the structure block state is registered")
+                    .clone();
+                wanted.properties.insert("mode".into(), "load".into());
+                registry.resolve(&wanted).expect("mode=load resolves")
+            };
             // What `/data merge block 4 64 4 {mode:"LOAD"}` hands `setData`: the
             // entity's saved tag with the merged mode.
             let mut tag = game.block_entity_nbt(pos).expect("the entity encodes");
@@ -1853,8 +1867,11 @@ mod tests {
                 Some(BlockEntity::StructureBlock(b))
                     if b.mode == horizon_client::structure_block::StructureMode::Load
             ));
-            // ...but the immediate update re-sends the state from before the load.
-            assert_eq!(game.world.block(pos[0], pos[1], pos[2]), before);
+            // The authoritative state is the loaded one...
+            assert_eq!(game.world.block(pos[0], pos[1], pos[2]), loaded);
+            // ...while the immediate guest update re-sends the pre-load state, packet only.
+            assert_eq!(game.world.block_packet_states.get(&key), Some(&before));
+            assert_eq!(game.world.packet_block(key), before);
         });
     }
 
