@@ -48,7 +48,10 @@ public final class VanillaBlockPlacementOracle {
         boolean sneak;
         World world;
         ItemStack held;
-        int buildLimit = Integer.MIN_VALUE;
+        // Instances come from Unsafe.allocateInstance, so fields start at
+        // their zero values: the flag, not a sentinel limit, marks the send.
+        boolean limitSent;
+        int buildLimit;
         FakePlayer() {
             super(null, null, null, null);
         }
@@ -62,7 +65,7 @@ public final class VanillaBlockPlacementOracle {
         @Override public boolean isDescending() { return sneak; }
         @Override public ItemStack getMainHandItem() { return held; }
         @Override public boolean canUseGameMasterBlocks() { return false; }
-        @Override public void sendBuildLimitMessage(boolean tooHigh, int limit) { buildLimit = limit; }
+        @Override public void sendBuildLimitMessage(boolean tooHigh, int limit) { limitSent = true; buildLimit = limit; }
         @Override public net.minecraft.server.level.ServerLevel level() { return world; }
     }
 
@@ -157,7 +160,7 @@ public final class VanillaBlockPlacementOracle {
                         cause.printStackTrace();
                     }
                 }
-                if (player.buildLimit != Integer.MIN_VALUE) {
+                if (player.limitSent) {
                     result += " limit=" + player.buildLimit;
                 }
                 out.println("place " + result);
