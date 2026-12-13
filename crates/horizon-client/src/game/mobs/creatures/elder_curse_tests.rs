@@ -10,8 +10,10 @@ const ELDER_UUID: [i32; 4] = [10, 20, 30, 40];
 const PLAYER_NAME: &str = "ElderTester";
 
 /// A survival player at the origin, an elder guardian (id 9) beside them.
-fn scene() -> (crate::game::Game<'static>, u32) {
-    let mut game = server_game();
+fn scene<'a>(
+    resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
+) -> (crate::game::Game<'a>, u32) {
+    let mut game = server_game(resources);
     game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
     bind_local_player(&mut game, 7, 7);
     game.lan_acting_name = Some(PLAYER_NAME.into());
@@ -35,7 +37,8 @@ fn cursed(game: &mut crate::game::Game<'_>, elder: u32) -> bool {
 #[test]
 #[ignore = "daily"]
 fn the_elder_curse_spares_non_survival_class_and_allied_players() {
-    let (mut game, elder) = scene();
+    let mut resources = None;
+    let (mut game, elder) = scene(&mut resources);
     // Survival, no teams: cursed (mining fatigue III).
     assert!(cursed(&mut game, elder), "survival enemy is cursed");
     assert!(

@@ -695,7 +695,8 @@ mod tests {
     fn a_mob_loads_its_offhand_crossbow_not_its_main_hand() {
         use horizon_client::mobs::Mob;
         let offhand = horizon_items::equipment::OFFHAND;
-        let mut game = crate::game::native_machines::tests::server_game();
+        let mut resources = None;
+        let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         let pillager = game
             .res
             .mob_types()
