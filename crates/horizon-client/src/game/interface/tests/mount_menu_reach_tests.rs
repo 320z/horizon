@@ -205,7 +205,8 @@ fn a_bundle_takes_a_mount_menu_click_before_the_plain_pickup() {
     let dirt = || ItemStack::new("minecraft:dirt", 3);
     // The carried bundle left-clicked on a filled chest slot: the dirt
     // goes inside, the bundle stays on the cursor.
-    let mut game = game_with_open_donkey(0.0);
+    let mut resources = None;
+    let mut game = game_with_open_donkey(0.0, &mut resources);
     game.carried = Some(bundle_holding(&game, None));
     *game.mount_slot_mut(super::CHEST) = Some(dirt());
     game.click_filtered(super::CHEST, false);
@@ -220,9 +221,11 @@ fn a_bundle_takes_a_mount_menu_click_before_the_plain_pickup() {
         [("minecraft:dirt".to_owned(), 3)],
         "the bundle holds the dirt"
     );
+    drop(game);
     // A bundle in the chest slot left-clicked with dirt on the cursor:
     // the dirt goes inside, the bundle stays in the slot.
-    let mut game = game_with_open_donkey(0.0);
+    let mut resources = None;
+    let mut game = game_with_open_donkey(0.0, &mut resources);
     game.carried = Some(dirt());
     *game.mount_slot_mut(super::CHEST) = Some(bundle_holding(&game, None));
     game.click_filtered(super::CHEST, false);
@@ -240,9 +243,11 @@ fn a_bundle_takes_a_mount_menu_click_before_the_plain_pickup() {
         [("minecraft:dirt".to_owned(), 3)],
         "the slotted bundle holds the dirt"
     );
+    drop(game);
     // The carried bundle right-clicked on the empty chest slot: its next
     // stack comes out into the slot, not the bundle itself.
-    let mut game = game_with_open_donkey(0.0);
+    let mut resources = None;
+    let mut game = game_with_open_donkey(0.0, &mut resources);
     game.carried = Some(bundle_holding(&game, Some(dirt())));
     game.click_filtered(super::CHEST, true);
     let slotted = game
