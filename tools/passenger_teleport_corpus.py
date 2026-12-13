@@ -75,16 +75,16 @@ def end_departure_passengers(cmd, setup):
         rotations as the transition left them."""
         run = setup('/execute in minecraft:the_end run forceload add 0 0',
                     'setblock 2 210 2 minecraft:end_portal',
-                    f'summon horse 2.5 210 2.5 {{NoGravity:1b,Tags:["{prefix}_vehicle"],'
+                    f'summon minecart 2.5 210 2.5 {{NoGravity:1b,Tags:["{prefix}_vehicle"],'
                     f'Passengers:[{{id:"minecraft:pig",NoAI:1b,NoGravity:1b,Tags:["{prefix}_rider"],'
                     f'Passengers:[{{id:"minecraft:chicken",NoAI:1b,NoGravity:1b,Tags:["{prefix}_child"]}}]}}]}}',
                     f'/rotate @e[tag={prefix}_vehicle,limit=1] {vehicle[0]} {vehicle[1]}',
                     f'/rotate @e[tag={prefix}_rider,limit=1] {rider[0]} {rider[1]}',
                     f'/rotate @e[tag={prefix}_child,limit=1] {child[0]} {child[1]}')
+        # Two ticks send the tree through the portal; the rotations are
+        # read at the end, once both sides have landed it in the Overworld.
         run.append({'op': 'tick', 'n': 1})
         run.append({'op': 'tick', 'n': 1})
-        for entity in ('vehicle', 'rider', 'child'):
-            run.append(cmd(f'/data get entity @e[tag={prefix}_{entity},limit=1] Rotation', expect_result=2))
         # No kill here: the tree is read again at the end, and a kill would
         # take the earlier scenario's tree with it.
         run += setup('/execute in minecraft:the_end run fill 2 210 2 2 210 2 air')
