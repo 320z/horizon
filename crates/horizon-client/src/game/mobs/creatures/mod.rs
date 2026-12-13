@@ -6510,12 +6510,15 @@ impl Game<'_> {
                     );
                     if pearl_on_cooldown {
                         // A pearl lands in the level tick, outside any guest
-                        // turn, where `portals.player` is not the owner's
-                        // stored state (guest turns swap it in and out):
-                        // write the owner's own slot, as the server travel
-                        // pass reads it. Without a hosted owner (a dedicated
-                        // or local game) `portals.player` is the player's.
-                        let mut stored = false;
+                        // turn, where `portals.player` is only the transit
+                        // copy guest turns swap in and out: write the
+                        // owner's stored slot (the one the server travel
+                        // pass reads) and the transit copy too, so the
+                        // cooldown is there whichever side reads it next.
+                        // The paired turn swaps restore the transit copy,
+                        // so no other guest keeps it. Without a hosted
+                        // owner (a dedicated or local game) the transit
+                        // copy is the player's own.
                         let own_id = self.own_entity_id();
                         if let Some(host) = self.lan.as_mut()
                             && let Some(conn) = host
@@ -6532,11 +6535,8 @@ impl Game<'_> {
                                 .map(|g| g.conn)
                         {
                             host.play.entry(conn).or_default().portal.cooldown = 10;
-                            stored = true;
                         }
-                        if !stored {
-                            self.portals.player.cooldown = 10;
-                        }
+                        self.portals.player.cooldown = 10;
                     }
                     // ServerPlayer.teleport: removeVehicle before the placement.
                     let origin = self
