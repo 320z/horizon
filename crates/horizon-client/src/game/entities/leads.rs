@@ -971,17 +971,21 @@ impl Game<'_> {
                 extra.leash = Some(Holder::Player);
                 extra.leash_pending = None;
                 extra.leash_player = Some(holder);
+                // The slot the lead came from, captured before the dismount:
+                // a mount listener run by it may change the selected slot,
+                // and the spend is still this hand's lead, not the new slot's.
+                let hand = self.held_slot();
                 // `Leashable.setLeashedTo`: a passenger mob gets off its vehicle.
                 self.dismount_mob(id);
                 self.lead_sound("tied", at);
                 // `Player.interactOn` restores the count of a player with
                 // infinite materials (creative); others spend the lead.
                 if !self.creative
-                    && let Some(stack) = self.held_mut().as_mut()
+                    && let Some(stack) = self.stack_in_mut(hand).as_mut()
                 {
                     stack.count -= 1;
                     if stack.count == 0 {
-                        *self.held_mut() = None;
+                        *self.stack_in_mut(hand) = None;
                     }
                 }
                 return Some(LeashInteraction::WithItem);

@@ -152,26 +152,20 @@ fn riding_player<'a>(w: &'a MobWorld<'a>, id: u32) -> Option<&'a PlayerView> {
         None => w.player.as_ref().filter(|p| p.riding_vehicle == Some(id)),
     }
 }
-/// Whether a species has a player-controlled-mount override at all
-/// (`equine::controlled`'s species arms), for when only its `Seen` is at hand.
-fn species_can_be_player_controlled(s: Species) -> bool {
-    use Species as S;
-    matches!(
-        s,
-        S::Pig | S::Strider | S::HappyGhast | S::Nautilus | S::ZombieNautilus
-    ) || (super::equine::is_equine(s) && !super::llama::is_llama(s))
-}
 /// `Leashable.getHolderMovement` for a mob holder as `Seen`: a NoAI holder
 /// contributes no movement, and a player-controlled mount contributes its
 /// controlling player's movement (`Entity.getKnownMovement`); either way the
-/// holder's own delta movement is not what the elastic reads.
+/// holder's own delta movement is not what the elastic reads. Without the
+/// live mob, the snapshot's `player_controlled` carries the same answer
+/// (saddle/harness/stick gates included), so an unsaddled ridden holder
+/// keeps its own velocity.
 pub fn holder_movement(w: &MobWorld, id: u32, s: &Seen) -> Vec3 {
     if s.no_ai {
         return Vec3::ZERO;
     }
     let controlled = match w.live_mobs.and_then(|l| l.find(id)) {
         Some(m) => super::equine::controlled(m),
-        None => species_can_be_player_controlled(s.species),
+        None => s.player_controlled,
     };
     if controlled && let Some(player) = riding_player(w, id) {
         return player.velocity;
@@ -994,7 +988,10 @@ mod tests {
                 "awake holder"
             );
             // Player-controlled mount: the driver's movement, not the horse's.
-            let horse = new(2, "horse", Vec3::new(1.0, 0.0, 0.0));
+            // Saddled with a rider on it, as `equine::controlled` asks.
+            let mut horse = new(2, "horse", Vec3::new(1.0, 0.0, 0.0));
+            horse.extra.set_saddled(true);
+            horse.rider = Some(crate::mobs::equine::Rider::default());
             let others = [horse.seen(None, &crate::items::Items::empty())];
             w.others = &others;
             let mut rider = crate::mobs::world::test_player(Vec3::new(0.5, 64.0, 0.5));
@@ -1006,6 +1003,52 @@ mod tests {
                 Vec3::new(0.4, 0.0, -0.2),
                 "ridden mount holder"
             );
+            // The same horse unsaddled: its passenger cannot steer it, so the
+            // holder keeps its own delta movement even with a player aboard.
+            let mut lame = new(2, "horse", Vec3::new(1.0, 0.0, 0.0));
+            lame.rider = Some(crate::mobs::equine::Rider::default());
+            let others = [lame.seen(None, &crate::items::Items::empty())];
+            w.others = &others;
+            assert_eq!(
+                holder_state(&w, Holder::Mob(2)).unwrap().velocity,
+                Vec3::new(1.0, 0.0, 0.0),
+                "unsaddled ridden holder"
+            );
+            // A bystander is the selected player and the rider is another:
+            // the holder's rider is still found among every player.
+            let mut saddled = new(2, "horse", Vec3::new(1.0, 0.0, 0.0));
+            saddled.extra.set_saddled(true);
+            saddled.rider = Some(crate::mobs::equine::Rider::default());
+            let others = [saddled.seen(None, &crate::items::Items::empty())];
+            w.others = &others;
+            let bystander = crate::mobs::world::test_player(Vec3::new(2.5, 64.0, 0.5));
+            let mut rider = crate::mobs::world::test_player(Vec3::new(0.5, 64.0, 0.5));
+            rider.velocity = Vec3::new(0.4, 0.0, -0.2);
+            rider.riding_vehicle = Some(2);
+            let selection = crate::mobs::player_selection::PlayerSelection::new(
+                vec![
+                    crate::mobs::player_selection::TickPlayer {
+                        entity_id: 10,
+                        connection: None,
+                        view: bystander.clone(),
+                    },
+                    crate::mobs::player_selection::TickPlayer {
+                        entity_id: 11,
+                        connection: Some(1),
+                        view: rider.clone(),
+                    },
+                ],
+                Some(10),
+            )
+            .unwrap();
+            w.player = Some(bystander);
+            w.player_selection = Some(&selection);
+            assert_eq!(
+                holder_state(&w, Holder::Mob(2)).unwrap().velocity,
+                Vec3::new(0.4, 0.0, -0.2),
+                "rider found while a bystander is selected"
+            );
+            w.player_selection = None;
         });
         assert!(ran, "vanilla data is missing");
     }

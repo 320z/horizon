@@ -523,9 +523,14 @@ impl Game<'_> {
                     // goals resolve the owner and the hurt player by UUID among
                     // every player (and switch the selection to the victim), which
                     // the one lent view cannot answer when they are not the
-                    // selected player.
+                    // selected player. The same exception carries a mob leashed
+                    // to a mob holder in a level with several players: its
+                    // holder's known movement is the holder's rider's, who need
+                    // not be the player this tick lent, and the one lent view
+                    // cannot answer for a rider who is another player.
                     let tame_pet = m.extra.tame
                         && matches!(m.species(), Species::Wolf | Species::Cat | Species::Parrot);
+                    let mob_leashed = matches!(m.extra.leash, Some(horizon_client::mobs::leash::Holder::Mob(_)));
                     let several_players = || {
                         let mut count = usize::from(active_identity.is_some());
                         if seen_guest.is_some() && base.player_identity.is_some() {
@@ -543,7 +548,7 @@ impl Game<'_> {
                     };
                     let selection =
                         if mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)
-                            || (tame_pet && several_players())
+                            || ((tame_pet || mob_leashed) && several_players())
                         {
                             use horizon_client::mobs::player_selection::{
                                 PlayerSelection, TickPlayer,
