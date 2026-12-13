@@ -311,6 +311,21 @@ impl Rocket {
         self.velocity = motion;
         Some((from, wanted, moved))
     }
+    /// `Projectile.hitTargetOrDeflectSelf` on a breeze hit:
+    /// `ProjectileDeflection.REVERSE` (one draw from this rocket's random,
+    /// the yaw turning with it) turns the rocket back once per deflector —
+    /// a repeat hit on the same breeze changes nothing and draws nothing.
+    /// Returns the degrees `REVERSE` adds to the yaw when it deflects.
+    pub fn deflect_reverse(&mut self, by: u32) -> Option<f32> {
+        if self.last_deflected_by == Some(by) {
+            return None;
+        }
+        let (velocity, rotation) = horizon_client::projectiles::Turn::Reverse
+            .apply(self.velocity, [1.0; 3], &mut self.random)?;
+        self.velocity = velocity;
+        self.last_deflected_by = Some(by);
+        Some(rotation)
+    }
     /// Position and motion (the dispenser parity fixture).
     pub fn motion(&self) -> (Vec3, Vec3) {
         (self.position, self.velocity)

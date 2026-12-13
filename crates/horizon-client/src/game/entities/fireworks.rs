@@ -480,16 +480,18 @@ impl Game<'_> {
                 // rocket's random, the yaw turning with it) turns this
                 // rocket back once per deflector — `lastDeflectedBy` — and
                 // a repeat hit on the same breeze neither deflects again
-                // nor runs `onHit`; the rocket passes through.
-                if r.last_deflected_by != Some(id) {
-                    if let Some((velocity, rotation)) = horizon_client::projectiles::Turn::Reverse
-                        .apply(r.velocity, [1.0; 3], &mut r.random)
-                    {
-                        r.velocity = velocity;
-                        r.rotation[0] += rotation;
-                        old_rotation[0] += rotation;
-                    }
-                    r.last_deflected_by = Some(id);
+                // nor runs `onHit`; the rocket passes through. The breeze's
+                // deflection plays its deflect sound as it turns it.
+                if let Some(rotation) = r.deflect_reverse(id) {
+                    r.rotation[0] += rotation;
+                    old_rotation[0] += rotation;
+                    let at = self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map(|m| [m.position.x, m.position.y, m.position.z]);
+                    self.audio
+                        .play("minecraft:entity.breeze.deflect", at, 1.0, 1.0);
                 }
             } else {
                 let Some((rocket, canceled)) = self.rocket_impact(i, r, hit, hears_impacts) else {
