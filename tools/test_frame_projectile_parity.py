@@ -81,15 +81,24 @@ def ops():
         # Stuck in the wall behind the frame (the frame is 7.9375 to 8): the frame let it through.
         run(f'/execute if entity @e[type=minecraft:arrow,tag=a_{name},x=7.9,y=209,z={z},dx=0.2,dy=4,dz=1]')
 
+    def exists_read(selector, expected=None):
+        # An absent entity makes `execute if` fail, reporting [False, 0], so
+        # absence is pinned with `unless` expecting success 1 instead.
+        if expected == 0:
+            run(f'/execute unless entity {selector}', 1)
+        else:
+            run(f'/execute if entity {selector}', expected)
+
     def frame_reads(tag, z, present=None, holds_diamond=None):
-        run(f'/execute if entity @e[type=minecraft:item_frame,tag=f_{tag}]', present)
+        exists_read(f'@e[type=minecraft:item_frame,tag=f_{tag}]', present)
         if holds_diamond is not None:
-            run(f'/execute if entity @e[type=minecraft:item_frame,tag=f_{tag},nbt={{Item:{{id:"minecraft:diamond"}}}}]',
+            exists_read(
+                f'@e[type=minecraft:item_frame,tag=f_{tag},nbt={{Item:{{id:"minecraft:diamond"}}}}]',
                 holds_diamond)
 
     def drop_read(z, item, expected=None, y=209):
         near = f'x=5,y={y},z={z},dx=4,dy=4,dz=1'
-        run(f'/execute if entity @e[type=minecraft:item,{near},nbt={{Item:{{id:"minecraft:{item}"}}}}]', expected)
+        exists_read(f'@e[type=minecraft:item,{near},nbt={{Item:{{id:"minecraft:{item}"}}}}]', expected)
 
     def shoot(z, tag, owner=''):
         run(f'/summon minecraft:arrow 4.5 210.5 {z}.5 {{Tags:["{tag}"],Motion:[1.0d,0.0d,0.0d]{owner}}}', 1)
@@ -156,10 +165,10 @@ def ops():
     run('/summon minecraft:painting 7.5 211.0 13.5 {Tags:["f_invuln_painting"],facing:1b,'
         'variant:"minecraft:kebab",block_pos:[I;7,210,13],Pos:[7.96875d,211.0d,13.5d],Invulnerable:1b}', 1)
     blast(13, 'b_painting')
-    run('/execute if entity @e[type=minecraft:painting,tag=f_invuln_painting]', 1)
+    exists_read('@e[type=minecraft:painting,tag=f_invuln_painting]', 1)
     drop_read(13, 'painting', 0)
     blast(13, 'b_painting_player', owner=f',owner:{PLAYER_UUID}')
-    run('/execute if entity @e[type=minecraft:painting,tag=f_invuln_painting]', 0)
+    exists_read('@e[type=minecraft:painting,tag=f_invuln_painting]', 0)
     drop_read(13, 'painting')
 
     # Below the world: `Entity.checkBelowWorld` discards at centre y < -128
@@ -186,13 +195,13 @@ def ops():
         run(f'/summon minecraft:item_frame 2.5 {centre_y} 10.5 {{Facing:4b,Tags:["{tag}"]}}', 1)
     out.append({'op': 'tick', 'n': 5})
     for tag, _, _, _, stays in below_paintings:
-        run(f'/execute if entity @e[type=minecraft:painting,tag={tag}]', stays)
+        exists_read(f'@e[type=minecraft:painting,tag={tag}]', stays)
     for tag, _, _, stays in below_frames:
-        run(f'/execute if entity @e[type=minecraft:item_frame,tag={tag}]', stays)
-    run('/execute if entity @e[type=minecraft:item,x=1,y=-131,z=8,dx=3,dy=5,dz=1,'
-        'nbt={Item:{id:"minecraft:painting"}}]', 0)
-    run('/execute if entity @e[type=minecraft:item,x=1,y=-131,z=10,dx=3,dy=5,dz=1,'
-        'nbt={Item:{id:"minecraft:item_frame"}}]', 0)
+        exists_read(f'@e[type=minecraft:item_frame,tag={tag}]', stays)
+    exists_read('@e[type=minecraft:item,x=1,y=-131,z=8,dx=3,dy=5,dz=1,'
+                'nbt={Item:{id:"minecraft:painting"}}]', 0)
+    exists_read('@e[type=minecraft:item,x=1,y=-131,z=10,dx=3,dy=5,dz=1,'
+                'nbt={Item:{id:"minecraft:item_frame"}}]', 0)
     return out
 
 
