@@ -627,9 +627,10 @@ mod preset_spawn_tests {
                 crate::game::execution_role::ExecutionRole::DedicatedServer;
             for cx in -1..=1 {
                 for cz in -1..=1 {
-                    game.world
-                        .chunks
-                        .insert((cx, cz), Arc::new(horizon_client::chunk::Chunk::empty(cx, cz)));
+                    game.world.chunks.insert(
+                        (cx, cz),
+                        Arc::new(horizon_client::chunk::Chunk::empty(cx, cz)),
+                    );
                     game.block_ticks
                         .add_empty_chunk(ChunkPos::new(cx, cz))
                         .unwrap();
