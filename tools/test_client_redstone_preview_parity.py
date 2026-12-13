@@ -35,6 +35,9 @@ def main():
               str(oracle.with_name('ParityData.java'))])
     base.run(['java', '-cp', str(work) + os.pathsep + dependencies,
               'dev.horizonlab.parity.VanillaClientRedstonePreviewOracle'])
+    # The daily Game-boot regression unwraps HORIZON_TEST_RESOURCES (with_client_game);
+    # parity.py does not set it, so point it at the prepared resources this harness requires.
+    os.environ['HORIZON_TEST_RESOURCES'] = str(lab.RESOURCES)
     with (work / 'rust.log').open('w', encoding='utf-8') as output:
         base.run(['cargo', 'test', '--locked', '-p', 'horizon-client', '--lib',
                   'game::remote::tests::placement_preview_checks_obstruction_without_changing_the_level',
