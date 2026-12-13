@@ -93,9 +93,13 @@ fn wrap_component(v: serde_json::Value) -> serde_json::Value {
 /// `MutableComponent.append`: one more sibling under the root contents.
 fn append_sibling(root: &mut serde_json::Value, sibling: serde_json::Value) {
     if let serde_json::Value::Object(fields) = root {
-        match fields.get_mut("extra") {
-            Some(serde_json::Value::Array(extra)) => extra.push(sibling),
-            slot => *slot = Some(serde_json::Value::Array(vec![sibling])),
+        if let Some(serde_json::Value::Array(extra)) = fields.get_mut("extra") {
+            extra.push(sibling);
+        } else {
+            fields.insert(
+                "extra".into(),
+                serde_json::Value::Array(vec![sibling]),
+            );
         }
     }
 }
