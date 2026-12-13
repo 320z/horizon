@@ -193,7 +193,7 @@ public final class VanillaFirstPersonOracle {
                 var player = (LocalPlayer) field(Minecraft.class, "player").get(mc);
                 player.onAttack();
                 player.swing(InteractionHand.MAIN_HAND, animation, false);
-            } catch (ReflectiveOperationException e) {
+            } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
         }
