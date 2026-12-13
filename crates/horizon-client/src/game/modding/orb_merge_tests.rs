@@ -27,6 +27,7 @@ fn orb(id: u32, value: i32, count: u32) -> ExperienceOrb {
         air: 300,
         no_gravity: true,
         following: None,
+        first_tick: false,
     }
 }
 

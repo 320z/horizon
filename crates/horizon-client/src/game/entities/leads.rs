@@ -569,7 +569,10 @@ impl Game<'_> {
         let mut any = false;
         for j in self.player_leashed(center) {
             if Some(j) != skip && self.can_attach_lead(j, center) {
+                let id = self.mobs[j].id;
                 self.mobs[j].extra.leash = Some(to);
+                // `Leashable.setLeashedTo` ends `if (isPassenger) stopRiding()`.
+                self.dismount_mob(id);
                 any = true;
             }
         }
@@ -666,7 +669,8 @@ impl Game<'_> {
         true
     }
     /// `Leashable.setLeashedTo` on the mob or boat `target`: its lead goes to `holder` whatever
-    /// held it, or was still waiting for a saved holder. `player` is a player holder's UUID.
+    /// held it, or was still waiting for a saved holder, and a passenger mob gets off its
+    /// vehicle (`setLeashedTo` ends with `stopRiding()`). `player` is a player holder's UUID.
     /// Taking the lead over is no removal, so no unleash hook hears it. False for anything else.
     pub(super) fn set_leash(
         &mut self,
@@ -686,6 +690,8 @@ impl Game<'_> {
                 if old != Some(holder) {
                     self.notify_knot_leashee_removed(old, id);
                 }
+                // `Leashable.setLeashedTo`: `if (entity.isPassenger()) entity.stopRiding()`.
+                self.dismount_mob(id);
                 true
             }
             Target::Boat(id) => {
@@ -835,6 +841,7 @@ impl Game<'_> {
             if let Some((Holder::Knot(_), _)) = holder {
                 self.forget_untied_knots();
             }
+            let restored = holder.is_some();
             let m = &mut self.mobs[i];
             if let Some((h, player)) = holder {
                 if h == Holder::Player {
@@ -849,6 +856,12 @@ impl Game<'_> {
                 m.extra.leash_pending = None;
                 let at = [m.position.x, m.position.y, m.position.z];
                 self.drop_lead_item(at);
+            }
+            if restored {
+                // `restoreLeashFromSave` attaches through `setLeashedTo`, so a
+                // passenger mob the save also rode on something gets off it.
+                let id = self.mobs[i].id;
+                self.dismount_mob(id);
             }
         }
     }
@@ -958,6 +971,8 @@ impl Game<'_> {
                 extra.leash = Some(Holder::Player);
                 extra.leash_pending = None;
                 extra.leash_player = Some(holder);
+                // `Leashable.setLeashedTo`: a passenger mob gets off its vehicle.
+                self.dismount_mob(id);
                 self.lead_sound("tied", at);
                 // `Player.interactOn` restores the count of a player with
                 // infinite materials (creative); others spend the lead.
@@ -1052,7 +1067,10 @@ impl Game<'_> {
         let mut attached = self.tie_player_boats(center, Holder::Knot(knot_pos));
         for j in in_hand {
             if self.can_attach_lead(j, center) {
+                let id = self.mobs[j].id;
                 self.mobs[j].extra.leash = Some(Holder::Knot(knot_pos));
+                // `Leashable.setLeashedTo`: a passenger mob gets off its vehicle.
+                self.dismount_mob(id);
                 attached = true;
             }
         }
@@ -1064,8 +1082,11 @@ impl Game<'_> {
             let holder = self.acting_player_uuid();
             for i in existing {
                 if self.can_attach_lead(i, player) {
+                    let id = self.mobs[i].id;
                     self.mobs[i].extra.leash = Some(Holder::Player);
                     self.mobs[i].extra.leash_player = Some(holder);
+                    // `Leashable.setLeashedTo`: a passenger mob gets off its vehicle.
+                    self.dismount_mob(id);
                     attached = true;
                 }
             }
@@ -1652,6 +1673,42 @@ mod attach_tests {
                 .iter()
                 .any(|d| &*d.stack.item == "minecraft:lead"),
             "the forgotten holder drops no second lead"
+        );
+    }
+
+    /// `Leashable.setLeashedTo` ends `if (entity.isPassenger()) entity.stopRiding()`:
+    /// a lead put on a mob riding in a boat puts the mob off the boat, as the
+    /// mod handle path already did — here through the in-game attach.
+    #[test]
+    #[ignore = "daily"]
+    fn a_lead_attach_dismounts_a_passenger_mob() {
+        use horizon_client::mobs::{Mob, leash::Holder};
+
+        let mut resources = None;
+        let mut game = game(&mut resources);
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:cow")
+            .expect("cow")
+            .clone();
+        let mut cow = Mob::new(1, kind, Vec3::new(1.5, 64.0, 0.5), 0.0);
+        cow.extra.mount = Some(9);
+        cow.extra.passenger = true;
+        game.mobs.push(cow);
+        game.boats.push(super::super::boats::Boat::new(
+            9,
+            "oak".into(),
+            Vec3::new(1.5, 64.0, 0.5),
+            0.0,
+        ));
+        game.inventory[game.selected] = Some(super::ItemStack::new("minecraft:lead", 1));
+
+        assert!(game.interact_leash(0, "minecraft:lead"));
+        assert_eq!(game.mobs[0].extra.leash, Some(Holder::Player));
+        assert_eq!(
+            game.mobs[0].extra.mount, None,
+            "attach dismounts the passenger, as vanilla's setLeashedTo does"
         );
     }
 }

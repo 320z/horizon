@@ -2888,6 +2888,7 @@ mod tests {
             air: 300,
             no_gravity: true,
             following: None,
+            first_tick: false,
         });
         let dimension = game.dim.id().to_owned();
         let ids = |game: &Game<'_>, min, max| -> Vec<u32> {

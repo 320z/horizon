@@ -2511,6 +2511,7 @@ mod pickup_xp_tests {
                 health: 5,
                 no_gravity: true,
                 following: None,
+                first_tick: false,
                 fall_distance: 0.0,
             });
             game.guest_orbs(0);

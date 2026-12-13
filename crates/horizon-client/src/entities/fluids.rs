@@ -589,6 +589,7 @@ mod tests {
             health: 5,
             air: 300,
             following: None,
+            first_tick: false,
             fire_ticks: 0,
         };
         let mut still = orb.clone();
@@ -693,6 +694,7 @@ mod tests {
             health: 5,
             air: 300,
             following: None,
+            first_tick: false,
             fire_ticks: 0,
         };
         assert!(orb.tick(

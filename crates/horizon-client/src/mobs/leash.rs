@@ -2,7 +2,7 @@
 //! `Leashable.tickLeash` (a pull once the rope stretches past six blocks,
 //! the lead snapping past twelve, `PathfinderMob`'s walk toward the holder
 //! while the rope is slack).
-use super::{Mob, MobEvent, MobWorld, Species, Who};
+use super::{Mob, MobEvent, MobWorld, PlayerView, Seen, Species, Who};
 use horizon_core::geometry::Vec3;
 use horizon_core::nbt::Tag;
 
@@ -127,7 +127,7 @@ pub fn holder_state(w: &MobWorld, holder: Holder) -> Option<HolderState> {
                 width: hi.x - lo.x,
                 height: hi.y - lo.y,
                 yaw: s.yaw,
-                velocity: s.velocity,
+                velocity: holder_movement(w, id, s),
             })
         }
         Holder::Boat(id) => w
@@ -143,6 +143,40 @@ pub fn holder_state(w: &MobWorld, holder: Holder) -> Option<HolderState> {
             fence.then(|| knot_state(pos))
         }
     }
+}
+/// The player riding mob `id` in this tick's views, if any: every player a
+/// selection carries, else the one player view the tick lent.
+fn riding_player<'a>(w: &'a MobWorld<'a>, id: u32) -> Option<&'a PlayerView> {
+    match w.player_selection {
+        Some(selection) => selection.rider(id).map(|p| &p.view),
+        None => w.player.as_ref().filter(|p| p.riding_vehicle == Some(id)),
+    }
+}
+/// Whether a species has a player-controlled-mount override at all
+/// (`equine::controlled`'s species arms), for when only its `Seen` is at hand.
+fn species_can_be_player_controlled(s: Species) -> bool {
+    use Species as S;
+    matches!(
+        s,
+        S::Pig | S::Strider | S::HappyGhast | S::Nautilus | S::ZombieNautilus
+    ) || (super::equine::is_equine(s) && !super::llama::is_llama(s))
+}
+/// `Leashable.getHolderMovement` for a mob holder as `Seen`: a NoAI holder
+/// contributes no movement, and a player-controlled mount contributes its
+/// controlling player's movement (`Entity.getKnownMovement`); either way the
+/// holder's own delta movement is not what the elastic reads.
+pub fn holder_movement(w: &MobWorld, id: u32, s: &Seen) -> Vec3 {
+    if s.no_ai {
+        return Vec3::ZERO;
+    }
+    let controlled = match w.live_mobs.and_then(|l| l.find(id)) {
+        Some(m) => super::equine::controlled(m),
+        None => species_can_be_player_controlled(s.species),
+    };
+    if controlled && let Some(player) = riding_player(w, id) {
+        return player.velocity;
+    }
+    s.velocity
 }
 /// A rotation about the Y axis with exact trigonometry (the leash pull uses
 /// `turn_y`, vanilla's `Vec3.yRot`).
@@ -464,22 +498,26 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let quad = supports_quad_leash(m.species())
         && matches!(holder, Holder::Mob(id) if w.seen(id).is_some_and(|s|
             matches!(s.species, Species::Ghast | Species::HappyGhast)));
+    // `Entity.getKnownMovement` of the leashee: its controlling player's
+    // movement when a player steers it, else its own delta movement. The
+    // holder's half is `state.velocity` (`getHolderMovement`, above).
+    let own_known = w.controlling_player_movement.unwrap_or(m.velocity);
     let pulled = stretched
         && elastic_pull_with_distance(
             m.position,
             m.yaw,
             (f64::from(m.width()), f64::from(m.height())),
             &state,
-            m.velocity,
+            own_known,
             quad,
             elastic,
         )
         .is_some_and(|(force, torque)| {
             m.extra.leash_spin += 10.0 * torque;
             let rel = Vec3::new(
-                state.velocity.x - m.velocity.x,
-                state.velocity.y - m.velocity.y,
-                state.velocity.z - m.velocity.z,
+                state.velocity.x - own_known.x,
+                state.velocity.y - own_known.y,
+                state.velocity.z - own_known.z,
             );
             // addDeltaMovement(force.multiply(AXIS_SPECIFIC_ELASTICITY)
             // .add(relativeVelocityToLeasher.scale(0.11))): the push is one sum.
@@ -915,6 +953,116 @@ mod tests {
                 "the actual holder must still pull the cow"
             );
         });
+    }
+
+    /// `Leashable.getHolderMovement` of a mob holder: a NoAI holder
+    /// contributes no movement, and a player-controlled mount its driver's
+    /// (`Entity.getKnownMovement`), never its own delta movement; a plain
+    /// holder keeps its delta movement.
+    #[test]
+    #[ignore = "daily"]
+    fn a_noai_or_ridden_holder_contributes_its_known_movement() {
+        let ran = crate::mobs::world::with_test_world(&[], |world, types| {
+            let new = |id, kind: &str, velocity| {
+                let mut m = Mob::new(
+                    id,
+                    std::sync::Arc::new(types.types[&format!("minecraft:{kind}")].clone()),
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                );
+                m.velocity = velocity;
+                m
+            };
+            // NoAI holder: zero, whatever its delta movement.
+            let mut holder = new(2, "cow", Vec3::new(1.0, 2.0, 3.0));
+            holder.no_ai = true;
+            let others = [holder.seen(None, &crate::items::Items::empty())];
+            let mut w = world.clone();
+            w.others = &others;
+            assert_eq!(
+                holder_state(&w, Holder::Mob(2)).unwrap().velocity,
+                Vec3::ZERO,
+                "NoAI holder"
+            );
+            // Plain holder awake: its delta movement.
+            let plain = new(2, "cow", Vec3::new(1.0, 2.0, 3.0));
+            let others = [plain.seen(None, &crate::items::Items::empty())];
+            w.others = &others;
+            assert_eq!(
+                holder_state(&w, Holder::Mob(2)).unwrap().velocity,
+                Vec3::new(1.0, 2.0, 3.0),
+                "awake holder"
+            );
+            // Player-controlled mount: the driver's movement, not the horse's.
+            let horse = new(2, "horse", Vec3::new(1.0, 0.0, 0.0));
+            let others = [horse.seen(None, &crate::items::Items::empty())];
+            w.others = &others;
+            let mut rider = crate::mobs::world::test_player(Vec3::new(0.5, 64.0, 0.5));
+            rider.velocity = Vec3::new(0.4, 0.0, -0.2);
+            rider.riding_vehicle = Some(2);
+            w.player = Some(rider);
+            assert_eq!(
+                holder_state(&w, Holder::Mob(2)).unwrap().velocity,
+                Vec3::new(0.4, 0.0, -0.2),
+                "ridden mount holder"
+            );
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// `Entity.getKnownMovement` of the leashee: a ridden mount leashed to a
+    /// still holder takes the relative-velocity term from its controlling
+    /// player's movement, not from its own delta movement.
+    #[test]
+    #[ignore = "daily"]
+    fn a_ridden_leashee_pulls_with_its_controlling_players_movement() {
+        let ran = crate::mobs::world::with_test_world(&[], |world, types| {
+            let new = |id, kind: &str, position, yaw| {
+                Mob::new(
+                    id,
+                    std::sync::Arc::new(types.types[&format!("minecraft:{kind}")].clone()),
+                    position,
+                    yaw,
+                )
+            };
+            let holder = new(2, "cow", Vec3::new(0.5, 104.0, 0.5), 30.0);
+            let others = [holder.seen(None, &crate::items::Items::empty())];
+            let mut w = world.clone();
+            w.others = &others;
+            let driven = |w: &MobWorld, movement: Option<Vec3>| {
+                let mut leashee = new(1, "cow", Vec3::new(-7.5, 100.0, -4.5), 90.0);
+                leashee.extra.leash = Some(Holder::Mob(2));
+                let mut w = w.clone();
+                w.controlling_player_movement = movement;
+                let mut events = Vec::new();
+                tick(&mut leashee, &w, &mut events);
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, MobEvent::LeashBreak { .. })),
+                    "the lead stays on"
+                );
+                leashee.velocity
+            };
+            let own = driven(&w, None);
+            let controlled = driven(&w, Some(Vec3::new(0.5, 0.2, 0.0)));
+            // Same elastic force either way (both motions damp it alike); only
+            // the relative-velocity term moves: -known * 0.11 per axis.
+            assert!(
+                (controlled.x - (own.x - 0.5 * 0.11)).abs() < 1.0e-12,
+                "{} vs {}",
+                controlled.x,
+                own.x
+            );
+            assert!(
+                (controlled.y - (own.y - 0.2 * 0.11)).abs() < 1.0e-12,
+                "{} vs {}",
+                controlled.y,
+                own.y
+            );
+            assert_eq!(controlled.z, own.z);
+        });
+        assert!(ran, "vanilla data is missing");
     }
 
     /// `Allay.shouldStayCloseToLeashHolder` is false, like the happy ghast's:

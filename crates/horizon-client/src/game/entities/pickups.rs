@@ -193,6 +193,7 @@ mod tests {
             health: 5,
             air: 300,
             following: None,
+            first_tick: false,
             fire_ticks: 0,
         }))
     }

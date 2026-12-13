@@ -868,6 +868,7 @@ mod tests {
                 air: 300,
                 no_gravity: true,
                 following: None,
+                first_tick: false,
             });
             let orb = game.entity(43).unwrap();
             assert_eq!(orb.tick_count(game), Some(21));
@@ -965,6 +966,7 @@ mod tests {
                 health: 5,
                 air: 300,
                 following: None,
+                first_tick: false,
             });
             game.boats
                 .push(Boat::new(42, "oak".into(), Vec3::ZERO, 0.0));
