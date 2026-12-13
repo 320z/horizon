@@ -186,9 +186,10 @@ impl Game<'_> {
         let players = self.stab_players.len();
         let mut boxes = self.hittable_mob_boxes();
         boxes.extend((self.stab_players.iter().enumerate()).map(|(k, p)| (mobs + k, p.bounds)));
+        let redirectables = self.redirectable_types();
         boxes.extend(
             (self.creatures.projectiles.iter().enumerate())
-                .filter(|(_, p)| super::deflect::redirectable(p))
+                .filter(|(_, p)| super::deflect::redirectable_in(p, &redirectables))
                 .map(|(i, p)| (mobs + players + i, p.bounds())),
         );
         hits_in_reach(&boxes, eye, look, movement, reach, clip)
@@ -345,7 +346,7 @@ impl Game<'_> {
         if !deals_knockback {
             return false;
         }
-        if super::deflect::redirectable(&self.creatures.projectiles[index])
+        if self.redirectable_projectile(&self.creatures.projectiles[index])
             && self.turn_projectile(index)
         {
             // `deflectProjectile`'s no-damage sound, at the attacker.
