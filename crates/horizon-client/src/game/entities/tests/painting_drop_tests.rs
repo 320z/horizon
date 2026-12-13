@@ -108,7 +108,7 @@ fn a_renamed_painting_drops_its_item_under_its_name() {
 
 /// Sets (or clears) the painting's saved `Invulnerable` flag in place,
 /// keeping the rest of its saved data (its `CustomName`).
-fn set_invulnerable(game: &mut Game<'static>, id: u32, on: bool) {
+fn set_invulnerable(game: &mut Game<'_>, id: u32, on: bool) {
     let mut raw = game
         .persist
         .raw
@@ -130,7 +130,8 @@ fn set_invulnerable(game: &mut Game<'static>, id: u32, on: bool) {
 #[test]
 #[ignore = "daily"]
 fn an_invulnerable_painting_survives_a_blast() {
-    let mut game = game();
+    let mut resources = None;
+    let mut game = game(&mut resources);
     hang(&mut game, &named_stack());
     let id = game.paintings[0].id;
     set_invulnerable(&mut game, id, true);
@@ -168,7 +169,8 @@ fn an_invulnerable_painting_survives_a_blast() {
 #[test]
 #[ignore = "daily"]
 fn a_painting_below_the_world_is_discarded_without_a_drop() {
-    let mut game = game();
+    let mut resources = None;
+    let mut game = game(&mut resources);
     hang(&mut game, &named_stack());
     // The overworld's floor is -64, so the line is -128.
     game.paintings[0].pos[1] = -200;

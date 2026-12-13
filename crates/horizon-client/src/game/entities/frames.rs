@@ -794,9 +794,12 @@ impl Game<'_> {
         }
         // DamageSource.isCreativePlayer: a creative player's blast can hurt
         // a fixed frame; another player's, a mob's or an ownerless one cannot.
-        let creative = self
-            .blast_attacker()
-            .is_some_and(|(id, _)| self.creative_damage_source_id(id as i32));
+        // The causing entity is the kill credit (`DamageSource.getEntity`),
+        // whose crystal fallback names the player who broke the crystal
+        // (`EndCrystal.hurtServer` builds its blast from that player):
+        // `blast_attacker` names no one there, and the hanging path already
+        // credits the crystal player.
+        let creative = self.creative_source_of(self.explosion_kill_credit());
         let mut i = 0;
         while i < self.item_frames.len() {
             let c = center(&self.item_frames[i]);
@@ -1714,6 +1717,55 @@ mod game_event_tests {
             super::super::explosion::BlockInteraction::Keep,
         );
         assert!(game.item_frames.is_empty(), "a creative blast breaks it");
+        assert_eq!(game.dropped.len(), 2, "frame and item drop");
+    }
+
+    /// `EndCrystal.hurtServer`: a crystal's blast carries the player who
+    /// broke the crystal as its causing entity, so a crystal-credited
+    /// creative player's blast passes `isInvulnerableToBase` for frames too
+    /// (as it already did for paintings and cushions, via the kill credit);
+    /// a survival player's crystal blast does not.
+    #[test]
+    #[ignore = "daily"]
+    fn a_crystal_credited_creative_blast_breaks_an_invulnerable_frame() {
+        use horizon_core::nbt::Tag;
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.item_frames.clear();
+        game.item_frames.extend([frame(
+            1,
+            [0, 64, 1],
+            Some(ItemStack::new("minecraft:stick", 1)),
+        )]);
+        game.persist
+            .raw
+            .insert(1, Tag::compound([("Invulnerable", Tag::Byte(1))]));
+        game.combat = Default::default();
+        // No blast owner, no attacker: only the crystal credit names a player.
+        game.set_blast_by_player(true);
+        game.creative = false;
+        game.explosion_breaks_frames(
+            [0.5, 64.5, 1.0],
+            2.0,
+            super::super::explosion::BlockInteraction::Keep,
+        );
+        assert_eq!(
+            game.item_frames.len(),
+            1,
+            "a survival crystal credit leaves it"
+        );
+        assert!(game.dropped.is_empty(), "and drops nothing");
+
+        game.creative = true;
+        game.explosion_breaks_frames(
+            [0.5, 64.5, 1.0],
+            2.0,
+            super::super::explosion::BlockInteraction::Keep,
+        );
+        assert!(
+            game.item_frames.is_empty(),
+            "a creative crystal blast breaks it"
+        );
         assert_eq!(game.dropped.len(), 2, "frame and item drop");
     }
 

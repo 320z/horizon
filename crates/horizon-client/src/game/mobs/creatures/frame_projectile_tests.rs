@@ -102,7 +102,8 @@ fn a_fixed_frame_refuses_the_arrow() {
 #[test]
 #[ignore = "daily"]
 fn an_invulnerable_frame_refuses_an_arrow() {
-    let mut game = game();
+    let mut resources = None;
+    let mut game = game(&mut resources);
     assert!(game.run_command(
         "summon minecraft:item_frame 3.5 64.5 6.5 {Facing:4b,Invulnerable:1b,Item:{id:\"minecraft:diamond\",count:1}}"
     ));
@@ -135,7 +136,8 @@ fn an_invulnerable_frame_refuses_an_arrow() {
 #[ignore = "daily"]
 fn a_mob_shot_without_mob_griefing_takes_the_item_but_not_the_frame() {
     use crate::game::commands::Target;
-    let mut game = game();
+    let mut resources = None;
+    let mut game = game(&mut resources);
     assert!(game.run_command(
         "summon minecraft:item_frame 3.5 64.5 6.5 {Facing:4b,Item:{id:\"minecraft:diamond\",count:1}}"
     ));

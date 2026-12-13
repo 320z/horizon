@@ -197,13 +197,14 @@ fn a_cushion_that_loses_its_support_is_discarded_silently() {
     assert_eq!(game.dropped[0].stack.custom_name().as_deref(), Some("Seat"));
 }
 
-/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a blast
-/// and a fire hurt of a saved-`Invulnerable` cushion, unless the blast is a
-/// creative player's.
+/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a blast,
+/// a fire hurt and a lava hurt of a saved-`Invulnerable` cushion, unless the
+/// blast is a creative player's.
 #[test]
 #[ignore = "daily"]
-fn an_invulnerable_cushion_survives_a_blast_and_a_fire() {
-    let mut game = game();
+fn an_invulnerable_cushion_survives_a_blast_fire_and_lava() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
     game.creative = true;
     assert!(game.place_cushion(&top_hit(), &named_stack()));
     let id = game.cushions[0].id;
@@ -226,6 +227,15 @@ fn an_invulnerable_cushion_survives_a_blast_and_a_fire() {
     game.cushions[0].check_interval = 100;
     game.tick_cushions();
     assert_eq!(game.cushions.len(), 1, "the fire leaves it");
+    assert!(game.dropped.is_empty(), "and still drops nothing");
+    assert!(game.run_command("setblock 4 200 4 air strict"));
+
+    // The lava hurt is refused the same way (`minecraft:lava` is not in
+    // `#bypasses_invulnerability` either).
+    assert!(game.run_command("setblock 4 200 4 minecraft:lava"));
+    game.cushions[0].check_interval = 100;
+    game.tick_cushions();
+    assert_eq!(game.cushions.len(), 1, "the lava leaves it");
     assert!(game.dropped.is_empty(), "and still drops nothing");
     assert!(game.run_command("setblock 4 200 4 air strict"));
 
@@ -266,7 +276,8 @@ fn an_invulnerable_cushion_survives_a_blast_and_a_fire() {
 #[test]
 #[ignore = "daily"]
 fn a_cushion_below_the_world_is_discarded_without_a_drop() {
-    let mut game = game();
+    let mut resources = None;
+    let mut game = game(&mut resources);
     game.creative = true;
     assert!(game.place_cushion(&top_hit(), &named_stack()));
     // The overworld's floor is -64, so the line is -128.
