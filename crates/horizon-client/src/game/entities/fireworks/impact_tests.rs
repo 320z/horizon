@@ -187,3 +187,126 @@ fn a_rocket_is_not_deflected_twice_by_the_same_breeze() {
         assert_eq!(observed.hits.lock().unwrap().len(), 0);
     });
 }
+
+/// `Projectile.hitTargetOrDeflectSelf` on a rocket hitting Breezes: the
+/// first hit reverses it (one draw, the yaw turning), a repeat hit on the
+/// same breeze still reports the deflection but turns and draws nothing.
+#[test]
+#[ignore = "run by tools/test_firework_deflect_parity.py"]
+fn firework_deflect_parity_fixture() {
+    use horizon_core::random::{EntityRandom, LegacyRandom, RandomSource};
+    use std::io::Write;
+    let input =
+        std::fs::read_to_string(std::env::var("HORIZON_FIREWORK_DEFLECT_INPUT").unwrap()).unwrap();
+    let mut out =
+        std::fs::File::create(std::env::var("HORIZON_FIREWORK_DEFLECT_OUTPUT").unwrap()).unwrap();
+    for line in input.lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        let seed: i64 = parts[0].parse().unwrap();
+        let yaw: f32 = parts[1].parse().unwrap();
+        let mut r = Rocket::remote(
+            71,
+            Vec3::ZERO,
+            Vec3::new(
+                parts[2].parse().unwrap(),
+                parts[3].parse().unwrap(),
+                parts[4].parse().unwrap(),
+            ),
+        );
+        r.random = EntityRandom::own(LegacyRandom::new(seed));
+        r.rotation = [yaw, 0.0];
+        let mut old_yaw = yaw;
+        let mut trace = Vec::new();
+        for target in &parts[5..] {
+            let id: u32 = target.parse::<u32>().unwrap() + 10;
+            let turned = r.deflect_reverse(id);
+            let sounds = i32::from(turned.is_some());
+            // A repeat hit on the same breeze returns the deflection
+            // without deflecting again (`hitTargetOrDeflectSelf`).
+            let deflection = if turned.is_some() || r.last_deflected_by == Some(id) {
+                "REVERSE"
+            } else {
+                "NONE"
+            };
+            if let Some(rotation) = turned {
+                r.rotation[0] += rotation;
+                old_yaw += rotation;
+            }
+            trace.push(format!(
+                "{:016x},{:016x},{:016x}:{:08x}:{:08x}:{sounds}:{deflection}",
+                r.velocity.x.to_bits(),
+                r.velocity.y.to_bits(),
+                r.velocity.z.to_bits(),
+                r.rotation[0].to_bits(),
+                old_yaw.to_bits(),
+            ));
+        }
+        trace.push(format!(
+            "next:{:08x}",
+            r.random.clone().next_float().to_bits()
+        ));
+        writeln!(out, "{}", trace.join(" ")).unwrap();
+    }
+}
+
+/// `FireworkRocketEntity.tick` free flight against a wall: the accelerated
+/// motion is restored after the move even when the wall stopped it.
+#[test]
+#[ignore = "run by tools/test_firework_deflect_parity.py"]
+fn firework_wall_parity_fixture() {
+    use std::io::Write;
+    let input =
+        std::fs::read_to_string(std::env::var("HORIZON_FIREWORK_WALL_INPUT").unwrap()).unwrap();
+    let mut out =
+        std::fs::File::create(std::env::var("HORIZON_FIREWORK_WALL_OUTPUT").unwrap()).unwrap();
+    for line in input.lines() {
+        let p: Vec<_> = line.split_whitespace().collect();
+        let wall_x: i32 = p[0].parse().unwrap();
+        let mut rocket = Rocket::remote(
+            71,
+            Vec3::new(
+                p[2].parse().unwrap(),
+                p[3].parse().unwrap(),
+                p[4].parse().unwrap(),
+            ),
+            Vec3::new(
+                p[5].parse().unwrap(),
+                p[6].parse().unwrap(),
+                p[7].parse().unwrap(),
+            ),
+        );
+        rocket.horizontal_collision = p[1] == "1";
+        rocket.owner = Some(Who::Player);
+        rocket.left_owner = true;
+        rocket.lifetime = 100;
+        with_probe(Action::Allow, true, |game, _observed| {
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.world.set(wall_x, 64, 0, stone).unwrap();
+            game.rockets.push(rocket);
+            game.tick_rockets();
+            assert_eq!(
+                game.rockets.len(),
+                1,
+                "a plain rocket flies on past the wall"
+            );
+            let r = &game.rockets[0];
+            writeln!(
+                out,
+                "{:016x},{:016x},{:016x}:{:016x},{:016x},{:016x}:{}",
+                r.position.x.to_bits(),
+                r.position.y.to_bits(),
+                r.position.z.to_bits(),
+                r.velocity.x.to_bits(),
+                r.velocity.y.to_bits(),
+                r.velocity.z.to_bits(),
+                i32::from(r.horizontal_collision),
+            )
+            .unwrap();
+        });
+    }
+}
