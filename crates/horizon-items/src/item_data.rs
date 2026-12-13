@@ -2587,23 +2587,55 @@ pub fn apply_components_and_validate(
     }
 }
 
+/// `ItemStack.validateComponents`' contained-stack rules, in vanilla's
+/// order: `minecraft:container` sizes, `minecraft:bundle_contents` sizes
+/// then its weight, `minecraft:charged_projectiles` sizes. The message is
+/// vanilla's (`ItemStack.validateContainedItemSizes`, and
+/// `BundleContents.computeContentWeight`'s overflow error). Only the
+/// immediate templates are checked: `ItemStackTemplate.create` validates
+/// a child when the template becomes a stack.
+pub fn strict_contained_violation(
+    stack: &ItemStack,
+    items: &crate::items::Items,
+) -> Option<String> {
+    let data = stack.data()?;
+    let oversized = |child: &ItemStack| {
+        let max = child.max_stack_size(items);
+        (child.count > max).then(|| {
+            format!(
+                "Item stack with count of {} was larger than maximum: {}",
+                child.count, max
+            )
+        })
+    };
+    for child in data.container.iter().map(|(_, stack)| stack) {
+        if let Some(message) = oversized(child) {
+            return Some(message);
+        }
+    }
+    for child in &data.bundle_contents {
+        if let Some(message) = oversized(child) {
+            return Some(message);
+        }
+    }
+    if !crate::bundle::valid_contents_weight(items, &data.bundle_contents) {
+        return Some("Excessive total bundle weight".to_owned());
+    }
+    for child in &data.charged {
+        if let Some(message) = oversized(child) {
+            return Some(message);
+        }
+    }
+    None
+}
+
 /// `ItemStack.validateStrict`: check the effective size, durability and
 /// contained stacks before accepting an edited stack.
 fn validate_strict(stack: &ItemStack, items: &crate::items::Items) -> bool {
     let max = stack.max_stack_size(items);
     stack.count <= max
         && (max <= 1 || !stack.carries_component(items.get(&stack.item), "minecraft:max_damage"))
-        && stack.data().is_none_or(|data| {
-            // Vanilla checks the counts of the immediate templates here.
-            // ItemStackTemplate.create validates children when the template becomes a stack.
-            data.container
-                .iter()
-                .map(|(_, stack)| stack)
-                .chain(&data.bundle_contents)
-                .chain(&data.charged)
-                .all(|stack| stack.count <= stack.max_stack_size(items))
-                && crate::bundle::valid_contents_weight(items, &data.bundle_contents)
-        })
+        && strict_contained_violation(stack, items).is_none()
 }
 
 /// Whether two values of component `key` are equal as its codec reads them.
@@ -2834,6 +2866,50 @@ mod tests {
             apply_components_and_validate(&mut stack, &patch(&snbt), &items);
             assert_eq!(encode_components(&stack), None, "{invalid}");
         }
+    }
+
+    #[test]
+    fn contained_violations_name_the_first_oversized_child_in_vanilla_order() {
+        let items = crate::items::Items::empty();
+        // A compass stack of `count` carrying its own `max_stack_size`.
+        let child = |count: u32, max_stack_size: i32| {
+            let mut stack = ItemStack::new("minecraft:compass", count);
+            stack.data_mut().other.push((
+                "minecraft:max_stack_size".to_owned(),
+                Tag::Int(max_stack_size),
+            ));
+            stack
+        };
+        let oversized =
+            |count: u32| format!("Item stack with count of {count} was larger than maximum: 1");
+        // Container first, then bundle contents, then charged projectiles.
+        let mut all = ItemStack::new("minecraft:chest", 1);
+        all.data_mut().container = vec![(0, child(2, 1))];
+        all.data_mut().bundle_contents = vec![child(3, 1)];
+        all.data_mut().charged = vec![child(4, 1)];
+        assert_eq!(
+            strict_contained_violation(&all, &items).as_deref(),
+            Some(oversized(2).as_str())
+        );
+        all.data_mut().container.clear();
+        assert_eq!(
+            strict_contained_violation(&all, &items).as_deref(),
+            Some(oversized(3).as_str())
+        );
+        all.data_mut().bundle_contents.clear();
+        assert_eq!(
+            strict_contained_violation(&all, &items).as_deref(),
+            Some(oversized(4).as_str())
+        );
+        // Within the child's own maximum, and with no contents at all: fine.
+        all.data_mut().charged = vec![child(4, 4)];
+        assert_eq!(strict_contained_violation(&all, &items), None);
+        all.data_mut().charged.clear();
+        assert_eq!(strict_contained_violation(&all, &items), None);
+        assert_eq!(
+            strict_contained_violation(&ItemStack::new("minecraft:bundle", 1), &items),
+            None
+        );
     }
 
     #[test]
