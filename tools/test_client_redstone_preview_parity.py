@@ -4,6 +4,13 @@
 The Java side calls the shipped onPlace methods on a client level. The Rust
 regression runs actual placement through DryLevel, including server-side controls
 and obstruction/loading/height checks. This does not replay a flying machine.
+
+The Java side also attacks both redstone ore variants on that client level:
+the dust first, then the lit state set locally through the level (never for
+an already lit ore, and never from a right-click use on the client, which is
+particles only). The Rust side is the daily Game-boot regression for the
+remote attack prediction, which previews the same lit state under the START
+sequence and reverts it when the server refuses the break.
 """
 import os
 try:
@@ -32,7 +39,14 @@ def main():
                   '--', '--exact'], stdout=output)
     if '1 passed; 0 failed' not in (work / 'rust.log').read_text(encoding='utf-8'):
         raise AssertionError('placement preview regression did not run')
-    print('Powered client TNT/piston placement guards match vanilla; server controls pass.')
+    with (work / 'rust-attack.log').open('w', encoding='utf-8') as output:
+        base.run(['cargo', 'test', '--locked', '-p', 'horizon-client', '--lib',
+                  'game::remote::tests::predicted_block_notice_tests::attack_prediction_lights_redstone_ore_and_refusal_reverts',
+                  '--', '--exact', '--ignored'], stdout=output)
+    if '1 passed; 0 failed' not in (work / 'rust-attack.log').read_text(encoding='utf-8'):
+        raise AssertionError('redstone ore lit preview regression did not run')
+    print('Powered client TNT/piston placement guards match vanilla; server controls pass. '
+          'Redstone ore attack lights both variants on the client and the prediction reverts on refusal.')
 
 
 if __name__ == '__main__':
