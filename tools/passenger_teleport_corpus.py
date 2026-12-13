@@ -85,8 +85,9 @@ def end_departure_passengers(cmd, setup):
         run.append({'op': 'tick', 'n': 1})
         for entity in ('vehicle', 'rider', 'child'):
             run.append(cmd(f'/data get entity @e[tag={prefix}_{entity},limit=1] Rotation', expect_result=2))
-        run += setup('/kill @e[type=!player]',
-                     '/execute in minecraft:the_end run fill 2 210 2 2 210 2 air')
+        # No kill here: the tree is read again at the end, and a kill would
+        # take the earlier scenario's tree with it.
+        run += setup('/execute in minecraft:the_end run fill 2 210 2 2 210 2 air')
         return run
 
     ops += scenario('enddep', (0, 0), (10, 80), (-5, 5))
