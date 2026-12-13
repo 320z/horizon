@@ -51,14 +51,9 @@ def main():
               'comparison': 'typed SNBT compounds and exact command records',
               'differences': differences}
     (build / 'save-report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    def plain(record):
-        return ''.join(span[0] for message in record.get('messages', []) for span in message)
-
-    for index, want, got in zip(range(1, len(vanilla) + 1), vanilla, native):
-        mark = '  ' if want == got else '>>'
-        print(f"{mark} row {index} {want['cmd']}")
-        print(f"   vanilla {plain(want)[:160]!r} results={want.get('results')}")
-        print(f"   horizon {plain(got)[:160]!r} results={got.get('results')}")
+    for difference in differences[:8]:
+        print(f"row {difference['row']}: vanilla {json.dumps(difference['vanilla'])[:900]}")
+        print(f"row {difference['row']}: horizon {json.dumps(difference['horizon'])[:900]}")
     print(f'End-departure rotations: {len(vanilla) - len(differences)}/{len(vanilla)} match')
     if differences:
         sys.exit(f'{len(differences)} End-departure rotation mismatches; see {build / "save-report.json"}')
