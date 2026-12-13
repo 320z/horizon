@@ -48,6 +48,7 @@ public final class VanillaBlockPlacementOracle {
         boolean sneak;
         World world;
         ItemStack held;
+        int buildLimit = Integer.MIN_VALUE;
         FakePlayer() {
             super(null, null, null, null);
         }
@@ -61,6 +62,7 @@ public final class VanillaBlockPlacementOracle {
         @Override public boolean isDescending() { return sneak; }
         @Override public ItemStack getMainHandItem() { return held; }
         @Override public boolean canUseGameMasterBlocks() { return false; }
+        @Override public void sendBuildLimitMessage(boolean tooHigh, int limit) { buildLimit = limit; }
         @Override public net.minecraft.server.level.ServerLevel level() { return world; }
     }
 
@@ -154,6 +156,9 @@ public final class VanillaBlockPlacementOracle {
                     if (errors++ < 3) {
                         cause.printStackTrace();
                     }
+                }
+                if (player.buildLimit != Integer.MIN_VALUE) {
+                    result += " limit=" + player.buildLimit;
                 }
                 out.println("place " + result);
             }
