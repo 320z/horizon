@@ -320,8 +320,11 @@ impl Rocket {
         if self.last_deflected_by == Some(by) {
             return None;
         }
-        let (velocity, rotation) = horizon_client::projectiles::Turn::Reverse
-            .apply(self.velocity, [1.0; 3], &mut self.random)?;
+        let (velocity, rotation) = horizon_client::projectiles::Turn::Reverse.apply(
+            self.velocity,
+            [1.0; 3],
+            &mut self.random,
+        )?;
         self.velocity = velocity;
         self.last_deflected_by = Some(by);
         Some(rotation)
