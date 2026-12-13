@@ -129,6 +129,8 @@ def ops():
     # A pig's arrows with `mobGriefing` off (set above): `BlockAttachedEntity.hurtServer`
     # refuses a mob's hit that would break the frame itself, but `ItemFrame` gives
     # its item up before that check, so the filled frame empties and stays.
+    # Drops back on (the setup group turned them off) so the item-out is a real drop.
+    run('/gamerule entity_drops true', record=False)
     run(f'/summon minecraft:pig 2.5 210 12.5 {{UUID:{MOB_UUID},Tags:["f_owner"],NoAI:1b,NoGravity:1b}}', 1)
     for name, z, data in MOB_FRAMES:
         comma = ',' if data else ''
