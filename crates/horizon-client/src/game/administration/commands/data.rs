@@ -1375,6 +1375,11 @@ impl Game<'_> {
                     return Ok(());
                 }
                 if let Some((_, mut new)) = self.decode_block_entity_at(key, &tag) {
+                    // `BlockDataAccessor` captures the block state before the load:
+                    // its `sendBlockUpdated(pos, old, old, 3)` after loading re-sends
+                    // that state, even when the load changed a property (a structure
+                    // block's mode) under it.
+                    let before = self.world.block(p[0], p[1], p[2]);
                     let was_auto = self.command_block_auto(key);
                     if self.data_block_name(*p) == "minecraft:hopper" {
                         self.hoppers
@@ -1408,9 +1413,10 @@ impl Game<'_> {
                     // BlockDataAccessor.setData: setChanged and sendBlockUpdated(3),
                     // even when the block state itself stays the same.
                     self.mark_block_entity_updated(key);
-                    let state = self.world.block(p[0], p[1], p[2]);
-                    // Redraw what shows the block entity (signs, banners).
-                    let _ = self.world.set(p[0], p[1], p[2], state);
+                    // Redraw what shows the block entity (signs, banners), with the
+                    // state captured before the load, as `sendBlockUpdated(old, old)`
+                    // sends it: guests are not shown the mode the load just wrote.
+                    let _ = self.world.set(p[0], p[1], p[2], before);
                 }
                 Ok(())
             }
@@ -1801,6 +1807,54 @@ mod tests {
                 .state(game.world.block(pos[0], pos[1], pos[2]))
                 .and_then(|s| s.properties.get("mode").map(String::as_str));
             assert_eq!(after, Some("load"));
+        });
+    }
+
+    /// `BlockDataAccessor.setData` captures the block state before loading the
+    /// entity and re-sends that state (`sendBlockUpdated(pos, old, old, 3)`):
+    /// a `/data merge` that loads a structure block's new mode into its entity
+    /// leaves the block state's mode at the pre-load one in the immediate
+    /// update, where reading the state after the load would show the new mode.
+    #[test]
+    #[ignore = "daily"]
+    fn a_data_merge_resends_the_state_from_before_the_load() {
+        with_game(|game| {
+            let pos = [4, 64, 4];
+            let key = (pos[0], pos[1], pos[2]);
+            let Some(state) = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:structure_block")
+            else {
+                return;
+            };
+            let _ = game.world.set(pos[0], pos[1], pos[2], state);
+            game.world.block_entities.insert(
+                key,
+                BlockEntity::StructureBlock(Box::new(
+                    horizon_client::structure_block::StructureBlock::new(
+                        horizon_client::structure_block::StructureMode::Save,
+                    ),
+                )),
+            );
+            game.set_mode_property(key, "minecraft:structure_block", "save");
+            let before = game.world.block(pos[0], pos[1], pos[2]);
+            // What `/data merge block 4 64 4 {mode:"LOAD"}` hands `setData`: the
+            // entity's saved tag with the merged mode.
+            let mut tag = game.block_entity_nbt(pos).expect("the entity encodes");
+            if let Tag::Compound(c) = &mut tag {
+                c.insert("mode".into(), Tag::String("LOAD".into()));
+            }
+            game.set_data_of(&DataRef::Block(pos), tag).unwrap();
+            // The load wrote the new mode into the entity...
+            assert!(matches!(
+                game.world.block_entities.get(&key),
+                Some(BlockEntity::StructureBlock(b))
+                    if b.mode == horizon_client::structure_block::StructureMode::Load
+            ));
+            // ...but the immediate update re-sends the state from before the load.
+            assert_eq!(game.world.block(pos[0], pos[1], pos[2]), before);
         });
     }
 
