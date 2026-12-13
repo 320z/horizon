@@ -313,11 +313,11 @@ def groups():
               {'op': 'tick', 'n': 3},
               cmd('/execute unless entity @e[type=minecraft:splash_potion]', expect_result=1),
               cmd('/execute if data entity @e[type=minecraft:cow,tag=splash_cow,limit=1] '
-                  'ActiveEffects[{id:"minecraft:speed"}]', expect_result=1),
+                  'active_effects[{id:"minecraft:speed"}]', expect_result=1),
               cmd('/execute unless data entity @e[type=minecraft:cow,tag=splash_cow,limit=1] '
-                  'ActiveEffects[{id:"minecraft:saturation"}]', expect_result=1),
-              cmd('/data get entity @e[type=minecraft:cow,tag=splash_cow,limit=1] ActiveEffects'),
-              cmd('/execute if data entity @s ActiveEffects[{id:"minecraft:speed"}]',
+                  'active_effects[{id:"minecraft:saturation"}]', expect_result=1),
+              cmd('/data get entity @e[type=minecraft:cow,tag=splash_cow,limit=1] active_effects'),
+              cmd('/execute if data entity @s active_effects[{id:"minecraft:speed"}]',
                   expect_result=1)]
     splash += setup('/kill @e[type=minecraft:cow]',
                     '/kill @e[type=minecraft:splash_potion]', *unfill)
