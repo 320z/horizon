@@ -1182,7 +1182,13 @@ pub fn tick_until_consumption(
             was_on_fire,
         };
     }
-    TickProgress::Complete(ai_and_finish_tick(m, w, level, was_on_fire, events))
+    let kept = ai_and_finish_tick(m, w, level, was_on_fire, events);
+    // LivingEntity.tick, after aiStep: a sleeper's xRot is 0 — whatever
+    // the tick's look control turned its head toward.
+    if super::villager::sleeping(m) {
+        m.head_pitch = 0.0;
+    }
+    TickProgress::Complete(kept)
 }
 
 /// Resume a fox after its item effect, before the living AI/movement step.
@@ -1331,13 +1337,7 @@ fn ai_and_finish_tick(
     if m.no_ai && m.species() == Species::Fox {
         super::fox::finish_ai_step(m, w, events);
     }
-    let alive = finish_tick(m, w, level, was_on_fire, events);
-    // LivingEntity.tick zeroes a sleeper's xRot after `aiStep`, so no
-    // look control this tick can leave a sleeping pitch behind.
-    if super::villager::sleeping(m) {
-        m.head_pitch = 0.0;
-    }
-    alive
+    finish_tick(m, w, level, was_on_fire, events)
 }
 
 /// Resume the living tick after species AI, before block effects and animation.
@@ -6141,25 +6141,58 @@ mod bed_wake_tests {
                 "still asleep in its bed"
             );
             assert_eq!(m.head_pitch, 0.0, "the sleeper's xRot is 0");
-            // With AI, the brain's look sink and `look_control_tick` run
-            // inside the tick too: vanilla zeroes after `aiStep`, so a
-            // look target below the sleeper cannot leave a pitch behind.
+        });
+        assert!(ran, "prepared Mob/bed world must actually run");
+    }
+
+    /// `LivingEntity.tick` zeroes the sleeper's xRot after `aiStep`, so a
+    /// look target the tick's look control pitched the sleeping head
+    /// toward does not hold the pitch either.
+    #[test]
+    #[ignore = "daily"]
+    fn an_ai_sleepers_head_pitch_stays_zero_under_a_look_target() {
+        let build = |world: &mut crate::world::World,
+                     registry: &horizon_world::registry::BlockRegistry| {
+            world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+            );
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for x in 0..12 {
+                for z in 0..12 {
+                    world.set(x, 63, z, stone).unwrap();
+                }
+            }
+            let mut bed = registry
+                .state(registry.default_state("minecraft:red_bed").unwrap())
+                .unwrap()
+                .clone();
+            bed.properties.insert("facing".into(), "north".into());
+            bed.properties.insert("occupied".into(), "false".into());
+            for (part, z) in [("head", 0), ("foot", 1)] {
+                bed.properties.insert("part".into(), part.into());
+                world.set(0, 64, z, registry.id(&bed).unwrap()).unwrap();
+            }
+        };
+        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+            let types = [(
+                "minecraft:villager".to_owned(),
+                std::sync::Arc::new(types.types["minecraft:villager"].clone()),
+            )]
+            .into_iter()
+            .collect();
             let input = horizon_core::nbt::parse_snbt(
-                r#"{id:"minecraft:villager",Pos:[0.5d,64.5625d,0.5d],Rotation:[0f,23f],Health:20f,NoGravity:1b,PersistenceRequired:1b,sleeping_pos:[I;0,64,0],Motion:[0d,0d,0d]}"#,
+                r#"{id:"minecraft:villager",Pos:[0.5d,64.5625d,0.5d],Rotation:[0f,0f],Health:20f,NoGravity:1b,PersistenceRequired:1b,sleeping_pos:[I;0,64,0],Motion:[0d,0d,0d]}"#,
             )
             .unwrap()
             .0;
             let mut m =
                 crate::entity_nbt::mob_from_nbt(&input, &types, 242, Some(w.registry)).unwrap();
-            // The brain the tick would build (Rest at this day time), so
-            // seeding its look memory does not strand it in Idle awake.
-            let seed = i64::from(m.id);
-            super::super::villager_brain::init(&mut m, w.game_time, w.day_time, seed);
-            super::super::villager_brain::mem(&mut m).look_target.set(
-                super::super::villager_brain::Tracker::Point([0.5, 60.0, 5.5]),
-            );
-            m.look_at([0.5, 60.0, 5.5]);
             assert!(super::super::villager::sleeping(&m));
+            assert!(!m.no_ai, "an AI sleeper: its brain and look control run");
+            // A target below and ahead: the tick's look control pitches
+            // the head down toward it.
+            m.look_at([0.5, 60.0, 5.5]);
             let mut fixture = crate::health::TestLevel::new(0);
             let mut events = Vec::new();
             assert!(m.tick(w, &mut fixture.level(), &mut events));
@@ -6169,7 +6202,7 @@ mod bed_wake_tests {
             );
             assert_eq!(
                 m.head_pitch, 0.0,
-                "the AI sleeper's xRot is 0 after its look steps"
+                "the post-aiStep zero wins over the look control"
             );
         });
         assert!(ran, "prepared Mob/bed world must actually run");
