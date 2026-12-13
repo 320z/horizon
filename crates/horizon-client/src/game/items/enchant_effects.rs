@@ -1950,7 +1950,8 @@ mod tests {
         use horizon_client::command::args::GameMode;
         use horizon_client::motion::PlayerMotion;
         use std::sync::Arc;
-        let mut game = crate::game::native_machines::tests::server_game();
+        let mut resources = None;
+        let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
         game.world
