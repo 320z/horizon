@@ -30,7 +30,9 @@ def main():
     oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaClientRedstonePreviewOracle.java'
     dependencies = os.pathsep.join(map(str, [jars['client'], *libraries]))
     base.run(['javac', '--release', str(lock['minecraft']['java_major']), '-proc:none',
-              '-cp', dependencies, '-d', str(work), str(oracle)])
+              '-sourcepath', str(lab.ROOT / 'mods/horizon/src/test/java'),
+              '-cp', dependencies, '-d', str(work), str(oracle),
+              str(oracle.with_name('ParityData.java'))])
     base.run(['java', '-cp', str(work) + os.pathsep + dependencies,
               'dev.horizonlab.parity.VanillaClientRedstonePreviewOracle'])
     with (work / 'rust.log').open('w', encoding='utf-8') as output:
