@@ -326,6 +326,176 @@ impl Game<'_> {
         }
         out
     }
+    /// `TextDisplay.readAdditionalSaveData` on a server level: the saved text
+    /// resolves once, here at load, against the display itself as the
+    /// command source (`createCommandSourceStackForNameResolution`), and the
+    /// resolved component is what is kept and sent from then on.
+    pub(in crate::game) fn resolve_loaded_text_display(&mut self, id: u32, kind: &str) {
+        use horizon_core::nbt::Tag;
+        if kind != "minecraft:text_display" {
+            return;
+        }
+        let Some(raw) = self.persist.raw.get(&id).cloned() else {
+            return;
+        };
+        let Some(text_tag) = raw.get("text").cloned() else {
+            return;
+        };
+        let value = match &text_tag {
+            Tag::Compound(_) | Tag::List(_) => horizon_client::scoreboard::tag_to_json(&text_tag),
+            Tag::String(s) => {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&s.to_string_lossy())
+                else {
+                    return;
+                };
+                match value {
+                    serde_json::Value::Object(_) | serde_json::Value::Array(_) => value,
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        let position = horizon_client::entity_nbt::position(&raw).unwrap_or_default();
+        let source = super::execute::Source {
+            entity: Some(Target::Other(id)),
+            pos: [position.x, position.y, position.z],
+            rot: horizon_client::entity_nbt::rotation(&raw),
+            ..self.server_source()
+        };
+        let target = Some(Target::Other(id));
+        let (resolved, changed) = self.with_source(source, move |g| {
+            g.resolve_display_json(value, target)
+        });
+        if !changed {
+            return;
+        }
+        if let Some(Tag::Compound(fields)) = self.persist.raw.get_mut(&id) {
+            fields.insert(
+                "text".into(),
+                horizon_client::scoreboard::component_tag(&resolved),
+            );
+        }
+    }
+    /// `ComponentUtils.resolve` for one saved component tree, children
+    /// first: a `score`, `selector` or `nbt` object's contents become the
+    /// resolved text under the object's own style, as vanilla builds the
+    /// replacement component. Returns the rewritten tree and whether
+    /// anything in it resolved.
+    fn resolve_display_json(
+        &mut self,
+        v: serde_json::Value,
+        target: Option<Target>,
+    ) -> (serde_json::Value, bool) {
+        use serde_json::Value;
+        match v {
+            Value::Array(list) => {
+                let mut changed = false;
+                let list = list
+                    .into_iter()
+                    .map(|x| {
+                        let (x, c) = self.resolve_display_json(x, target);
+                        changed |= c;
+                        x
+                    })
+                    .collect();
+                (Value::Array(list), changed)
+            }
+            Value::Object(mut o) => {
+                let mut changed = false;
+                for key in ["extra", "with"] {
+                    if let Some(Value::Array(list)) = o.remove(key) {
+                        let list = list
+                            .into_iter()
+                            .map(|x| {
+                                let (x, c) = self.resolve_display_json(x, target);
+                                changed |= c;
+                                x
+                            })
+                            .collect();
+                        o.insert(key.into(), Value::Array(list));
+                    }
+                }
+                if let Some(separator) = o.remove("separator") {
+                    let (separator, c) = self.resolve_display_json(separator, target);
+                    changed |= c;
+                    o.insert("separator".into(), separator);
+                }
+                if let Some(Value::Object(hover)) = o.get_mut("hover_event")
+                    && hover.get("action").and_then(Value::as_str) == Some("show_text")
+                {
+                    for key in ["value", "contents"] {
+                        if let Some(x) = hover.remove(key) {
+                            let (x, c) = self.resolve_display_json(x, target);
+                            changed |= c;
+                            hover.insert(key.into(), x);
+                        }
+                    }
+                }
+                // The same codec order as `resolve_component_contents`: a
+                // `text`, `translate` or `keybind` beside a dynamic part is
+                // the contents, and a `type` pins the contents to the typed
+                // codec alone.
+                let typed = o.get("type").and_then(Value::as_str).map(str::to_owned);
+                if typed.is_none()
+                    && ["text", "translate", "keybind"]
+                        .iter()
+                        .any(|k| o.get(*k).is_some_and(Value::is_string))
+                {
+                    return (Value::Object(o), changed);
+                }
+                let (resolved, drop): (Option<Text>, &[&str]) =
+                    if (typed.as_deref() == Some("score") || typed.is_none())
+                        && o.contains_key("score")
+                    {
+                        (self.resolve_score_component(&o, target).ok(), &["score"])
+                    } else if (typed.as_deref() == Some("selector") || typed.is_none())
+                        && o.contains_key("selector")
+                    {
+                        let raw = o
+                            .get("selector")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let separator = match o.get("separator") {
+                            Some(separator) => horizon_client::scoreboard::comp_text(separator),
+                            None => default_separator(),
+                        };
+                        (
+                            Some(format_list(self.selector_names(&raw), &separator)),
+                            &["selector", "separator"],
+                        )
+                    } else if (typed.as_deref() == Some("nbt") || typed.is_none())
+                        && o.contains_key("nbt")
+                    {
+                        (
+                            Some(self.resolve_nbt_component(&o)),
+                            &[
+                                "nbt", "entity", "block", "storage", "interpret", "plain",
+                                "separator",
+                            ],
+                        )
+                    } else {
+                        (None, &[])
+                    };
+                match resolved {
+                    None => (Value::Object(o), changed),
+                    Some(text) => {
+                        let mut base = text.component();
+                        if let Value::Object(fields) = &mut base {
+                            for (key, value) in o {
+                                if key == "type" || drop.contains(&key.as_str()) {
+                                    continue;
+                                }
+                                fields.entry(key).or_insert(value);
+                            }
+                        }
+                        (base, true)
+                    }
+                }
+            }
+            other => (other, false),
+        }
+    }
     /// The players the command reaches: the window's own and the LAN guests.
     fn player_targets(&mut self, ctx: &Context) -> R<Vec<Target>> {
         let targets = self.entities(ctx, "targets", true)?;

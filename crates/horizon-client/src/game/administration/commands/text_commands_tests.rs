@@ -121,6 +121,51 @@ fn a_selector_joins_with_its_own_separator_and_a_gray_comma_space_by_default() {
     );
 }
 
+/// `TextDisplay.readAdditionalSaveData`: a text display loaded (here by
+/// summon, which loads its compound the same way) resolves its saved text
+/// once against itself, so the kept compound — and the synched data built
+/// from it — carry the score, the pig's name and the storage value as text.
+#[test]
+#[ignore = "daily"]
+fn a_loaded_text_display_resolves_its_saved_text_once() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    for line in [
+        "scoreboard objectives add pts dummy",
+        "scoreboard players set Holder pts 5",
+        "data merge storage test:displaytest {answer:42}",
+        "summon minecraft:pig 0.5 200.0 0.5 {NoAI:1b}",
+    ] {
+        assert!(game.run_command(line), "{line}");
+    }
+    assert!(game.run_command(
+        r#"summon minecraft:text_display 0.5 200.0 0.5 {text:'{"text":"","extra":[{"score":{"name":"Holder","objective":"pts"}},"|",{"selector":"@e[type=minecraft:pig]"}," | ",{"nbt":"answer","storage":"test:displaytest"}]}'}"#
+    ));
+    let id = game
+        .others
+        .iter()
+        .find(|o| o.kind == "minecraft:text_display")
+        .expect("the summoned display")
+        .id;
+    let raw = game.persist.raw.get(&id).expect("the kept compound");
+    let plain = |tag: &horizon_core::nbt::Tag| {
+        horizon_client::scoreboard::comp_text(&horizon_client::scoreboard::tag_to_json(tag))
+            .plain()
+    };
+    assert_eq!(plain(raw.get("text").expect("the saved text")), "5|Pig | 42");
+    let sent = horizon_client::text_display::text_display_data(raw, false)
+        .into_iter()
+        .find(|e| e.0 == 23)
+        .map(|e| e.2)
+        .expect("the text entry");
+    match sent {
+        horizon_protocol::entity_data::Value::Text(tag) => {
+            assert_eq!(plain(&tag), "5|Pig | 42")
+        }
+        other => panic!("text entry is not a component: {other:?}"),
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_title_score_wildcard_is_the_target_it_is_sent_to() {
