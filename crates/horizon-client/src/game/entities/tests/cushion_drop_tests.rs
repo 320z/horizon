@@ -197,12 +197,13 @@ fn a_cushion_that_loses_its_support_is_discarded_silently() {
     assert_eq!(game.dropped[0].stack.custom_name().as_deref(), Some("Seat"));
 }
 
-/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a blast,
-/// a fire hurt and a lava hurt of a saved-`Invulnerable` cushion, unless the
-/// blast is a creative player's.
+/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a fire
+/// hurt and a lava hurt of a saved-`Invulnerable` cushion. A blast breaks it
+/// anyway, as it does a painting or frame (vanilla's blast kills blocklike
+/// entities without the refusal; a cushion shares that loop).
 #[test]
 #[ignore = "daily"]
-fn an_invulnerable_cushion_survives_a_blast_fire_and_lava() {
+fn an_invulnerable_cushion_survives_fire_and_lava_but_not_a_blast() {
     let mut resources = None;
     let mut game = game(&mut resources);
     game.creative = true;
@@ -220,8 +221,18 @@ fn an_invulnerable_cushion_survives_a_blast_fire_and_lava() {
         false,
     )
     .unwrap();
-    assert_eq!(game.cushions.len(), 1, "the blast leaves it");
-    assert!(game.dropped.is_empty(), "and drops nothing");
+    assert!(game.cushions.is_empty(), "the blast breaks it despite the flag");
+    assert_eq!(game.dropped.len(), 1, "and drops its item");
+
+    // A fresh invulnerable cushion for the fire and lava hurts.
+    game.dropped.clear();
+    game.creative = true;
+    assert!(game.place_cushion(&top_hit(), &named_stack()));
+    let id = game.cushions[0].id;
+    game.persist
+        .raw
+        .insert(id, Tag::compound([("Invulnerable", Tag::Byte(1))]));
+    game.creative = false;
 
     assert!(game.run_command("setblock 4 200 4 minecraft:fire"));
     game.cushions[0].check_interval = 100;
@@ -247,7 +258,7 @@ fn an_invulnerable_cushion_survives_a_blast_fire_and_lava() {
     assert!(game.cushions.is_empty(), "unflagged, the fire breaks it");
     assert_eq!(game.dropped.len(), 1, "and drops its item");
 
-    // A creative player's blast passes `isInvulnerableToBase`.
+    // A creative player's blast breaks it too, and drops nothing.
     assert!(game.run_command("setblock 4 200 4 air strict"));
     game.dropped.clear();
     assert!(game.place_cushion(&top_hit(), &named_stack()));

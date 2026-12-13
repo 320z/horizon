@@ -125,11 +125,12 @@ fn set_invulnerable(game: &mut Game<'_>, id: u32, on: bool) {
     game.persist.raw.insert(id, raw);
 }
 
-/// `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses a blast
-/// of a saved-`Invulnerable` painting; unflagged, the same blast breaks it.
+/// Vanilla's blast kills blocklike entities without `hurtServer`'s
+/// `isInvulnerableToBase` refusal: an ownerless blast breaks a
+/// saved-`Invulnerable` painting and drops it named, flag or not.
 #[test]
 #[ignore = "daily"]
-fn an_invulnerable_painting_survives_a_blast() {
+fn an_invulnerable_painting_breaks_to_a_blast() {
     let mut resources = None;
     let mut game = game(&mut resources);
     hang(&mut game, &named_stack());
@@ -144,18 +145,7 @@ fn an_invulnerable_painting_survives_a_blast() {
         false,
     )
     .unwrap();
-    assert_eq!(game.paintings.len(), 1, "the blast leaves it");
-    assert!(game.dropped.is_empty(), "and drops nothing");
-
-    set_invulnerable(&mut game, id, false);
-    game.server_explode(
-        centre,
-        2.0,
-        super::super::explosion::BlockInteraction::Keep,
-        false,
-    )
-    .unwrap();
-    assert!(game.paintings.is_empty(), "unflagged, the blast breaks it");
+    assert!(game.paintings.is_empty(), "the blast breaks it despite the flag");
     assert_eq!(
         dropped_name(&game).as_deref(),
         Some("Mona"),

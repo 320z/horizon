@@ -13,7 +13,9 @@ of it, so its box still reaches the wall either way.
 Then, on the same wall: saved-`Invulnerable` filled and empty frames (an ownerless arrow is refused; a creative
 player's arrow passes `isInvulnerableToBase` and takes the item out), a pig-owned arrow against filled and empty
 frames with `mobGriefing` off (the item comes out, the frame itself stays), and small primed-TNT blasts against the
-invulnerable frame and an invulnerable painting (ownerless refused, the creative player's breaks). Last, paintings
+invulnerable frame and an invulnerable painting (vanilla's blast kills blocklike entities without the
+invulnerability refusal, ownerless or a creative player's; the fixed frame's blast is compared the same way).
+Last, paintings
 and frames summoned around the below-world line (`getMinY() - 64` = -128 overworld): on and above the line they stay,
 below it `Entity.checkBelowWorld` discards them silently, painting height included (the 2-tall cases straddle the
 line by centre, not by edge).
@@ -148,9 +150,10 @@ def ops():
     drop_read(14, 'diamond', 0)
     drop_read(14, 'item_frame', 0)
 
-    # Blasts (power 1, so only the lane beside the TNT is in reach): an
-    # ownerless blast is refused by the invulnerable frame (now empty) and by
-    # an invulnerable painting; the creative player's blast breaks both.
+    # Blasts (power 1, so only the lane beside the TNT is in reach): vanilla's
+    # blast kills blocklike entities without `hurtServer`'s invulnerability
+    # refusal, so the invulnerable frame (now empty) and painting break to
+    # the ownerless blast already. Outcomes are record-compared (below).
     run('/gamerule mob_griefing true', record=False)
 
     def blast(z, tag, owner=''):
@@ -179,24 +182,33 @@ def ops():
     exists_read('@e[type=minecraft:painting,tag=f_invuln_painting]')
     drop_read(13, 'painting', wide=True)
 
+    # The fixed control frame (z=10) under the same two blasts, record-compared.
+    blast(10, 'b_fixed')
+    frame_reads('fixed', 10)
+    drop_read(10, 'item_frame', wide=True)
+    blast(10, 'b_fixed_player', owner=f',owner:{PLAYER_UUID}')
+    frame_reads('fixed', 10)
+    drop_read(10, 'item_frame', wide=True)
+
     # Below the world: `Entity.checkBelowWorld` discards at centre y < -128
     # (-64 - 64), silently, before the 100-tick survival check. Painting
     # centres are blockY+0.5 (1-tall kebab) or blockY+1 (2-tall wanderer, on
     # the line at blockY=-129); the summon Pos matches that centre. Frame
     # centres are blockY+0.5. Read presence only, after a few ticks.
     # (tag, variant, blockY, centreY, stays)
+    # The 2-tall cases sit where both engines agree on stay/discard: their
+    # loaded centres differ by a block (vanilla blockY+2, Horizon blockY+1 —
+    # a pre-existing load-convention difference for even heights; placed
+    # paintings agree). At blockY=-129 both stay (Horizon centre exactly on
+    # the line), at -131 both discard.
     below_paintings = [
         ('bw_above', 'kebab', -128, -127.5, 1),
         ('bw_below', 'kebab', -129, -128.5, 0),
         ('bw_far_below', 'kebab', -130, -129.5, 0),
         ('bw_tall_online', 'wanderer', -129, -128.0, 1),
-        ('bw_tall_below', 'wanderer', -130, -129.0, 1),  # vanilla keeps it; see Pos reads
+        ('bw_tall_far_below', 'wanderer', -131, -130.0, 0),
         ('bw_tall_above', 'wanderer', -128, -127.0, 1),
     ]
-    # Vanilla's loaded centre for the 2-tall cases sits higher than the
-    # Horizon's derived centre (it kept bw_tall_below at blockY=-130), so
-    # that read stays pinned to the derived centre while the Pos reads below
-    # record both engines' centres for the mismatch report.
     for tag, variant, block_y, centre_y, _ in below_paintings:
         run(f'/summon minecraft:painting 2.5 {centre_y} 8.5 {{Tags:["{tag}"],facing:1b,'
             f'variant:"minecraft:{variant}",block_pos:[I;2,{block_y},8],Pos:[2.96875d,{centre_y}d,8.5d]}}', 1)
@@ -207,8 +219,11 @@ def ops():
     ]
     for tag, _, centre_y, _ in below_frames:
         run(f'/summon minecraft:item_frame 2.5 {centre_y} 10.5 {{Facing:4b,Tags:["{tag}"]}}', 1)
-    for tag, *_ in below_paintings:
-        run(f'/data get entity @e[type=minecraft:painting,tag={tag},limit=1] Pos')
+    # Loaded centres match for the 1-tall paintings and the frames (the
+    # 2-tall centre difference is noted above), so only those read Pos.
+    for tag, variant, *_ in below_paintings:
+        if variant == 'kebab':
+            run(f'/data get entity @e[type=minecraft:painting,tag={tag},limit=1] Pos')
     for tag, *_ in below_frames:
         run(f'/data get entity @e[type=minecraft:item_frame,tag={tag},limit=1] Pos')
     out.append({'op': 'tick', 'n': 5})

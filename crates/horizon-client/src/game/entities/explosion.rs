@@ -1661,12 +1661,12 @@ impl Game<'_> {
         self.native_explosion_start(start, &mut cancel);
         cancel
     }
-    /// Paintings and cushions in reach (`BlockAttachedEntity.hurtServer`).
+    /// Paintings and cushions in reach. No `isInvulnerableToBase` refusal:
+    /// vanilla's blast kills blocklike entities without going through
+    /// `hurtServer`, so a saved-`Invulnerable` painting breaks to an
+    /// ownerless blast too (the frame-projectile parity harness's blast
+    /// lanes); cushions take the same loop.
     fn explosion_breaks_hanging(&mut self, center: [f64; 3], diameter: f64) {
-        // `BlockAttachedEntity.hurtServer`: `isInvulnerableToBase` refuses the
-        // blast unless it is a creative player's or bypasses it.
-        let damage_type = self.blast_damage_type();
-        let creative = self.creative_source_of(self.explosion_kill_credit());
         let mut i = 0;
         while i < self.paintings.len() {
             // HangingEntity.recalculateBoundingBox: a painting stands at the
@@ -1676,7 +1676,6 @@ impl Game<'_> {
             // A painting a mod keeps stays at `i`.
             if !(self.combat.visits(self.paintings[i].id)
                 && blast_reaches(center, diameter, at)
-                && !self.saved_refuses_damage(self.paintings[i].id, damage_type, creative)
                 && self.break_painting_by(i, false, self.explosion_kill_credit()))
             {
                 i += 1;
@@ -1687,7 +1686,6 @@ impl Game<'_> {
             let p = self.cushions[i].position;
             if self.combat.visits(self.cushions[i].id)
                 && blast_reaches(center, diameter, [p.x, p.y, p.z])
-                && !self.saved_refuses_damage(self.cushions[i].id, damage_type, creative)
             {
                 self.break_cushion_by(i, self.explosion_kill_credit());
             } else {
