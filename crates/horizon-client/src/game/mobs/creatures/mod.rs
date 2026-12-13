@@ -6517,7 +6517,10 @@ impl Game<'_> {
                         // or local game) `portals.player` is the player's.
                         let mut stored = false;
                         if let Some(host) = self.lan.as_mut()
-                            && let Some(owner) = host.hub.singleplayer_owner
+                            && let Some(owner) = host
+                                .hub
+                                .singleplayer_owner
+                                .or_else(|| Some(horizon_protocol::crypto::offline_uuid("Player")))
                             && let Some(conn) = host
                                 .hub
                                 .guests

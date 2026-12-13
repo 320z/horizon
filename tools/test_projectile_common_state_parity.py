@@ -303,22 +303,22 @@ def groups():
     # saturation applies once (a no-op on the cow) and never lands as a timed
     # effect, while speed beside it lands timed as usual.
     splash = [*setup(*floor, '/kill @e[type=minecraft:cow]',
-                     '/kill @e[type=minecraft:thrown_potion]',
+                     '/kill @e[type=minecraft:splash_potion]',
                      '/summon minecraft:cow 12.5 234 8.5 {NoAI:1b,Silent:1b,Tags:["splash_cow"]}'),
-              cmd('/summon minecraft:thrown_potion 12.5 237 8.5 {Motion:[0d,-0.55d,0d],'
+              cmd('/summon minecraft:splash_potion 12.5 237 8.5 {Motion:[0d,-0.55d,0d],'
                   'Item:{id:"minecraft:splash_potion",count:1,components:{"minecraft:potion_contents":'
                   '{custom_effects:[{id:"minecraft:saturation",duration:600,amplifier:0},'
                   '{id:"minecraft:speed",duration:600,amplifier:0}]}}}}', False),
-              cmd('/data get entity @e[type=minecraft:thrown_potion,limit=1] Item'),
+              cmd('/data get entity @e[type=minecraft:splash_potion,limit=1] Item'),
               {'op': 'tick', 'n': 4},
-              cmd('/execute unless entity @e[type=minecraft:thrown_potion]', expect_result=1),
+              cmd('/execute unless entity @e[type=minecraft:splash_potion]', expect_result=1),
               cmd('/execute if data entity @e[type=minecraft:cow,tag=splash_cow,limit=1] '
                   'ActiveEffects[{id:"minecraft:speed"}]', expect_result=1),
               cmd('/execute unless data entity @e[type=minecraft:cow,tag=splash_cow,limit=1] '
                   'ActiveEffects[{id:"minecraft:saturation"}]', expect_result=1),
               cmd('/data get entity @e[type=minecraft:cow,tag=splash_cow,limit=1] ActiveEffects')]
     splash += setup('/kill @e[type=minecraft:cow]',
-                    '/kill @e[type=minecraft:thrown_potion]', *unfill)
+                    '/kill @e[type=minecraft:splash_potion]', *unfill)
 
     # ThrownEnderpearl: a pearl still on a portal cooldown leaves
     # setPortalCooldown() on its owner; one without leaves the owner alone.
