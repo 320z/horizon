@@ -5,13 +5,14 @@
 use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 
-/// The first seed whose level random opens with a roll satisfying `opens`.
+/// The first seed whose opening draws from `template` (a projectile's own
+/// random, the stream both hatch rolls read) satisfy `opens`.
 fn seed_opening_with(
-    game: &Game<'_>,
-    opens: impl Fn(&mut horizon_core::random::LevelRandom) -> bool,
+    template: &horizon_core::random::EntityRandom,
+    opens: impl Fn(&mut horizon_core::random::EntityRandom) -> bool,
 ) -> i64 {
     for seed in 0..10_000i64 {
-        let mut probe = game.world.random.clone();
+        let mut probe = template.clone();
         probe.set_seed(seed);
         if opens(&mut probe) {
             return seed;
@@ -26,11 +27,11 @@ fn seed_opening_with(
 #[ignore = "daily"]
 fn an_egg_chick_faces_the_way_the_egg_flew() {
     with_game(|game| {
-        let seed = seed_opening_with(game, |r| {
+        let mut egg = Projectile::new(ProjectileKind::Egg, Vec3::new(6.0, 75.0, 6.0), None);
+        let seed = seed_opening_with(&egg.random.0, |r| {
             r.next_int_bound(8).unwrap_or(1) == 0 && r.next_int_bound(32).unwrap_or(0) != 0
         });
-        game.world.random.set_seed(seed);
-        let mut egg = Projectile::new(ProjectileKind::Egg, Vec3::new(6.0, 75.0, 6.0), None);
+        egg.random.0.set_seed(seed);
         egg.yaw = 123.0;
         egg.previous_yaw = 123.0;
         game.projectile_hit(
@@ -67,13 +68,18 @@ fn a_pearl_endermite_snaps_to_the_throwers_rotation() {
         game.yaw = -42.5;
         game.pitch = 33.0;
         game.ui.difficulty = 2;
-        let seed = seed_opening_with(game, |r| r.next_float() < 0.05);
-        game.world.random.set_seed(seed);
         let mut pearl = Projectile::new(
             ProjectileKind::EnderPearl,
             Vec3::new(6.0, 75.0, 6.0),
             Some(Who::Player),
         );
+        // The mite roll reads the pearl's own random after the 32-particle
+        // burst draws on it, so the probe replays that burst first.
+        let seed = seed_opening_with(&pearl.random.0, |r| {
+            super::super::remote_projectiles::ender_pearl_sparks(Vec3::ZERO, r);
+            r.next_float() < 0.05
+        });
+        pearl.random.0.set_seed(seed);
         pearl.previous = Vec3::new(6.0, 75.0, 6.0);
         game.projectile_hit(
             &pearl,

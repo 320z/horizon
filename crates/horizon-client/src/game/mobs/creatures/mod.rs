@@ -6355,9 +6355,11 @@ impl Game<'_> {
                     // ThrownEgg.onHitEntity: the same 0 damage.
                     self.hurt_vehicle(p, id, 0.0);
                 }
-                // ThrownEgg.onHit: 1/8 chance of a chick, 1/32 of four.
-                if self.world.random.next_int_bound(8).unwrap_or(1) == 0 {
-                    let n = if self.world.random.next_int_bound(32).unwrap_or(1) == 0 {
+                // ThrownEgg.onHit: 1/8 chance of a chick, 1/32 of four, both
+                // rolls on the egg's own random (`this.random`), not the level's.
+                let mut egg_random = p.random.0.clone();
+                if egg_random.next_int_bound(8).unwrap_or(1) == 0 {
+                    let n = if egg_random.next_int_bound(32).unwrap_or(1) == 0 {
                         4
                     } else {
                         1
@@ -6468,8 +6470,10 @@ impl Game<'_> {
                 });
                 if p.owner == Some(Who::Player) && taken && !cancel {
                     // ThrownEnderpearl: 5% endermite where the player was
-                    // (when monsters spawn), teleport, 5 damage.
-                    if self.world.random.next_float() < 0.05
+                    // (when monsters spawn), teleport, 5 damage. The roll is
+                    // the pearl's own random after the particle burst above
+                    // (`this.random.nextFloat()`), not the level's.
+                    if random.next_float() < 0.05
                         && self
                             .ui
                             .rules
