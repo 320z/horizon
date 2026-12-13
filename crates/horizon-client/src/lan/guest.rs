@@ -3794,6 +3794,72 @@ mod tests {
         assert!(!g.within_block_range([11, 64, 0], 1.0));
     }
 
+    /// The `reach` cases of tools/test_special_attack_parity.py: the guest
+    /// check against vanilla `Player.isWithinBlockInteractionRange`, one
+    /// `reach <bool>` row per case. Only the harness's run of this binary
+    /// (its env var set) reaches this; without it, it does nothing.
+    #[test]
+    #[ignore = "needs prepared resources and HORIZON_REACH_CASES=INPUT,OUTPUT"]
+    fn reach_cases_without_world_startup() {
+        let Some(spec) = std::env::var_os("HORIZON_REACH_CASES") else {
+            return;
+        };
+        let spec = spec.to_string_lossy();
+        let (input, output) = spec
+            .split_once(',')
+            .expect("HORIZON_REACH_CASES=INPUT,OUTPUT");
+        let text = std::fs::read_to_string(input).expect("reach cases input");
+        let Some((_assets, resources)) = resources() else {
+            panic!("prepared resources required for reach cases");
+        };
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let case: serde_json::Value = serde_json::from_str(line).expect("reach case json");
+            let Some(op) = case.get("reach") else {
+                continue;
+            };
+            let pos = &op["player"];
+            let at = [
+                pos[0].as_f64().unwrap(),
+                pos[1].as_f64().unwrap(),
+                pos[2].as_f64().unwrap(),
+            ];
+            let mut g = guest_at(at);
+            let creative = op["creative"].as_bool().unwrap_or(false);
+            if creative {
+                g.game_mode = CREATIVE;
+            }
+            if op["body"].as_bool().unwrap_or(true) {
+                let mut m = PlayerMotion::new(&resources, Vec3::new(at[0], at[1], at[2])).unwrap();
+                if let Some(base) = op["base"].as_f64() {
+                    set_base(&mut m, "minecraft:block_interaction_range", base);
+                }
+                if creative {
+                    m.set_modifier(
+                        "minecraft:block_interaction_range",
+                        "minecraft:creative_mode_block_range",
+                        0.5,
+                        "add_value",
+                        true,
+                    )
+                    .unwrap();
+                }
+                g.motion = Some(Box::new(m));
+            }
+            let target = &op["pos"];
+            let t = [
+                target[0].as_i64().unwrap() as i32,
+                target[1].as_i64().unwrap() as i32,
+                target[2].as_i64().unwrap() as i32,
+            ];
+            rows.push(format!(
+                "reach {}",
+                g.within_block_range(t, op["buffer"].as_f64().unwrap_or(0.0))
+            ));
+        }
+        std::fs::write(output, rows.join("\n") + "\n").unwrap();
+    }
+
     /// A shulker box's `minecraft:container` crosses to a guest, so its
     /// tooltip can list the items it holds (#2979).
     #[test]

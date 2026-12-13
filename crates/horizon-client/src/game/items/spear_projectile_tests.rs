@@ -137,6 +137,55 @@ fn a_jab_deflects_a_wind_charge() {
     assert!(!p.left_owner, "not into the one who turned it");
 }
 
+/// A jab at a wind charge still in its first five ticks: it refuses the
+/// turn, so the stab falls through to the pushes `causeExtraKnockback`
+/// gives a non-living target, and the tail's exhaustion still lands
+/// (`stabAttack`'s `causeFoodExhaustion` on the `dealsKnockback` path,
+/// where a successful deflect returns before it).
+#[test]
+#[ignore = "daily"]
+fn a_jab_at_a_fresh_wind_charge_pushes_it_and_costs_exhaustion() {
+    let mut game = game(false);
+    game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_spear", 1));
+    let mut charge = Projectile::new(
+        ProjectileKind::WindCharge,
+        Vec3::new(0.5, 65.0, 3.5),
+        Some(Who::Mob(7)),
+    );
+    charge.velocity = Vec3::new(0.0, 0.0, -1.5);
+    // Still inside `WindCharge.noDeflectTicks`.
+    charge.no_deflect_ticks = 5;
+    charge.id = game.take_entity_id();
+    game.creatures.projectiles.push(charge);
+    let area = game.creatures.projectiles[0].bounds();
+    aim_at_box(&mut game, area);
+    game.player.as_mut().unwrap().velocity = Vec3::new(0.2, 0.0, 0.1);
+    assert!(game.jab().is_some(), "the jab happened");
+    let p = &game.creatures.projectiles[0];
+    assert_eq!(p.owner, Some(Who::Mob(7)), "the fresh charge kept its owner");
+    assert!(
+        (p.velocity.z + 1.1).abs() < 1e-6,
+        "pushed 0.4 along the view: {:?}",
+        p.velocity
+    );
+    assert!(
+        (p.velocity.y - 0.1).abs() < 1e-6,
+        "pushed up 0.1: {:?}",
+        p.velocity
+    );
+    let player = game.player.as_ref().unwrap();
+    assert!(
+        (player.health.food.exhaustion - 0.1).abs() < 1e-9,
+        "the tail's exhaustion: {}",
+        player.health.food.exhaustion
+    );
+    assert!(
+        (player.velocity.x - 0.12).abs() < 1e-9,
+        "the attacker was cut to 0.6: {:?}",
+        player.velocity
+    );
+}
+
 /// A running charge (`KineticWeapon.damageEntities`) meets a ghast's
 /// fireball within its knockback window: the stab deflects it the same way.
 #[test]

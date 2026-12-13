@@ -340,8 +340,11 @@ impl Game<'_> {
     /// the view (`deflectProjectile`) and the stab is spent on it alone. One
     /// that refuses the turn (a wind charge in its first five ticks) takes
     /// the pushes instead (`causeExtraKnockback`'s push branch, and the
-    /// attacker's own slowdown with each). True when the stab affected it.
-    fn stab_projectile(&mut self, index: usize, deals_knockback: bool) -> bool {
+    /// attacker's own slowdown with each), and the stab's tail still runs:
+    /// with no living target there is no wear, stats or damage indicator
+    /// (`itemAttackInteraction`/`damageStatsAndHearts` are living-gated),
+    /// but the exhaustion does. True when the stab affected it.
+    pub(super) fn stab_projectile(&mut self, index: usize, deals_knockback: bool) -> bool {
         if !deals_knockback {
             return false;
         }
@@ -386,11 +389,17 @@ impl Game<'_> {
                 self.special_attack_slowdown(amount);
             }
         }
+        // The stabAttack tail on the dealsKnockback path: the exhaustion.
+        if let Some(p) = self.player.as_mut()
+            && !self.creative
+        {
+            p.cause_food_exhaustion(0.1);
+        }
         true
     }
 
     /// `Player.stabAttack` on the mob at `index`: whether it was affected.
-    fn stab_mob(
+    pub(super) fn stab_mob(
         &mut self,
         index: usize,
         base_damage: f32,
