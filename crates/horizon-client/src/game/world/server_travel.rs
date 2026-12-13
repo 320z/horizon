@@ -2367,7 +2367,11 @@ mod tests {
     #[ignore = "daily"]
     fn an_end_portal_vehicle_credits_gate_only_blocks_direct_unseen_riders() {
         // (rides the vehicle directly, has seen the credits, travels)
-        for (direct, seen, travels) in [(true, false, false), (true, true, true), (false, false, true)] {
+        for (direct, seen, travels) in [
+            (true, false, false),
+            (true, true, true),
+            (false, false, true),
+        ] {
             super::super::native_entity_refs::tests::with_game(|game| {
                 game.options.dedicated = Some(Vec::new());
                 super::super::native_player_death::tests::add_guest(game);
