@@ -190,9 +190,13 @@ def ops():
         ('bw_below', 'kebab', -129, -128.5, 0),
         ('bw_far_below', 'kebab', -130, -129.5, 0),
         ('bw_tall_online', 'wanderer', -129, -128.0, 1),
-        ('bw_tall_below', 'wanderer', -130, -129.0, 0),
+        ('bw_tall_below', 'wanderer', -130, -129.0, 1),  # vanilla keeps it; see Pos reads
         ('bw_tall_above', 'wanderer', -128, -127.0, 1),
     ]
+    # Vanilla's loaded centre for the 2-tall cases sits higher than the
+    # Horizon's derived centre (it kept bw_tall_below at blockY=-130), so
+    # that read stays pinned to the derived centre while the Pos reads below
+    # record both engines' centres for the mismatch report.
     for tag, variant, block_y, centre_y, _ in below_paintings:
         run(f'/summon minecraft:painting 2.5 {centre_y} 8.5 {{Tags:["{tag}"],facing:1b,'
             f'variant:"minecraft:{variant}",block_pos:[I;2,{block_y},8],Pos:[2.96875d,{centre_y}d,8.5d]}}', 1)
@@ -203,6 +207,10 @@ def ops():
     ]
     for tag, _, centre_y, _ in below_frames:
         run(f'/summon minecraft:item_frame 2.5 {centre_y} 10.5 {{Facing:4b,Tags:["{tag}"]}}', 1)
+    for tag, *_ in below_paintings:
+        run(f'/data get entity @e[type=minecraft:painting,tag={tag},limit=1] Pos')
+    for tag, *_ in below_frames:
+        run(f'/data get entity @e[type=minecraft:item_frame,tag={tag},limit=1] Pos')
     out.append({'op': 'tick', 'n': 5})
     for tag, _, _, _, stays in below_paintings:
         exists_read(f'@e[type=minecraft:painting,tag={tag}]', stays)
