@@ -16,6 +16,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.item.ItemModelResolver;
 import net.minecraft.client.tutorial.Tutorial;
 import net.minecraft.core.*;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.resources.Identifier;
@@ -29,6 +30,7 @@ import net.minecraft.world.entity.player.*;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.PiercingWeapon;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -137,8 +139,8 @@ public final class VanillaFirstPersonOracle {
             super(null);
         }
 
-        // No vanilla item model turns hand_animation_on_swap off, and only
-        // spears (not scripted here) scale the swap animation.
+        // No vanilla item model turns hand_animation_on_swap off; the swap
+        // animation's scale is scripted 1.0 here (spears included).
         @Override public boolean shouldPlaySwapAnimation(ItemStack stack) { return true; }
         @Override public float swapAnimationScale(ItemStack stack) { return 1.0F; }
     }
@@ -181,6 +183,21 @@ public final class VanillaFirstPersonOracle {
         }
         @Override public void releaseUsingItem(Player player) { events.add("release"); }
 
+        // piercingAttack's observable client effects (onAttack's ticker
+        // reset and the swing); its STAB packet, sound and lunge are
+        // absorbed like the other packets and level effects here.
+        @Override public void piercingAttack(SwingAnimation animation, PiercingWeapon weapon) {
+            events.add("piercing " + animation.duration());
+            try {
+                var mc = field(MultiPlayerGameMode.class, "minecraft").get(this);
+                var player = (LocalPlayer) field(Minecraft.class, "player").get(mc);
+                player.onAttack();
+                player.swing(InteractionHand.MAIN_HAND, animation, false);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
         InteractionResult scripted(String kind, Player player, InteractionHand hand) {
             String name = step.getAsJsonObject("uses").get(kind).getAsString();
             events.add("use " + kind + " " + hand(hand) + " " + name);
@@ -203,7 +220,19 @@ public final class VanillaFirstPersonOracle {
             return ItemStack.EMPTY;
         }
         var a = e.getAsJsonArray();
-        return new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.parse(a.get(0).getAsString())), a.get(1).getAsInt());
+        var stack = new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.parse(a.get(0).getAsString())), a.get(1).getAsInt());
+        // An optional third element patches the PIERCING_WEAPON component:
+        // "piercing" puts a silent one on, "-piercing" takes the item's
+        // default off.
+        if (a.size() > 2) {
+            if (a.get(2).getAsString().equals("piercing")) {
+                stack.set(DataComponents.PIERCING_WEAPON,
+                    new PiercingWeapon(false, false, Optional.empty(), Optional.empty()));
+            } else {
+                stack.remove(DataComponents.PIERCING_WEAPON);
+            }
+        }
+        return stack;
     }
 
     /** LivingEntity.collectEquipmentChanges for the main hand: the item's attribute modifiers. */
