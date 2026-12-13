@@ -351,8 +351,16 @@ def groups():
                       cmd('/data get entity @s PortalCooldown', expect_result=0),
                       {'op': 'tick', 'n': 1},
                       cmd('/execute unless entity @e[type=minecraft:ender_pearl]', expect_result=1),
-                      cmd('/data get entity @s PortalCooldown')]
-    pearl_cooldown += setup('/kill @e[type=minecraft:ender_pearl]',
+                      # The hit tick's own decrement may land before this
+                      # read (guest turns run after the world tick here,
+                      # the player's tick before the pearl's in vanilla):
+                      # the transferred delay is 10, readback 9..10.
+                      *setup('/scoreboard objectives add pearl_cd dummy',
+                             '/execute store result score cd pearl_cd '
+                             'run data get entity @s PortalCooldown'),
+                      cmd('/execute if score cd pearl_cd matches 9..10', expect_result=1)]
+    pearl_cooldown += setup('/scoreboard objectives remove pearl_cd',
+                            '/kill @e[type=minecraft:ender_pearl]',
                             '/kill @e[type=minecraft:endermite]', '/clear @s', *unfill)
 
     # ThrownEnderpearl: the 5% endermite snaps to its owner. Randoms are
