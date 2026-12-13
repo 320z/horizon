@@ -168,7 +168,8 @@ impl Game<'_> {
         if changed && was_spectator && mode != GameMode::Spectator {
             // `ServerPlayer.setGameMode` leaving spectator: the worn armor's
             // location-changed effects run now, not at the next move or
-            // landing (`location_changed_effects` takes this flag).
+            // landing (the guest tick takes this flag once and runs both the
+            // disk and Soul Speed paths with it).
             self.force_location_effects = true;
         }
         // ServerPlayerGameMode.changeGameModeForPlayer: a player left flying

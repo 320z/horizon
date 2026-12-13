@@ -3,3 +3,4 @@ horizon-client game::mob_location_effects_tests::frost_walker_boots_freeze_the_w
 horizon-client game::mob_location_effects_tests::soul_speed_boots_speed_a_zombie_on_soul_sand_until_they_come_off lib daily resources
 # Leaving spectator runs a player's worn armor location effects at once.
 horizon-client game::enchant_effects::tests::leaving_spectator_runs_the_worn_armor_location_effects_at_once lib daily resources
+horizon-client game::enchant_effects::tests::leaving_spectator_applies_soul_speed_at_once lib daily resources

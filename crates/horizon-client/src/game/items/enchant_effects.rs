@@ -1224,7 +1224,8 @@ impl Game<'_> {
     /// Soul Speed (`data/minecraft/enchantment/soul_speed.json`), the parts of
     /// `Enchantment.runLocationChangedEffects` and `tick` that file uses. The
     /// `location_changed` effects run when the player enters a new block, lands,
-    /// or its boots change:
+    /// its boots change, or it leaves spectator (`force`, taken once by the
+    /// caller for both location paths):
     /// - the speed and movement efficiency modifiers turn on over a soul speed
     ///   block (not flying, not riding) and stay on while airborne, then off
     ///   (`enchantment_active_check`);
@@ -1235,7 +1236,7 @@ impl Game<'_> {
     /// to the players around) and sometimes a sound. Runs for the window's own
     /// player and for each guest on the server (`guest_server_tick`); a remote
     /// client leaves it to its server.
-    pub(super) fn tick_soul_speed(&mut self) -> Option<([f64; 3], [f64; 3])> {
+    pub(super) fn tick_soul_speed(&mut self, force: bool) -> Option<([f64; 3], [f64; 3])> {
         const ID: &str = "minecraft:soul_speed";
         let player = self.player.as_mut()?;
         if player.client_side {
@@ -1258,7 +1259,7 @@ impl Game<'_> {
         let was_active = fx.applied_level;
         let mut active = was_active > 0 && !equipped;
         let mut wear = false;
-        if level > 0 && (changed_block || landed || equipped) {
+        if level > 0 && (force || changed_block || landed || equipped) {
             let riding = self.riding.is_some();
             let wanted = !riding && !flying && (on_soul || (active && !on_ground));
             active = wanted;
@@ -1322,9 +1323,15 @@ impl Game<'_> {
     /// `EnchantmentHelper.runLocationChangedEffects` for the worn armor of the
     /// player, run on the server once the player has moved: `LivingEntity.baseTick`
     /// runs it when the block position changed, `checkFallDamage` when it lands,
-    /// and `ServerPlayer.setGameMode` leaving spectator runs it at once.
+    /// and `ServerPlayer.setGameMode` leaving spectator runs it at once
+    /// (`force`, the same flag `tick_soul_speed` consumes with this run).
     /// `from` and `was_on_ground` are where and how the tick began.
-    pub(super) fn location_changed_effects(&mut self, from: [f64; 3], was_on_ground: bool) {
+    pub(super) fn location_changed_effects(
+        &mut self,
+        from: [f64; 3],
+        was_on_ground: bool,
+        force: bool,
+    ) {
         let Some(p) = self.player.as_ref() else {
             return;
         };
@@ -1336,8 +1343,7 @@ impl Game<'_> {
         let changed = armor_changes(&mut self.location_armor, &self.armor);
         // A spectator exit since the last run owes every worn piece a run,
         // in the same block and already on the ground included.
-        let forced = std::mem::take(&mut self.force_location_effects);
-        let moved = forced || cell(from) != cell(at) || (on_ground && !was_on_ground);
+        let moved = force || cell(from) != cell(at) || (on_ground && !was_on_ground);
         if !moved && !changed.iter().any(|c| *c) {
             return;
         }
@@ -1971,8 +1977,10 @@ mod tests {
         game.location_armor.clone_from(&game.armor);
         game.set_mode(GameMode::Spectator);
         game.set_mode(GameMode::Survival);
-        // Same cell, already on the ground.
-        game.location_changed_effects([8.5, 100.0, 8.5], true);
+        // Same cell, already on the ground. The flag is taken once, as the
+        // guest tick takes it for both location paths.
+        let force = std::mem::take(&mut game.force_location_effects);
+        game.location_changed_effects([8.5, 100.0, 8.5], true, force);
         // `replace_disk` around the feet, one block down: radius 4 at level 2.
         for (x, z) in [(8, 8), (5, 8), (8, 11)] {
             assert!(
@@ -1983,6 +1991,71 @@ mod tests {
             );
         }
         assert!(game.run_command("execute if block 2 99 8 minecraft:water"));
+    }
+
+    /// The same spectator-exit run re-applies Soul Speed's `location_changed`
+    /// attributes at once: a player already on the ground in the same cell,
+    /// over soul sand, gains the modifier with no move or landing to run the
+    /// effects on.
+    #[test]
+    #[ignore = "daily"]
+    fn leaving_spectator_applies_soul_speed_at_once() {
+        use horizon_client::chunk::Chunk;
+        use horizon_client::command::args::GameMode;
+        use horizon_client::motion::PlayerMotion;
+        use std::sync::Arc;
+        let mut resources = None;
+        let mut game = crate::game::native_machines::tests::server_game(&mut resources);
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        game.block_ticks
+            .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
+            .unwrap();
+        assert!(game.run_command("fill 0 99 0 15 99 15 minecraft:soul_sand"));
+        let mut player = PlayerMotion::new(game.motion, Vec3::new(8.5, 100.0, 8.5)).unwrap();
+        player.ground.on_ground = true;
+        game.player = Some(player);
+        let mut boots = ItemStack::new("minecraft:iron_boots", 1);
+        boots.data_mut().enchantments = vec![("minecraft:soul_speed".into(), 1)];
+        game.armor[3] = Some(boots);
+        // Settle the bookkeeping off soul sand: block and boots level seen,
+        // no modifier on (the motion tick finding soul sand underfoot is
+        // what the next ticks would read, and is set directly here).
+        let _ = game.tick_soul_speed(false);
+        let walking = game
+            .player
+            .as_ref()
+            .unwrap()
+            .attribute("minecraft:movement_speed")
+            .unwrap();
+        game.player
+            .as_mut()
+            .unwrap()
+            .location_effects
+            .on_soul_speed_block = true;
+        game.set_mode(GameMode::Spectator);
+        game.set_mode(GameMode::Survival);
+        // Same cell, already on the ground: only the spectator-exit run
+        // (taken once, for both location paths as the guest tick does) turns
+        // the modifier on.
+        let force = std::mem::take(&mut game.force_location_effects);
+        game.location_changed_effects([8.5, 100.0, 8.5], true, force);
+        let _ = game.tick_soul_speed(force);
+        let sped = game
+            .player
+            .as_ref()
+            .unwrap()
+            .attribute("minecraft:movement_speed")
+            .unwrap();
+        // Soul Speed I: `movement_speed` + 0.0405 (`add_value`).
+        assert!(
+            (sped - (walking + 0.0405)).abs() < 1e-9,
+            "movement speed {sped}, {} expected",
+            walking + 0.0405
+        );
     }
 
     /// arismoko/horizon#4094: `BLOCK_BREAK_SPEED` is a multiplier on the destroy speed.
