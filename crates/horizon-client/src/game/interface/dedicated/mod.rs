@@ -2503,6 +2503,10 @@ impl Game<'_> {
         let deadline = Instant::now() + Duration::from_secs(600);
         if self.is_dedicated_server() {
             if self.level.spawn.is_none() {
+                // `setInitialSpawn`'s `PREPARE_GLOBAL_SPAWN` start, as
+                // `LoggingLevelLoadListener` logs it (a dedicated server has
+                // no load view to hear the stage).
+                log("INFO", "Selecting global world spawn...");
                 let [x, y, z] = loop {
                     if self.stopped_by_a_crash() {
                         return Err("a worker panicked while the world was loading".into());
