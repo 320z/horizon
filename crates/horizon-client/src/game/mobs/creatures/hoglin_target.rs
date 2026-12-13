@@ -37,8 +37,11 @@ impl Game<'_> {
         // the nearest target is the current one and the target itself does
         // not change. A changed target erases it only once the target
         // change itself is accepted, as a cancelled proposal leaves the
-        // walk alone.
-        if Some(target) == current {
+        // walk alone. `Who::Player` is a tag, not an identity: the same
+        // tag bound to a different connection is a changed target.
+        let unchanged = Some(target) == current
+            && (!matches!(target, Who::Player) || player == current_player);
+        if unchanged {
             if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {
                 horizon_client::mobs::piglin::forget_breed_target(m);
             }
