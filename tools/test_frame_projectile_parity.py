@@ -15,8 +15,8 @@ player's arrow passes `isInvulnerableToBase` and takes the item out), a pig-owne
 frames with `mobGriefing` off (the item comes out, the frame itself stays), and small primed-TNT blasts against the
 invulnerable frame and an invulnerable painting (ownerless refused, the creative player's breaks). Last, paintings
 and frames summoned around the below-world line (`getMinY() - 64` = -128 overworld): on and above the line they stay,
-below it `Entity.checkBelowWorld` discards them silently, painting height included (a 2-tall painting whose centre
-is below the line goes even though its top is above it).
+below it `Entity.checkBelowWorld` discards them silently, painting height included (the 2-tall cases straddle the
+line by centre, not by edge).
 
     test_frame_projectile_parity.py [--binary PATH] [--allow-gaps] [--reference-only]
 """
@@ -169,9 +169,9 @@ def ops():
     drop_read(4, 'item_frame', wide=True)
 
     # The painting hangs on the west face of the wall at z=13 (own block 7,
-    # facing west), a 1x1 kebab centred at y=211.
-    run('/summon minecraft:painting 7.5 211.0 13.5 {Tags:["f_invuln_painting"],facing:1b,'
-        'variant:"minecraft:kebab",block_pos:[I;7,210,13],Pos:[7.96875d,211.0d,13.5d],Invulnerable:1b}', 1)
+    # facing west), a 1x1 kebab centred at y=210.5.
+    run('/summon minecraft:painting 7.5 210.5 13.5 {Tags:["f_invuln_painting"],facing:1b,'
+        'variant:"minecraft:kebab",block_pos:[I;7,210,13],Pos:[7.96875d,210.5d,13.5d],Invulnerable:1b}', 1)
     blast(13, 'b_painting')
     exists_read('@e[type=minecraft:painting,tag=f_invuln_painting]')
     drop_read(13, 'painting', wide=True)
@@ -181,15 +181,17 @@ def ops():
 
     # Below the world: `Entity.checkBelowWorld` discards at centre y < -128
     # (-64 - 64), silently, before the 100-tick survival check. Painting
-    # centres are blockY+1 (1-tall) or blockY+0.5 (2-tall wanderer); frame
+    # centres are blockY+0.5 (1-tall kebab) or blockY+1 (2-tall wanderer, on
+    # the line at blockY=-129); the summon Pos matches that centre. Frame
     # centres are blockY+0.5. Read presence only, after a few ticks.
     # (tag, variant, blockY, centreY, stays)
     below_paintings = [
-        ('bw_above', 'kebab', -128, -127.0, 1),
-        ('bw_online', 'kebab', -129, -128.0, 1),
-        ('bw_below', 'kebab', -130, -129.0, 0),
-        ('bw_tall_below', 'wanderer', -129, -128.5, 0),
-        ('bw_tall_above', 'wanderer', -128, -127.5, 1),
+        ('bw_above', 'kebab', -128, -127.5, 1),
+        ('bw_below', 'kebab', -129, -128.5, 0),
+        ('bw_far_below', 'kebab', -130, -129.5, 0),
+        ('bw_tall_online', 'wanderer', -129, -128.0, 1),
+        ('bw_tall_below', 'wanderer', -130, -129.0, 0),
+        ('bw_tall_above', 'wanderer', -128, -127.0, 1),
     ]
     for tag, variant, block_y, centre_y, _ in below_paintings:
         run(f'/summon minecraft:painting 2.5 {centre_y} 8.5 {{Tags:["{tag}"],facing:1b,'
