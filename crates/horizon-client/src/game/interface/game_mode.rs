@@ -148,6 +148,12 @@ impl Game<'_> {
                 p.flying = true;
                 p.spectator = true;
             }
+            if changed && !was_spectator {
+                // `ServerPlayer.setGameMode(SPECTATOR)`: a spectator keeps no
+                // parrot on its shoulder. The guest tick reaches the same
+                // removal a tick later; the local player has no such tick.
+                self.remove_entities_on_shoulder();
+            }
         } else if let Some(p) = self.player.as_mut() {
             p.spectator = false;
             if was_spectator {
@@ -158,6 +164,12 @@ impl Game<'_> {
             } else if was_spectator {
                 p.flying = true;
             }
+        }
+        if changed && was_spectator && mode != GameMode::Spectator {
+            // `ServerPlayer.setGameMode` leaving spectator: the worn armor's
+            // location-changed effects run now, not at the next move or
+            // landing (`location_changed_effects` takes this flag).
+            self.force_location_effects = true;
         }
         // ServerPlayerGameMode.changeGameModeForPlayer: a player left flying
         // by the change lands when the ground is within a block.

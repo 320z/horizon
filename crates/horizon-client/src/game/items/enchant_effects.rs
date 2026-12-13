@@ -1264,7 +1264,8 @@ impl Game<'_> {
     }
     /// `EnchantmentHelper.runLocationChangedEffects` for the worn armor of the
     /// player, run on the server once the player has moved: `LivingEntity.baseTick`
-    /// runs it when the block position changed, `checkFallDamage` when it lands.
+    /// runs it when the block position changed, `checkFallDamage` when it lands,
+    /// and `ServerPlayer.setGameMode` leaving spectator runs it at once.
     /// `from` and `was_on_ground` are where and how the tick began.
     pub(super) fn location_changed_effects(&mut self, from: [f64; 3], was_on_ground: bool) {
         let Some(p) = self.player.as_ref() else {
@@ -1276,7 +1277,10 @@ impl Game<'_> {
         // LivingEntity.collectEquipmentChanges: newly worn armor runs its
         // location_changed effects at once, even when standing still.
         let changed = armor_changes(&mut self.location_armor, &self.armor);
-        let moved = cell(from) != cell(at) || (on_ground && !was_on_ground);
+        // A spectator exit since the last run owes every worn piece a run,
+        // in the same block and already on the ground included.
+        let forced = std::mem::take(&mut self.force_location_effects);
+        let moved = forced || cell(from) != cell(at) || (on_ground && !was_on_ground);
         if !moved && !changed.iter().any(|c| *c) {
             return;
         }
@@ -1876,6 +1880,51 @@ mod tests {
             game.wear_boots(1);
             assert!(game.armor[3].is_none());
         });
+    }
+
+    /// `ServerPlayer.setGameMode` leaving spectator runs the worn armor's
+    /// location-changed effects at once: a player already on the ground in
+    /// the same block still gets its Frost Walker disk, with no move or
+    /// landing to run them on.
+    #[test]
+    #[ignore = "daily"]
+    fn leaving_spectator_runs_the_worn_armor_location_effects_at_once() {
+        use horizon_client::chunk::Chunk;
+        use horizon_client::command::args::GameMode;
+        use horizon_client::motion::PlayerMotion;
+        use std::sync::Arc;
+        let mut game = crate::game::native_machines::tests::server_game();
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        game.block_ticks
+            .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
+            .unwrap();
+        assert!(game.run_command("fill 0 99 0 15 99 15 minecraft:water"));
+        let mut player = PlayerMotion::new(game.motion, Vec3::new(8.5, 100.0, 8.5)).unwrap();
+        player.ground.on_ground = true;
+        game.player = Some(player);
+        let mut boots = ItemStack::new("minecraft:iron_boots", 1);
+        boots.data_mut().enchantments = vec![("minecraft:frost_walker".into(), 2)];
+        game.armor[3] = Some(boots);
+        // The equipment snapshot has settled: no worn piece is newly worn.
+        game.location_armor.clone_from(&game.armor);
+        game.set_mode(GameMode::Spectator);
+        game.set_mode(GameMode::Survival);
+        // Same cell, already on the ground.
+        game.location_changed_effects([8.5, 100.0, 8.5], true);
+        // `replace_disk` around the feet, one block down: radius 4 at level 2.
+        for (x, z) in [(8, 8), (5, 8), (8, 11)] {
+            assert!(
+                game.run_command(&format!(
+                    "execute if block {x} 99 {z} minecraft:frosted_ice"
+                )),
+                "frosted ice at {x} 99 {z}"
+            );
+        }
+        assert!(game.run_command("execute if block 2 99 8 minecraft:water"));
     }
 
     /// arismoko/horizon#4094: `BLOCK_BREAK_SPEED` is a multiplier on the destroy speed.

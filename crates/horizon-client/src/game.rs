@@ -1594,6 +1594,10 @@ struct Game<'a> {
     armor_stands: horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>,
     /// Worn armor as of the last equipment check (frost walker).
     location_armor: [Option<ItemStack>; 4],
+    /// Leaving spectator runs the worn armor's location-changed effects at
+    /// once (`ServerPlayer.setGameMode`), even in the same block on the
+    /// ground; swapped with each guest like `location_armor`.
+    force_location_effects: bool,
     /// `Cushion` decoration entities (game/entities/cushions.rs).
     cushions: horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>,
     /// Entities of types Horizon does not simulate.
@@ -11822,6 +11826,7 @@ impl<'a> Game<'a> {
             glow_map_frame_model: prepared.glow_map_frame_model,
             armor_stands: Default::default(),
             location_armor: Default::default(),
+            force_location_effects: false,
             cushions: Default::default(),
             others: Default::default(),
             armor_stand_assets: prepared.armor_stand_assets,

@@ -485,6 +485,9 @@ pub struct Guest {
     /// Armor as of this player's last `collectEquipmentChanges` look; swapped
     /// with `armor` so each player compares against their own snapshot.
     pub location_armor: [Option<ItemStack>; 4],
+    /// A spectator exit owes the worn armor one location-changed run
+    /// (`Game::force_location_effects`); swapped the same way.
+    pub force_location_effects: bool,
     pub offhand: Option<ItemStack>,
     /// `EquipmentSlot.BODY` and `SADDLE`, kept and saved like `Game::equipment`.
     pub equipment: horizon_items::equipment::Equipment,
@@ -969,6 +972,7 @@ impl Guest {
             inventory: vec![None; 36],
             armor: [None, None, None, None],
             location_armor: [None, None, None, None],
+            force_location_effects: false,
             offhand: None,
             equipment: Default::default(),
             equipment_cache: Default::default(),
