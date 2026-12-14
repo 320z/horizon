@@ -190,6 +190,78 @@ fn a_loaded_text_display_resolves_its_saved_text_once() {
     for want in ["1|2", "Pig", "42!"] {
         assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
     }
+    // The pictured display is the newest text display summoned after `known`.
+    let newest_display = |game: &Game, known: &[u32]| {
+        game.others
+            .iter()
+            .filter(|o| o.kind == "minecraft:text_display" && !known.contains(&o.id))
+            .map(|o| o.id)
+            .next()
+            .expect("the newest display")
+    };
+    let known_ids = |game: &Game| game.others.iter().map(|o| o.id).collect::<Vec<_>>();
+    let kept_text = |game: &Game, id: u32| {
+        horizon_client::scoreboard::tag_to_json(
+            game.persist
+                .raw
+                .get(&id)
+                .expect("the kept compound")
+                .get("text")
+                .expect("the saved text"),
+        )
+    };
+    // The original object's style wins over the resolved piece's own
+    // (`withStyle` is `original.applyTo(resolved)`): a blue interpreted
+    // part over a red stored component keeps the text, in blue.
+    let known = known_ids(&game);
+    for line in [
+        r#"data merge storage test:displaytest {styled:{text:"42",color:"red"}}"#,
+        r#"summon minecraft:text_display 6.5 200.0 0.5 {text:'{"nbt":"styled","storage":"test:displaytest","interpret":true,"color":"blue"}'}"#,
+    ] {
+        assert!(game.run_command(line), "{line}");
+    }
+    let styled = kept_text(&game, newest_display(&game, &known));
+    assert_eq!(styled.get("text").and_then(|v| v.as_str()), Some("42"), "{styled}");
+    assert_eq!(
+        styled.get("color").and_then(|v| v.as_str()),
+        Some("blue"),
+        "{styled}"
+    );
+    // A score name matching several entities fails the whole resolution:
+    // `TextDisplay.readAdditionalSaveData` catches it and leaves the text
+    // at its empty default, with no unresolved score left in the compound.
+    let known = known_ids(&game);
+    assert!(game.run_command(
+        r#"summon minecraft:text_display 0.5 200.0 0.5 {text:'{"score":{"name":"@e[type=minecraft:pig]","objective":"pts"}}'}"#
+    ));
+    let failed = kept_text(&game, newest_display(&game, &known));
+    assert_eq!(
+        horizon_client::scoreboard::comp_text(&failed).plain(),
+        "",
+        "{failed}"
+    );
+    assert_eq!(failed.get("score"), None, "{failed}");
+    // `/data merge entity` loads through `Entity.load` too, so the merged
+    // display's new text resolves against itself like a loaded one's.
+    assert!(game.run_command(
+        r#"summon minecraft:text_display 100.5 200.0 0.5 {text:'{"text":"plain"}'}"#
+    ));
+    assert!(game.run_command(
+        r#"data merge entity @e[type=minecraft:text_display,sort=furthest,limit=1] {text:'{"score":{"name":"Holder","objective":"pts"}}'}"#
+    ));
+    let merged = game
+        .others
+        .iter()
+        .find(|o| o.kind == "minecraft:text_display" && o.position.x == 100.5)
+        .expect("the merged display");
+    let merged_text = game
+        .persist
+        .raw
+        .get(&merged.id)
+        .expect("the kept compound")
+        .get("text")
+        .expect("the saved text");
+    assert_eq!(plain(merged_text), "5");
 }
 
 #[test]

@@ -78,6 +78,21 @@ fn default_separator() -> Text {
     Text::literal(", ").with_color(horizon_client::text::GRAY)
 }
 
+/// The style fields of a component object, as `Style`'s codec writes them.
+const STYLE_KEYS: &[&str] = &[
+    "color",
+    "shadow_color",
+    "bold",
+    "italic",
+    "underlined",
+    "strikethrough",
+    "obfuscated",
+    "click_event",
+    "hover_event",
+    "insertion",
+    "font",
+];
+
 /// A resolved contents result as one component object: an array is an empty
 /// root over its elements, a string a plain literal.
 fn wrap_component(v: serde_json::Value) -> serde_json::Value {
@@ -318,19 +333,23 @@ impl Game<'_> {
         let mut out = Text::empty();
         let mut first = true;
         for tag in self.nbt_tag_values(o) {
-            if !first {
-                out.push(separator.clone());
-            }
-            first = false;
             let piece = if interpret {
                 let json = horizon_client::scoreboard::tag_to_json(&tag);
-                let (json, _) = self.resolve_display_json(json, target, depth + 1);
-                horizon_client::scoreboard::comp_text(&json)
+                match self.resolve_display_json(json, target, depth + 1) {
+                    // `NbtContents.resolve` catches a failed element's
+                    // resolution and drops just that element.
+                    None => continue,
+                    Some((json, _)) => horizon_client::scoreboard::comp_text(&json),
+                }
             } else if plain {
                 Text::literal(horizon_client::snbt::pretty(&tag).plain())
             } else {
                 horizon_client::snbt::pretty(&tag)
             };
+            if !first {
+                out.push(separator.clone());
+            }
+            first = false;
             out.push(piece);
         }
         out
@@ -436,8 +455,12 @@ impl Game<'_> {
         for tag in self.nbt_tag_values(o) {
             let piece = if interpret {
                 let json = horizon_client::scoreboard::tag_to_json(&tag);
-                let (json, _) = self.resolve_display_json(json, target, depth + 1);
-                wrap_component(json)
+                match self.resolve_display_json(json, target, depth + 1) {
+                    // `NbtContents.resolve` catches a failed element's
+                    // resolution and drops just that element.
+                    None => continue,
+                    Some((json, _)) => wrap_component(json),
+                }
             } else if plain {
                 let pretty = horizon_client::snbt::pretty(&tag);
                 Value::Object(
@@ -520,9 +543,14 @@ impl Game<'_> {
             ..self.server_source()
         };
         let target = Some(Target::Other(id));
-        let (resolved, changed) = self.with_source(source, move |g| {
-            g.resolve_display_json(value, target, 0)
-        });
+        let resolved = self.with_source(source, move |g| g.resolve_display_json(value, target, 0));
+        // `TextDisplay.readAdditionalSaveData` catches a failed resolution
+        // (a score name matching several entities) and leaves the text
+        // unset: the display's default empty component, not the raw tree.
+        let (resolved, changed) = match resolved {
+            None => (serde_json::json!({ "text": "" }), true),
+            Some(pair) => pair,
+        };
         if !changed {
             return;
         }
@@ -537,51 +565,50 @@ impl Game<'_> {
     /// first: a `score`, `selector` or `nbt` object's contents become the
     /// resolved text under the object's own style, as vanilla builds the
     /// replacement component. Returns the rewritten tree and whether
-    /// anything in it resolved.
+    /// anything in it resolved, or `None` when a contents resolution fails
+    /// the way vanilla throws (a score name matching several entities):
+    /// the top caller (`TextDisplay.readAdditionalSaveData`) leaves the
+    /// text unset, while an interpreted NBT element is dropped.
     fn resolve_display_json(
         &mut self,
         v: serde_json::Value,
         target: Option<Target>,
         depth: usize,
-    ) -> (serde_json::Value, bool) {
+    ) -> Option<(serde_json::Value, bool)> {
         use serde_json::Value;
         // `ResolutionContext`'s depth limit (100 by default): past it the
         // rest is copied untouched. Interpreted NBT re-enters here, so a
         // storage value that interprets itself stops instead of recursing.
         if depth > 100 {
-            return (v, false);
+            return Some((v, false));
         }
         match v {
             Value::Array(list) => {
                 let mut changed = false;
-                let list = list
-                    .into_iter()
-                    .map(|x| {
-                        let (x, c) = self.resolve_display_json(x, target, depth + 1);
-                        changed |= c;
-                        x
-                    })
-                    .collect();
-                (Value::Array(list), changed)
+                let mut out = Vec::with_capacity(list.len());
+                for x in list {
+                    let (x, c) = self.resolve_display_json(x, target, depth + 1)?;
+                    changed |= c;
+                    out.push(x);
+                }
+                Some((Value::Array(out), changed))
             }
             Value::Object(mut o) => {
                 let mut changed = false;
                 for key in ["extra", "with"] {
                     if let Some(Value::Array(list)) = o.remove(key) {
-                        let list = list
-                            .into_iter()
-                            .map(|x| {
-                                let (x, c) = self.resolve_display_json(x, target, depth + 1);
-                                changed |= c;
-                                x
-                            })
-                            .collect();
-                        o.insert(key.into(), Value::Array(list));
+                        let mut out = Vec::with_capacity(list.len());
+                        for x in list {
+                            let (x, c) = self.resolve_display_json(x, target, depth + 1)?;
+                            changed |= c;
+                            out.push(x);
+                        }
+                        o.insert(key.into(), Value::Array(out));
                     }
                 }
                 if let Some(separator) = o.remove("separator") {
                     let (separator, c) =
-                        self.resolve_display_json(separator, target, depth + 1);
+                        self.resolve_display_json(separator, target, depth + 1)?;
                     changed |= c;
                     o.insert("separator".into(), separator);
                 }
@@ -590,7 +617,7 @@ impl Game<'_> {
                 {
                     for key in ["value", "contents"] {
                         if let Some(x) = hover.remove(key) {
-                            let (x, c) = self.resolve_display_json(x, target, depth + 1);
+                            let (x, c) = self.resolve_display_json(x, target, depth + 1)?;
                             changed |= c;
                             hover.insert(key.into(), x);
                         }
@@ -606,18 +633,18 @@ impl Game<'_> {
                         .iter()
                         .any(|k| o.get(*k).is_some_and(Value::is_string))
                 {
-                    return (Value::Object(o), changed);
+                    return Some((Value::Object(o), changed));
                 }
                 let (resolved, drop): (Option<Value>, &[&str]) =
                     if (typed.as_deref() == Some("score") || typed.is_none())
                         && o.contains_key("score")
                     {
-                        (
-                            self.resolve_score_component(&o, target)
-                                .ok()
-                                .map(|text| text.component()),
-                            &["score"],
-                        )
+                        // `ScoreContents.resolve` throws when the name
+                        // selector matches several entities; vanilla has no
+                        // catch inside `ComponentUtils.resolve`, so the
+                        // failure unwinds to the caller.
+                        let text = self.resolve_score_component(&o, target).ok()?;
+                        (Some(text.component()), &["score"])
                     } else if (typed.as_deref() == Some("selector") || typed.is_none())
                         && o.contains_key("selector")
                     {
@@ -644,7 +671,7 @@ impl Game<'_> {
                         (None, &[])
                     };
                 match resolved {
-                    None => (Value::Object(o), changed),
+                    None => Some((Value::Object(o), changed)),
                     Some(mut base) => {
                         base = wrap_component(base);
                         if let Value::Object(fields) = &mut base {
@@ -665,14 +692,26 @@ impl Game<'_> {
                                     existing.extend(original.iter().cloned());
                                     continue;
                                 }
-                                fields.entry(key).or_insert(value);
+                                // `MutableComponent.withStyle(original)` is
+                                // `original.applyTo(resolved)`: the original
+                                // object's style fields win over the resolved
+                                // contents' own, field by field (a name's red
+                                // behind a blue selector goes blue). Other
+                                // keys a typed object ignored on decode (a
+                                // stray `text` beside a typed score) stay the
+                                // resolved contents' instead.
+                                if STYLE_KEYS.contains(&key.as_str()) {
+                                    fields.insert(key, value);
+                                } else {
+                                    fields.entry(key).or_insert(value);
+                                }
                             }
                         }
-                        (base, true)
+                        Some((base, true))
                     }
                 }
             }
-            other => (other, false),
+            other => Some((other, false)),
         }
     }
     /// The players the command reaches: the window's own and the LAN guests.
