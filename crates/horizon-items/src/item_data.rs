@@ -2697,6 +2697,26 @@ mod tests {
     }
 
     #[test]
+    fn set_components_rejects_unknown_ids_and_bad_shapes() {
+        let items = crate::items::Items::empty();
+        let before = patch(r#"{"minecraft:custom_data":{kept:1}}"#);
+        let mut stack = ItemStack::new("minecraft:compass", 1);
+        (stack.damage, stack.extra) = decode_components(Some(&Tag::Compound(before.clone())));
+        for invalid in [
+            r#"{"minecraft:map_color":255}"#,
+            r#"{"!minecraft:map_color":{}}"#,
+            r#"{"minecraft:pot_decorations":["minecraft:brick"]}"#,
+        ] {
+            apply_components_and_validate(&mut stack, &patch(invalid), &items);
+            assert_eq!(
+                encode_components(&stack),
+                Some(Tag::Compound(before.clone())),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn set_components_keeps_overstacked_grandchild_templates() {
         let items = crate::items::Items::empty();
         let mut bundle = ItemStack::new("minecraft:bundle", 1);

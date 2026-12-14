@@ -338,8 +338,14 @@ fn validate_modifier_patches(tag: &Tag) -> Result<(), String> {
         .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
     {
         Some("set_components") => {
-            if let Some(Tag::Compound(patch)) = tag.get("components") {
-                horizon_items::item_data::component_values::validate_modifier_patch(patch)?;
+            // `SetComponentsFunction`'s patch field is the dispatched
+            // component-map codec, which reads a map.
+            match tag.get("components") {
+                Some(Tag::Compound(patch)) => {
+                    horizon_items::item_data::component_values::validate_modifier_patch(patch)?;
+                }
+                Some(other) => return Err(not_map(other)),
+                None => {}
             }
         }
         Some("sequence") => {
@@ -583,6 +589,61 @@ mod predicate_tests {
                 Err(format!("{error}; {error} missed input: {patch}")),
             );
         }
+    }
+
+    #[test]
+    fn inline_set_components_rejects_unknown_components_and_bad_shapes() {
+        let reg = Registries::default();
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        // `DataComponentPatch.PatchKey.CODEC` refuses an unregistered type,
+        // set or removed, and the dispatched map reports the key twice.
+        for patch in [
+            r#"{"minecraft:map_color":255}"#,
+            r#"{"!minecraft:map_color":{}}"#,
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!(
+                    "No component with type: 'minecraft:map_color'; \
+                     No component with type: 'minecraft:map_color' missed input: {patch}"
+                )),
+                "{patch}"
+            );
+        }
+        // An unknown type inside a nested template's patch fails the same way.
+        let modifier = r#"{type:"set_components",components:{bundle_contents:[{id:"compass",components:{"minecraft:map_color":1}}]}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(concat!(
+                "No component with type: 'minecraft:map_color'; ",
+                r#"No component with type: 'minecraft:map_color' missed input: {"minecraft:map_color":1} "#,
+                r#"missed input: {bundle_contents:[{components:{"minecraft:map_color":1},id:"compass"}]}"#,
+            ).to_owned())
+        );
+        // `PotDecorations.CODEC` is a record: a list is not a map.
+        let modifier = r#"{type:"minecraft:set_components",components:{"minecraft:pot_decorations":["minecraft:brick"]}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(r#"Not a map: ["minecraft:brick"] missed input: {"minecraft:pot_decorations":["minecraft:brick"]}"#.into())
+        );
+        // `BundleContents.CODEC` is a list codec.
+        let modifier =
+            r#"{type:"minecraft:set_components",components:{"minecraft:bundle_contents":{}}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(r#"Not a list: {} missed input: {"minecraft:bundle_contents":{}}"#.into())
+        );
+        // A valid patch still decodes.
+        assert!(
+            decode_modifier(
+                r#"{type:"minecraft:set_components",components:{"minecraft:pot_decorations":{back:{id:"minecraft:brick"}},"minecraft:max_stack_size":16}}"#
+            )
+            .is_ok()
+        );
     }
 
     #[test]

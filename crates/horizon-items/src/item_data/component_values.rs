@@ -22,6 +22,23 @@ pub(super) fn decode_live_patch(patch: &Compound) -> Result<Compound, String> {
     decode_patch(patch, false)
 }
 
+/// The registered types with no persistent codec (`DataComponentType` built
+/// with `networkSynchronized` only): `DataComponentPatch.PatchKey` refuses
+/// them in a persistent patch, set or removed.
+const TRANSIENT_COMPONENTS: [&str; 3] = [
+    "minecraft:additional_trade_cost",
+    "minecraft:creative_slot_lock",
+    "minecraft:map_post_processing",
+];
+
+fn not_a_map(value: &Tag) -> String {
+    format!("Not a map: {}", horizon_client_core::snbt::to_snbt(value))
+}
+
+fn not_a_list(value: &Tag) -> String {
+    format!("Not a list: {}", horizon_client_core::snbt::to_snbt(value))
+}
+
 fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> {
     use horizon_world::datafix::dynamic::namespaced;
 
@@ -31,13 +48,27 @@ fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> 
         .map(|(key, value)| {
             let text = key.to_string_lossy();
             let removed = text.strip_prefix('!');
-            let id = namespaced(removed.unwrap_or(&text));
+            let raw_id = removed.unwrap_or(&text);
+            let id = namespaced(raw_id);
+            // `DataComponentPatch.PatchKey.CODEC`: the key must name a
+            // registered type (`Identifier.tryParse` failing reads as 'null'),
+            // and a persistent patch must not name a transient one. The
+            // dispatched map reports a failed key twice.
+            let key_error = if !horizon_client_core::DATA_COMPONENT_TYPES.contains(&id.as_str()) {
+                let shown = match horizon_world::datafix::identifier(raw_id) {
+                    Some((ns, path)) => format!("{ns}:{path}"),
+                    None => "null".to_owned(),
+                };
+                let error = format!("No component with type: '{shown}'");
+                Some(format!("{error}; {error}"))
+            } else if persistent && TRANSIENT_COMPONENTS.contains(&id.as_str()) {
+                let error = format!("'{id}' is not a persistent component");
+                Some(format!("{error}; {error}"))
+            } else {
+                None
+            };
             let decoded = match id.as_str() {
-                "minecraft:map_post_processing" if persistent => {
-                    let error = format!("'{id}' is not a persistent component");
-                    // The dispatched map decodes the key for both the entry and its value codec.
-                    Err(format!("{error}; {error}"))
-                }
+                _ if key_error.is_some() => Err(key_error.unwrap()),
                 _ if removed.is_some() => Ok(value.clone()),
                 "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
                 "minecraft:container" => map_items(value, |slot| {
@@ -54,10 +85,15 @@ fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> 
                 }
                 "minecraft:use_remainder" => decode_item(value),
                 "minecraft:pot_decorations" => {
-                    map_fields(value, |key, field| match key.to_string_lossy().as_str() {
-                        "back" | "left" | "right" | "front" => decode_item(field),
-                        _ => Ok(field.clone()),
-                    })
+                    // `PotDecorations.CODEC` is a record codec over the four sides.
+                    if !matches!(value, Tag::Compound(_)) {
+                        Err(not_a_map(value))
+                    } else {
+                        map_fields(value, |key, field| match key.to_string_lossy().as_str() {
+                            "back" | "left" | "right" | "front" => decode_item(field),
+                            _ => Ok(field.clone()),
+                        })
+                    }
                 }
                 _ => Ok(value.clone()),
             };
@@ -83,10 +119,12 @@ fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> 
 
 fn decode_item_template(value: &Tag, persistent: bool) -> Result<Tag, String> {
     map_fields(value, |key, value| {
-        if key == &JavaString::from("components")
-            && let Tag::Compound(patch) = value
-        {
-            decode_patch(patch, persistent).map(Tag::Compound)
+        if key == &JavaString::from("components") {
+            // `ItemStackTemplate.CODEC`'s patch field is a dispatched map.
+            match value {
+                Tag::Compound(patch) => decode_patch(patch, persistent).map(Tag::Compound),
+                other => Err(not_a_map(other)),
+            }
         } else {
             Ok(value.clone())
         }
@@ -95,7 +133,7 @@ fn decode_item_template(value: &Tag, persistent: bool) -> Result<Tag, String> {
 
 fn map_items(value: &Tag, decode: impl FnMut(&Tag) -> Result<Tag, String>) -> Result<Tag, String> {
     let Tag::List(items) = value else {
-        return Ok(value.clone());
+        return Err(not_a_list(value));
     };
     items
         .iter()
