@@ -2,7 +2,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from tools import parity_repeatability as repeatability
@@ -44,9 +44,80 @@ class FirstDifferenceTests(unittest.TestCase):
         found = repeatability.first_difference(left, right)
         self.assertEqual(found[0], "tick 1 (minecraft:overworld)")
 
+    def test_duplicate_tick_rows_are_not_collapsed(self):
+        def row(age):
+            return {"tick": 1, "entities": [{"Age": age}]}
+        # A superseded duplicate row that differs must not hide behind the last row per tick.
+        found = repeatability.first_difference([row(9), row(1)], [row(1)])
+        self.assertEqual((found[0], found[1]), ("tick 1", "entities[0].Age"))
+        self.assertEqual(found[2:], (9, 1))
+        # Same duplicates on both sides still compare identical, and a count mismatch is named.
+        self.assertIsNone(repeatability.first_difference([row(9), row(1)], [row(9), row(1)]))
+        found = repeatability.first_difference([row(1), row(1)], [row(1)])
+        self.assertEqual((found[0], found[1], found[2:]), ("tick 1", "#rows", (2, 1)))
+
     def test_text_compares_by_line(self):
         found = repeatability.first_difference("one\ntwo\nthree", "one\n2\nthree")
         self.assertEqual(found, ("line 2", "<line>", "two", "2"))
+
+
+class ArtifactFileTests(unittest.TestCase):
+    def write_jsonl(self, tmp, name, rows):
+        path = Path(tmp) / name
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return path
+
+    def test_per_tick_jsonl_files_compare_by_tick_regardless_of_row_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = self.write_jsonl(tmp, "run1.jsonl", [
+                {"tick": 2, "entities": [{"Age": 0}]},
+                {"tick": 1, "entities": [{"Age": 0}]},
+                {"tick": 3, "entities": [{"Age": 1}]},
+            ])
+            right = self.write_jsonl(tmp, "run2.jsonl", [
+                {"tick": 3, "entities": [{"Age": 1}]},
+                {"tick": 1, "entities": [{"Age": 0}]},
+                {"tick": 2, "entities": [{"Age": 0}]},
+            ])
+            self.assertEqual(repeatability.compare_artifacts(left, right), (True, None))
+            differing = self.write_jsonl(tmp, "run3.jsonl", [
+                {"tick": 1, "entities": [{"Age": 0}]},
+                {"tick": 2, "entities": [{"Age": 7}]},
+                {"tick": 3, "entities": [{"Age": 1}]},
+            ])
+            identical, found = repeatability.compare_artifacts(left, differing)
+            self.assertFalse(identical)
+            self.assertEqual((found[0], found[1]), ("tick 2", "entities[0].Age"))
+            self.assertEqual(found[2:], (0, 7))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = repeatability.main(["check", str(left), str(differing)])
+            self.assertEqual(code, 1)
+            self.assertIn("tick 2", out.getvalue())
+
+
+class VanillaCommandTests(unittest.TestCase):
+    def test_fewer_than_two_runs_is_an_error_not_a_vacuous_pass(self):
+        for runs in ("0", "1", "-1"):
+            with redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    repeatability.main(["vanilla", "--runs", runs])
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_an_explicit_server_jar_takes_precedence_over_the_prepared_jars(self):
+        import types
+
+        def forbidden():
+            raise AssertionError("prepared jars must not be consulted for an explicit --server-jar")
+
+        original = repeatability.verify_artifacts
+        repeatability.verify_artifacts = forbidden
+        try:
+            args = types.SimpleNamespace(server_jar=Path("explicit-server.jar"), server_libraries=None)
+            command = repeatability._vanilla_command(args)
+        finally:
+            repeatability.verify_artifacts = original
+        self.assertIn("explicit-server.jar", command[command.index("-cp") + 1])
 
 
 class CheckCommandTests(unittest.TestCase):

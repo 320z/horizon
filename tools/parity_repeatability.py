@@ -96,12 +96,16 @@ def _join(path):
 
 def first_difference(left, right):
     """(where, field, run1, run2) for the first difference between two artifacts, or None when they are
-    identical. Tick dumps align by tick (last row per tick wins, as in the dump format) and tick order,
-    naming the dimension in `where` where a row carries one; other JSON compares as one value (JSON
-    booleans are never equal to numbers); text compares line by line."""
+    identical. Tick dumps align by tick and tick order, naming the dimension in `where` where a row
+    carries one; duplicate rows for one tick are compared row by row in file order rather than
+    collapsed, so a superseded duplicate that differs is not hidden. Other JSON compares as one value
+    (JSON booleans are never equal to numbers); text compares line by line."""
     if _is_tick_dump(left) and _is_tick_dump(right):
         def by_tick(rows):
-            return {(row.get("dimension"), row["tick"]): row for row in rows}
+            grouped = {}
+            for row in rows:
+                grouped.setdefault((row.get("dimension"), row["tick"]), []).append(row)
+            return grouped
         a, b = by_tick(left), by_tick(right)
 
         def order(key):
@@ -111,17 +115,23 @@ def first_difference(left, right):
             return (str(dimension), 0, tick, "") if isinstance(tick, (int, float)) and not isinstance(tick, bool) \
                 else (str(dimension), 1, 0, str(tick))
 
+        def present(rows):
+            return rows[0] if len(rows) == 1 else rows
+
         for key in sorted(set(a) | set(b), key=order):
             dimension, tick = key
             where = f"tick {tick}" + (f" ({dimension})" if dimension is not None else "")
             if key not in a:
-                return where, "<present>", None, b[key]
+                return where, "<present>", None, present(b[key])
             if key not in b:
-                return where, "<present>", a[key], None
-            found = _diff_values((), a[key], b[key])
-            if found is not None:
-                path, x, y = found
-                return where, _join(path), x, y
+                return where, "<present>", present(a[key]), None
+            for left_row, right_row in zip(a[key], b[key]):
+                found = _diff_values((), left_row, right_row)
+                if found is not None:
+                    path, x, y = found
+                    return where, _join(path), x, y
+            if len(a[key]) != len(b[key]):
+                return where, "#rows", len(a[key]), len(b[key])
         return None
     if isinstance(left, str) and isinstance(right, str):
         a_lines, b_lines = left.splitlines(), right.splitlines()
@@ -193,14 +203,14 @@ def describe(found):
 # --- the vanilla scenario ----------------------------------------------------
 
 def _vanilla_command(args):
-    """The vanilla dedicated-server command: the verified prepared jars when available (the
-    test_dedicated_server_parity pattern), else an explicit --server-jar with its libraries."""
-    try:
-        _lock, jars, libraries = verify_artifacts()
-        cp = ":".join(map(str, [jars["server"], *libraries]))
-        return ["java", "-Xmx2g", "-cp", cp, "net.minecraft.server.Main", "nogui"]
-    except Exception as error:
-        if not args.server_jar:
+    """The vanilla dedicated-server command: an explicit --server-jar (with its libraries)
+    when given, else the verified prepared jars (the test_dedicated_server_parity pattern)."""
+    if not args.server_jar:
+        try:
+            _lock, jars, libraries = verify_artifacts()
+            cp = ":".join(map(str, [jars["server"], *libraries]))
+            return ["java", "-Xmx2g", "-cp", cp, "net.minecraft.server.Main", "nogui"]
+        except Exception as error:
             raise SystemExit(f"prepared vanilla jars unavailable ({error}); prepare them "
                              f"(tools/lab.py prepare) or pass --server-jar") from error
     classpath = [str(args.server_jar)]
@@ -321,16 +331,21 @@ def main(argv=None):
 
     p_run = sub.add_parser("vanilla", help="run a scenario twice (or --runs times) on vanilla and compare")
     p_run.add_argument("--scenario", choices=SCENARIOS, default="chunk_promotion")
-    p_run.add_argument("--runs", type=int, default=2)
+    p_run.add_argument("--runs", type=int, default=2,
+                       help="runs to compare (must be at least 2: fewer takes no measurement)")
     p_run.add_argument("--out", type=Path, default=lab.LOCAL / "repeatability")
     p_run.add_argument("--seed", type=int, default=12345)
     p_run.add_argument("--prepromoted", action="store_true",
                        help="chunk_promotion control: wait for promotion to settle before summoning")
-    p_run.add_argument("--server-jar", type=Path, help="unprepared vanilla server jar (see --server-libraries)")
+    p_run.add_argument("--server-jar", type=Path,
+                       help="unprepared vanilla server jar (see --server-libraries); takes precedence "
+                            "over the prepared jars")
     p_run.add_argument("--server-libraries", type=Path, help="folder of jars the server jar needs")
     p_run.add_argument("--json", action="store_true", help="print the verdicts as JSON")
 
     args = parser.parse_args(argv)
+    if args.command == "vanilla" and args.runs < 2:
+        parser.error("--runs must be at least 2 (a repeatability check needs at least two runs)")
     try:
         if args.command == "check":
             identical, found = compare_artifacts(args.left, args.right)
