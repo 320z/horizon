@@ -290,11 +290,10 @@ impl Brewing {
                 log::warn!("Horizon: brewing recipes not loaded: {e}");
                 Vec::new()
             });
-        sources.retain(|(id, _)| {
-            let path = id.split_once(':').map_or(id.as_str(), |(_, path)| path);
-            path.strip_prefix("brewing/")
-                .is_some_and(|name| !name.contains('/'))
-        });
+        // Vanilla loads every file under `recipe/**` and the `type` field
+        // decides the recipe class (`BrewingRecipe`'s codec), so a brewing
+        // recipe outside `recipe/brewing/` brews too; the type check below
+        // keeps only `minecraft:brewing` files.
         for (id, _) in &mut sources {
             *id = horizon_items::recipe_sources::qualified(id);
         }
@@ -626,6 +625,36 @@ mod tests {
         assert_eq!(recipes.recipes[0].id, "example:brewing/test");
         assert_eq!(&*recipes.recipes[0].output.item, "minecraft:diamond");
         assert_eq!(recipes.recipes[1].id, "minecraft:brewing/test");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Vanilla loads every `recipe/**` file and the `type` field decides:
+    /// a brewing recipe outside `recipe/brewing/` brews, and its reagent is
+    /// accepted in the stand's slot.
+    #[test]
+    fn brewing_type_outside_the_brewing_directory_loads() {
+        let root = content_brewing_root("flat", "");
+        std::fs::write(
+            root.join("data/example/recipe/flat.json"),
+            br#"{"type":"minecraft:brewing","input":{"item":"minecraft:glass_bottle"},"reagent":{"item":"minecraft:sugar"},"output":{"id":"minecraft:emerald"}}"#,
+        )
+        .unwrap();
+        let items = Items::for_tests(Default::default());
+        let recipes = Brewing::load(&root, &items, &PackOverlay::NONE);
+        let flat = recipes
+            .recipes
+            .iter()
+            .find(|r| r.id == "example:flat")
+            .expect("brewing-typed file outside brewing/ is loaded");
+        assert_eq!(&*flat.output.item, "minecraft:emerald");
+        let found = recipes
+            .find(
+                &ItemStack::new("minecraft:glass_bottle", 1),
+                &ItemStack::new("minecraft:sugar", 1),
+            )
+            .expect("the flat recipe brews");
+        assert_eq!(found.id, "example:flat");
+        assert!(recipes.is_reagent(&ItemStack::new("minecraft:sugar", 1)));
         std::fs::remove_dir_all(root).unwrap();
     }
 

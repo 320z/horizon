@@ -690,6 +690,28 @@ pub struct Stonecutting {
 pub(crate) enum ParsedStationRecipe {
     Smithing(Smithing),
     Stonecutting(Stonecutting),
+    Brewing {
+        input: crate::crafting::PotionIngredient,
+        reagent: crate::crafting::PotionIngredient,
+        result: ItemStack,
+    },
+}
+/// One `PotionIngredient` file object, as the brewing loader reads it: the
+/// `item` ingredient and the `potion_contents.potions` filter, if any.
+fn potion_ingredient(v: &Value, items: &Items) -> Option<crate::crafting::PotionIngredient> {
+    let potions = match &v["potion_contents"]["potions"] {
+        Value::String(s) => Some(vec![crate::crafting::qualified(s)]),
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(|x| x.as_str().map(crate::crafting::qualified))
+                .collect(),
+        ),
+        _ => None,
+    };
+    Some(crate::crafting::PotionIngredient {
+        ingredient: Ingredient::parse(&v["item"], items)?,
+        potions,
+    })
 }
 impl ParsedStationRecipe {
     pub(crate) fn parse(id: String, v: &Value, items: &Items) -> Option<Self> {
@@ -738,6 +760,14 @@ impl ParsedStationRecipe {
                 result: crate::crafting::Template::parse(&v["result"])?.create(),
                 waiting: false,
             })),
+            // `BrewingRecipe`'s codec: `input`/`reagent` are
+            // `PotionIngredient`s (`item` plus an optional `potion_contents`
+            // predicate) and `output` an `ItemStackTemplate`.
+            "minecraft:brewing" => Some(Self::Brewing {
+                input: potion_ingredient(&v["input"], items)?,
+                reagent: potion_ingredient(&v["reagent"], items)?,
+                result: crate::crafting::Template::parse(&v["output"])?.create(),
+            }),
             _ => None,
         }
     }
@@ -771,6 +801,15 @@ impl ParsedStationRecipe {
                 base: base.clone(),
                 addition: addition.clone(),
                 pattern: pattern.clone(),
+            },
+            Self::Brewing {
+                input,
+                reagent,
+                result,
+            } => crate::crafting::RecipeRule::Brewing {
+                input: input.clone(),
+                reagent: reagent.clone(),
+                result: result.clone(),
             },
         }
     }
@@ -814,6 +853,8 @@ impl StationRecipes {
                     stonecutting.push(recipe.clone())
                 }
                 ParsedStationRecipe::Stonecutting(_) => {}
+                // The brewing stand's table is `StationData::brewing`'s own load.
+                ParsedStationRecipe::Brewing { .. } => {}
             }
         }
         let mut trim_materials = Vec::new();
