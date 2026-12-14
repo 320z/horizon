@@ -5,7 +5,7 @@
 //! manifest), and files the index says were taken down are refused and turned off. The index itself is the one
 //! Horizon's signed registry list pins ([`list`]).
 use super::{
-    details::{Details, GitHub, Link},
+    details::{Dependency, DependencyKind, Details, GitHub, Link},
     download, installed, java, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME,
 };
 use crate::i18n::{tr, trf};
@@ -559,6 +559,33 @@ fn project_of(index: &Index, p: &index::Project) -> Option<Project> {
     })
 }
 
+/// The dependencies of a Horizon registry project's newest version, resolved from the
+/// already-loaded index (never the network).
+pub fn project_dependencies(id: &str) -> Vec<Dependency> {
+    let Some(index) = known_index() else {
+        return Vec::new();
+    };
+    let Some(p) = index.project(id) else {
+        return Vec::new();
+    };
+    let Some(v) = p.versions.first() else {
+        return Vec::new();
+    };
+    dependencies_of(&index, v)
+}
+
+fn dependencies_of(index: &Index, v: &index::Version) -> Vec<Dependency> {
+    v.requires
+        .iter()
+        .map(|r| Dependency {
+            id: r.id.clone(),
+            name: index.project(&r.id).map(|m| m.name.clone()),
+            kind: DependencyKind::Required,
+            version_req: (!r.version.is_empty()).then(|| r.version.clone()),
+        })
+        .collect()
+}
+
 /// Version `v` of `p` as the browser shows it; blocked when taken down.
 fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version {
     Version {
@@ -578,6 +605,7 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
         }],
         required: v.requires.iter().map(|r| r.id.clone()).collect(),
         optional: Vec::new(),
+        dependencies: dependencies_of(index, v),
         blocked: index
             .revoked(&p.id, &v.file.sha256)
             .map(|r| format!("taken down: {}", r.reason))
@@ -847,6 +875,9 @@ impl Source for Registry {
                 url,
                 stars: p.stars,
             }),
+            dependencies: newest
+                .map(|v| dependencies_of(&index, v))
+                .unwrap_or_default(),
             ..Details::default()
         })
     }
@@ -930,6 +961,116 @@ pub fn install(
     install_from(&l.index, &l.files, project, home, progress)
 }
 
+/// How deep required dependencies are followed when installing a Horizon registry mod.
+const MAX_DEPTH: usize = 4;
+
+struct InstallStep<'a> {
+    project: &'a index::Project,
+    version: &'a index::Version,
+    dependency: bool,
+}
+
+struct InstallPlanner<'a> {
+    index: &'a Index,
+    home: &'a Path,
+    installed: &'a installed::Installed,
+    selected: HashMap<&'a str, (&'a str, &'a str)>,
+    steps: Vec<InstallStep<'a>>,
+}
+
+impl<'a> InstallPlanner<'a> {
+    fn new(index: &'a Index, home: &'a Path, installed: &'a installed::Installed) -> Self {
+        Self {
+            index,
+            home,
+            installed,
+            selected: HashMap::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    fn add(
+        &mut self,
+        p: &'a index::Project,
+        v: &'a index::Version,
+        dependency: bool,
+        depth: usize,
+    ) -> Result<(), String> {
+        if let Some(&(prev_ver, prev_sha)) = self.selected.get(p.id.as_str()) {
+            if prev_ver == v.version && prev_sha == v.file.sha256 {
+                return Ok(());
+            }
+            return Err(trf(
+                "{dep} is required at conflicting versions ({first} and {second}).",
+                &[
+                    ("dep", &p.name),
+                    ("first", prev_ver),
+                    ("second", &v.version),
+                ],
+            ));
+        }
+        if depth > MAX_DEPTH {
+            return Err(trf(
+                "{pack}'s dependencies go too deep.",
+                &[("pack", &p.name)],
+            ));
+        }
+        self.selected
+            .insert(&p.id, (v.version.as_str(), v.file.sha256.as_str()));
+        if matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod) {
+            for req in &v.requires {
+                let dep = self.index.project(&req.id).ok_or_else(|| {
+                    trf(
+                        "{pack} needs {dep}, which isn't in Horizon's registry.",
+                        &[("pack", &p.name), ("dep", &req.id)],
+                    )
+                })?;
+                let dep_version = if req.version.is_empty() {
+                    newest(self.index, dep)?
+                } else {
+                    dep.versions
+                        .iter()
+                        .find(|w| {
+                            w.version == req.version
+                                && (req.sha256.is_empty() || w.file.sha256 == req.sha256)
+                        })
+                        .ok_or_else(|| {
+                            trf(
+                                "{pack} needs {dep} {version}, which isn't in Horizon's registry.",
+                                &[
+                                    ("pack", &p.name),
+                                    ("dep", &dep.name),
+                                    ("version", &req.version),
+                                ],
+                            )
+                        })?
+                };
+                self.add(dep, dep_version, true, depth + 1)?;
+            }
+        }
+        if dependency
+            && self
+                .installed
+                .find(SourceId::Horizon, &p.id)
+                .is_some_and(|e| {
+                    e.version == v.version
+                        && e.checksum.strip_prefix("SHA-256:") == Some(v.file.sha256.as_str())
+                        && !installed::file_missing(self.home, e)
+                        && index::sha256_file(&self.home.join(&e.file))
+                            .is_ok_and(|s| s == v.file.sha256)
+                })
+        {
+            return Ok(());
+        }
+        self.steps.push(InstallStep {
+            project: p,
+            version: v,
+            dependency,
+        });
+        Ok(())
+    }
+}
+
 /// [`install`] from `index`.
 fn install_from(
     index: &Index,
@@ -948,7 +1089,24 @@ fn install_from(
         crate::game_shader_api::said().map_err(|e| format!("{}: {e}.", p.name))?;
     }
     let v = newest(index, p)?;
-    install_version(index, files, p, v, home, progress).map(|e| vec![e])
+    let installed = installed::Installed::load(home)?;
+    let mut planner = InstallPlanner::new(index, home, &installed);
+    planner.add(p, v, false, 0)?;
+    let mut done = Vec::with_capacity(planner.steps.len());
+    for step in planner.steps {
+        let entry = install_version_guarded_with_dep(
+            index,
+            files,
+            step.project,
+            step.version,
+            Some(step.dependency),
+            home,
+            |_| Ok(Some(true)),
+            progress,
+        )?;
+        done.push(entry);
+    }
+    Ok(done)
 }
 
 /// Downloads the newest version of the registry's data pack `project` into `folder`, checked
@@ -1027,6 +1185,7 @@ fn other_shader_api(api: &str) -> String {
 
 /// Installs version `v` of the registry's mod, resource pack or shader pack `p` into the game
 /// folder `home`.
+#[cfg(test)]
 fn install_version(
     index: &Index,
     files: &Files,
@@ -1190,6 +1349,20 @@ fn install_version_guarded(
     guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
     progress: &dyn Fn(&str, f32),
 ) -> Result<installed::Entry, String> {
+    install_version_guarded_with_dep(index, files, p, v, None, home, guard, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_version_guarded_with_dep(
+    index: &Index,
+    files: &Files,
+    p: &index::Project,
+    v: &index::Version,
+    as_dependency: Option<bool>,
+    home: &Path,
+    guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
+    progress: &dyn Fn(&str, f32),
+) -> Result<installed::Entry, String> {
     let _lock = crate::browser::lock_home(home).map_err(|e| e.to_string())?;
     let project =
         project_of(index, p).ok_or_else(|| format!("{} can't be installed here.", p.name))?;
@@ -1305,10 +1478,13 @@ fn install_version_guarded(
         file: relative,
         checksum: format!("SHA-256:{}", v.file.sha256),
         page: project.page.clone(),
-        dependency: false,
+        dependency: old.as_ref().map_or(as_dependency == Some(true), |o| {
+            o.dependency && as_dependency != Some(false)
+        }),
         verdict: Some(trust_label(trust).into()),
         skipped: Vec::new(),
         namespaces: Vec::new(),
+        required_deps: v.requires.iter().map(|r| r.id.clone()).collect(),
     };
     list.entries.retain(|e| !ours(e));
     list.entries.push(entry.clone());
