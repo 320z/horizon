@@ -1,5 +1,5 @@
 //! Inventory animation hooks on real Game frames and the software Vulkan HUD painter.
-use super::{BookType, Game, HudBatch, ItemStack, Screen};
+use super::{BookType, Game, HudBatch, ItemStack, Overlay, Screen};
 use crate::game::native_entity_refs::tests::with_client_game;
 use horizon_client::{command::args::GameMode, gfx::entity_pixel_test::render_hud};
 use mod_api::{
@@ -497,6 +497,105 @@ fn repeat_click_on_the_last_placed_recipe_is_refused_once_it_cannot_be_crafted()
         assert!(
             !game.recipe_ui.ghost.is_empty(),
             "the uncraftable other recipe ghosts into the grid"
+        );
+    });
+}
+
+/// The press that reaches the book first (`inventory_press`) must not offer
+/// the same press to the book again through its container fallback: a refused
+/// overlay click on the last placed recipe consumes the overlay, so a second
+/// dispatch would place the recipe on the button underneath instead.
+#[test]
+#[ignore = "daily"]
+fn refused_overlay_click_is_not_redispatched_to_the_button_underneath() {
+    with_client_game(|game| {
+        game.title = None;
+        game.screen = Screen::Inventory;
+        game.container = None;
+        game.craft_size = 2;
+        game.settings.gui_scale = 1;
+        game.level.recipe_book.open = [false; 4];
+        game.level.recipe_book.filtering = [false; 4];
+        game.ui.hide_gui = true;
+        game.inventory.fill(None);
+        game.inventory[0] = Some(ItemStack::new("minecraft:oak_planks", 4));
+        game.level
+            .recipe_book
+            .recipes
+            .insert("minecraft:crafting_table".to_owned());
+        game.level
+            .recipe_book
+            .recipes
+            .insert("minecraft:stick".to_owned());
+        game.level.recipe_book.open[BookType::Crafting.index()] = true;
+        let size = [500, 240];
+        game.recipe_ui.test_viewport = Some(size);
+        let batch = HudBatch::scratch(size);
+        let book_type = BookType::Crafting;
+        game.refresh_book_view(book_type);
+        let entry_of = |game: &Game<'_>, id: &str| {
+            game.recipe_ui
+                .book
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .position(|e| e.id == id)
+                .unwrap_or_else(|| panic!("the book lists {id}"))
+        };
+        let button_of = |game: &Game<'_>, entry: usize| {
+            let (n, at) = game
+                .recipe_ui
+                .view
+                .buttons
+                .iter()
+                .enumerate()
+                .find_map(|(n, b)| {
+                    b.entries
+                        .iter()
+                        .position(|&(i, _)| i == entry)
+                        .map(|at| (n, at))
+                })
+                .expect("the entry has a button");
+            (n, at)
+        };
+        // Place the crafting table recipe once, then take its ingredients
+        // away from elsewhere: it is the last placed and no longer craftable.
+        let placed = entry_of(game, "minecraft:crafting_table");
+        let (xo, yo) = game.book_origin(&batch);
+        let (n, at) = button_of(game, placed);
+        let (x, y) = Game::button_pos(xo, yo, n);
+        game.recipe_ui.time = at as f32 * 30.0;
+        game.cursor = (x + 2.0, y + 2.0);
+        assert!(game.recipe_book_click(false), "the first click places");
+        game.inventory.fill(None);
+        for s in 100..104 {
+            *game.slot_mut(s) = None;
+        }
+        assert!(!game.recipe_craftable(placed));
+        // An alternatives overlay of the placed recipe sits over the stick
+        // button: its first cell is the refused repeat click, and the stick
+        // button underneath is what a second dispatch would place.
+        let stick = entry_of(game, "minecraft:stick");
+        let (xo, yo) = game.book_origin(&batch);
+        let (bn, _) = button_of(game, stick);
+        let (bx, by) = Game::button_pos(xo, yo, bn);
+        game.recipe_ui.overlay = Some(Overlay {
+            x: bx - 4.0,
+            y: by - 5.0,
+            entries: vec![(placed, false), (stick, false)],
+        });
+        game.recipe_ui.time = 0.0;
+        game.cursor = (bx + 2.0, by + 2.0);
+        game.inventory_press(false);
+        assert!(game.book_open(book_type), "the book stays open");
+        assert!(
+            (100..104).all(|s| game.slot_mut(s).is_none()),
+            "nothing is placed by the refused click"
+        );
+        assert!(
+            game.recipe_ui.ghost.is_empty(),
+            "the button underneath must not place its recipe on the same press"
         );
     });
 }
