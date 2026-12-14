@@ -563,6 +563,17 @@ def scenarios():
     add('villager_golem_panic', 100, ['fill -2 -60 -3 4 -60 4 minecraft:oak_fence', 'fill -1 -60 -2 3 -60 3 minecraft:air',
                                       'player 14.5 -60 0.5'] + golem_callers[:3]
         + ['mob minecraft:zombie 6.5 -60 0.5 90 86 persistent noai'], 'time=18000')
+    # A pen of motionless cows on every column the gossip summon can draw
+    # (each caller's start ±8): every candidate's box meets a cow, so vanilla
+    # discards all ten attempts and no golem appears
+    # (IronGolem.checkSpawnObstruction's isUnobstructed). The callers' own
+    # columns stay cow-free; a candidate there still meets the neighbouring
+    # cows, the golem being 1.4 wide.
+    villager_columns = {(0, 0), (2, 0), (0, 2), (2, 2), (1, -2)}
+    cows = [f'mob minecraft:cow {x + 0.5} -60 {z + 0.5} 0 {1000 + i} persistent noai'
+            for i, (x, z) in enumerate((x, z) for x in range(-8, 11) for z in range(-10, 11)
+                                       if (x, z) not in villager_columns)]
+    add('villager_golem_blocked', 200, ['player 14.5 -60 0.5'] + golem_callers + cows, 'time=100')
     # Mob.checkDespawn removes disallowed types before persistence/NoAI checks.
     # Keep the non-Peaceful controls and the allowed hostile/neutral exceptions.
     for difficulty in range(4):
