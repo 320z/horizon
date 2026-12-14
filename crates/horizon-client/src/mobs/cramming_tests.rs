@@ -98,7 +98,11 @@ fn bench_dense_pen_push() {
                 let mut m = Mob::new(
                     1000 + i,
                     std::sync::Arc::new(types.types["minecraft:pig"].clone()),
-                    Vec3::new(0.5 + f64::from(i % 25) * 0.12, 1.0, 0.5 + f64::from(i / 25) * 0.12),
+                    Vec3::new(
+                        0.5 + f64::from(i % 25) * 0.12,
+                        1.0,
+                        0.5 + f64::from(i / 25) * 0.12,
+                    ),
                     0.0,
                 );
                 m.no_ai = true;
@@ -111,8 +115,11 @@ fn bench_dense_pen_push() {
             .map(|o| o.seen(None, &crate::items::Items::empty()))
             .collect();
         let grid = crate::mobs::seen_grid::SeenGrid::new(seen.iter().map(|s| s.bounds));
-        let index: crate::fast_hash::FxHashMap<u32, u32> =
-            seen.iter().enumerate().map(|(i, s)| (s.id, i as u32)).collect();
+        let index: crate::fast_hash::FxHashMap<u32, u32> = seen
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id, i as u32))
+            .collect();
         let world = MobWorld {
             others: &seen,
             others_grid: Some(&grid),

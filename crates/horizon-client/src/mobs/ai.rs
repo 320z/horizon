@@ -2973,7 +2973,14 @@ pub(super) fn push_entities(
         && !p.on_climbable
         && p.bounds.intersects(bounds)
     {
-        targets.push((Who::Player, p.position, p.passenger, false, false, p.sleeping));
+        targets.push((
+            Who::Player,
+            p.position,
+            p.passenger,
+            false,
+            false,
+            p.sleeping,
+        ));
     }
     let root = root_vehicle(w, m.id, m.extra.mount);
     for o in w.others_near(bounds) {
@@ -2983,7 +2990,14 @@ pub(super) fn push_entities(
                 None => o.id == root,
                 Some(_) => root_vehicle(w, o.id, o.vehicle) == root,
             };
-            targets.push((Who::Mob(o.id), o.position, o.passenger, same, o.is_vehicle, o.sleeping));
+            targets.push((
+                Who::Mob(o.id),
+                o.position,
+                o.passenger,
+                same,
+                o.is_vehicle,
+                o.sleeping,
+            ));
         }
     }
     // EntitySelector.pushableBy(this): the teams' collision rules. With no
