@@ -178,7 +178,7 @@ pub fn write_nbt(m: &Mob, map: &mut Compound) {
 /// `VillagerDataFinalized` nor `VillagerData` keeps the constructor's random
 /// profession and stays unfinalized.
 pub fn read_nbt(m: &mut Mob, tag: &Tag) {
-    let saved = matches!(tag.get("VillagerData"), Some(Tag::Compound(_)));
+    let saved = crate::mobs::villager::professions::save::has_decoded_villager_data(tag);
     let finalized = saved || crate::entity_nbt::flag(tag, "VillagerDataFinalized");
     // `readAdditionalSaveData` redraws only for a finalized save that carries
     // no `VillagerData` (`orElseGet(initializeZombieVillagerData)`); every

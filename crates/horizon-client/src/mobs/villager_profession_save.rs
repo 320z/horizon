@@ -1,32 +1,109 @@
 //! Saved profession identity is independent of the active registry's slot order.
-use crate::{
-    mobs::{Mob, Species, villager::ProfessionState},
-    save::text,
-};
-use horizon_core::nbt::Tag;
+use crate::mobs::{Mob, Species, villager::ProfessionState};
+use horizon_core::{identifier::Identifier, nbt::Tag};
+
 /// `VillagerData`: type, profession and level.
 pub fn villager_data(m: &Mob) -> Tag {
     use crate::mobs::render::VILLAGER_TYPES;
+    // A saved type this build does not know by name (a datapack type) keeps
+    // its own id, as an unresolved profession keeps its (`ProfessionState`).
+    let ty = m.extra.villager_type_id.clone().unwrap_or_else(|| {
+        format!(
+            "minecraft:{}",
+            VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
+        )
+    });
     Tag::compound([
-        (
-            "type",
-            string(&format!(
-                "minecraft:{}",
-                VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
-            )),
-        ),
+        ("type", string(&ty)),
         ("profession", string(&m.extra.profession.id())),
         ("level", Tag::Int(m.extra.villager_level.max(1))),
     ])
 }
 
-/// Decode a stored identity without consulting a process-global custom registry.
-/// The game resolves it against its owning world only after entity reconstruction.
-pub fn read_identity(m: &mut Mob, data: &Tag) {
-    m.extra.profession = text(data.get("profession"))
+/// A `VillagerData.CODEC` decode: absent fields take the codec defaults
+/// (plains, none, 1). Ids are canonical (`namespace:path`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedVillagerData {
+    pub type_id: Option<String>,
+    pub profession_id: Option<String>,
+    pub level: i32,
+}
+
+/// One identifier field of the record: outer `None` is a present field the
+/// codec rejects (not a string, or not an identifier), which fails the
+/// whole record; `Some(None)` is an absent field, which takes its default.
+fn identifier_field(data: &Tag, key: &str) -> Option<Option<String>> {
+    match data.get(key) {
+        None => Some(None),
+        Some(Tag::String(s)) => {
+            let id = Identifier::parse(&s.to_string_lossy()).ok()?;
+            if id.path().is_empty() {
+                return None;
+            }
+            Some(Some(id.to_string()))
+        }
+        Some(_) => None,
+    }
+}
+
+/// `VillagerData.CODEC` over a tag: a record codec, so any invalid field
+/// fails the whole decode (`ValueInput.read` then reports the problem and
+/// yields no value). A well-formed id this build does not know still
+/// decodes; `apply_villager_data` keeps it unresolved instead of failing,
+/// as `ProfessionState::Unresolved` does and as a datapack-registered
+/// holder would resolve in vanilla.
+pub fn decode_villager_data(data: &Tag) -> Option<DecodedVillagerData> {
+    if !matches!(data, Tag::Compound(_)) {
+        return None;
+    }
+    let type_id = identifier_field(data, "type")?;
+    let profession_id = identifier_field(data, "profession")?;
+    let level = match data.get("level") {
+        None => 1,
+        Some(tag) => crate::save::number(Some(tag))?.clamp(1, i64::from(i32::MAX)) as i32,
+    };
+    Some(DecodedVillagerData {
+        type_id,
+        profession_id,
+        level,
+    })
+}
+
+/// Whether an entity tag's `VillagerData` decodes (the finalized test).
+pub fn has_decoded_villager_data(tag: &Tag) -> bool {
+    tag.get("VillagerData")
+        .is_some_and(|data| decode_villager_data(data).is_some())
+}
+
+/// Apply a decoded record. A type among the built-ins takes its variant
+/// slot; any other well-formed id is kept unresolved (the variant slot is
+/// left alone) and written back by `villager_data`.
+pub fn apply_villager_data(m: &mut Mob, decoded: &DecodedVillagerData) {
+    use crate::mobs::render::VILLAGER_TYPES;
+    match decoded.type_id.as_deref() {
+        None => {
+            m.extra.variant = 0;
+            m.extra.villager_type_id = None;
+        }
+        Some(id) => {
+            let builtin = id
+                .strip_prefix("minecraft:")
+                .and_then(|path| VILLAGER_TYPES.iter().position(|t| *t == path));
+            match builtin {
+                Some(t) => {
+                    m.extra.variant = t as u8;
+                    m.extra.villager_type_id = None;
+                }
+                None => m.extra.villager_type_id = Some(id.to_owned()),
+            }
+        }
+    }
+    m.extra.profession = decoded
+        .profession_id
         .as_deref()
         .map(ProfessionState::from_id)
         .unwrap_or_default();
+    m.extra.villager_level = decoded.level;
 }
 
 impl super::ResolvedProfessions {

@@ -17,6 +17,7 @@ pub(super) fn villager_data(m: &mut Mob, data: &[i32], builtin: &Builtin) {
     };
     if let Some(t) = index("minecraft:villager_type", kind, &VILLAGER_TYPES) {
         m.extra.variant = t;
+        m.extra.villager_type_id = None;
     }
     if let Some(p) = builtin
         .get("minecraft:villager_profession")

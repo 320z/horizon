@@ -360,6 +360,9 @@ impl Game<'_> {
         } else {
             self.client_villager(merchant)?
         };
+        if let Some(id) = &mob.extra.villager_type_id {
+            return Some(id.clone());
+        }
         let name = VILLAGER_TYPES[mob.extra.variant as usize % VILLAGER_TYPES.len()];
         Some(format!("minecraft:{name}"))
     }
@@ -384,6 +387,7 @@ impl Game<'_> {
             return false;
         }
         self.mobs[index].extra.variant = kind;
+        self.mobs[index].extra.villager_type_id = None;
         true
     }
 
@@ -620,7 +624,10 @@ pub(super) mod tests {
                 .try_into_engine(game.items())
                 .unwrap();
             let tag = horizon_client::entity_nbt::offers_to_nbt(&saved);
-            assert_eq!(horizon_client::entity_nbt::offers_from_nbt(&tag), saved);
+            assert_eq!(
+                horizon_client::entity_nbt::offers_from_nbt(&tag),
+                Some(saved)
+            );
 
             let stale = MerchantRef::new(EntityRef::new(
                 WorldEpoch::new(villager.entity().epoch().get() + 1),

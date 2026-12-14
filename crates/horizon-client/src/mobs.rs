@@ -1214,6 +1214,10 @@ pub struct Extra {
     pub variant2: u8,
     /// Villager or zombie-villager profession; no numeric mirror is stored.
     pub profession: villager::ProfessionState,
+    /// A saved `VillagerData.type` id outside the built-in types (a datapack
+    /// type): written back as-is while `variant` renders as plains. `None`
+    /// when the type is one of the built-ins.
+    pub villager_type_id: Option<String>,
     pub variant3: u8,
     /// VillagerData.level for villagers and zombie villagers.
     pub villager_level: i32,

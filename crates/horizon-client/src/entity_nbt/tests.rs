@@ -886,6 +886,201 @@ fn unresolved_villager_profession_round_trips_through_entity_nbt() {
     assert_eq!(villager_data(&reloaded), data);
 }
 
+fn villager_types() -> HashMap<String, Arc<MobType>> {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let def = Arc::make_mut(&mut kind);
+    def.id = "minecraft:villager".into();
+    def.species = crate::mobs::Species::Villager;
+    [("minecraft:villager".into(), kind)].into()
+}
+
+fn load_villager(snbt: &str, id: u32) -> Mob {
+    let tag = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
+    mob_from_nbt(&tag, &villager_types(), id, None).unwrap()
+}
+
+/// `AbstractVillager.addAdditionalSaveData` writes `Offers` only when the
+/// offers are not null: after `Villager.setVillagerData` (a profession
+/// change) nulls them, a save carries no `Offers` key, so the loaded offers
+/// are not resurrected on the next load.
+#[test]
+fn cleared_offers_leave_no_offers_key_on_save() {
+    let mut mob = load_villager(
+        r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
+            VillagerData:{type:"minecraft:plains",profession:"minecraft:farmer",level:2},
+            Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:4},sell:{id:"minecraft:glass",count:3}}]}}"#,
+        7,
+    );
+    let trade = mob.extra.trade.as_mut().unwrap();
+    assert!(!trade.unset && trade.offers.len() == 1);
+    // `Villager.setVillagerData(withProfession)`: the offers become null.
+    trade.offers.clear();
+    trade.unset = true;
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    assert_eq!(saved.get("Offers"), None, "{saved:?}");
+}
+
+/// `Villager.readAdditionalSaveData` reads `RestocksToday` unconditionally:
+/// a save carrying only that field keeps the day's restock count.
+#[test]
+fn a_lone_restocks_today_survives_a_load() {
+    let mob = load_villager(
+        r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],RestocksToday:5}"#,
+        7,
+    );
+    let trade = mob.extra.trade.as_ref().expect("trade from RestocksToday");
+    assert_eq!(trade.restocks_today, 5);
+    assert!(trade.unset);
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    assert_eq!(saved.get("RestocksToday"), Some(&Tag::Int(5)));
+}
+
+/// `VillagerData.CODEC` is a record codec: any invalid field (a level that
+/// is not a number, a type that is not an identifier, a profession that is
+/// not a string) fails the whole decode, so the constructor's plains /
+/// none / 1 stands and the save is unfinalized — the valid sibling fields
+/// are not applied piecemeal.
+#[test]
+fn a_malformed_villager_data_compound_is_discarded_whole() {
+    for data in [
+        r#"{type:"minecraft:taiga",profession:"minecraft:farmer",level:"three"}"#,
+        r#"{type:"Not An Id!",profession:"minecraft:farmer",level:3}"#,
+        r#"{type:"minecraft:taiga",profession:3,level:3}"#,
+    ] {
+        let mob = load_villager(
+            &format!(r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],VillagerData:{data}}}"#),
+            7,
+        );
+        assert_eq!(mob.extra.variant, 0, "{data}");
+        assert_eq!(mob.extra.profession.index(), Some(0), "{data}");
+        assert_eq!(mob.extra.villager_level, 1, "{data}");
+        let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+        assert_eq!(
+            saved.get("VillagerDataFinalized"),
+            Some(&Tag::Byte(0)),
+            "{data}"
+        );
+        assert_eq!(
+            villager_data(&mob),
+            Tag::compound([
+                ("type", string("minecraft:plains")),
+                ("profession", string("minecraft:none")),
+                ("level", Tag::Int(1)),
+            ]),
+            "{data}"
+        );
+    }
+}
+
+/// `MerchantOffers.CODEC` is a list of record codecs: a recipe missing a
+/// required field fails the whole `Offers` (read back as null offers), not
+/// just that recipe. The numeric fields are lenient optionals and keep
+/// their defaults, so a wrong-typed `uses` does not fail the list.
+#[test]
+fn a_malformed_recipe_fails_the_whole_offers_list() {
+    let valid = r#"{buy:{id:"minecraft:emerald",count:4},sell:{id:"minecraft:glass",count:3}}"#;
+    let mob = load_villager(
+        &format!(
+            r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
+                Offers:{{Recipes:[{valid},{{buy:{{id:"minecraft:emerald",count:4}}}}]}}}}"#
+        ),
+        7,
+    );
+    let trade = mob.extra.trade.as_ref().expect("trade scalars");
+    assert!(trade.unset && trade.offers.is_empty(), "{trade:?}");
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    assert_eq!(saved.get("Offers"), None, "{saved:?}");
+
+    let mob = load_villager(
+        &format!(
+            r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
+                Offers:{{Recipes:[{{buy:{{id:"minecraft:emerald",count:4}},
+                    sell:{{id:"minecraft:glass",count:3}},uses:"many"}}]}}}}"#
+        ),
+        7,
+    );
+    let trade = mob.extra.trade.as_ref().expect("trade");
+    assert!(!trade.unset, "{trade:?}");
+    assert_eq!(trade.offers.len(), 1);
+    assert_eq!(trade.offers[0].uses, 0);
+}
+
+/// A `VillagerData.type` minted by a datapack resolves in vanilla against
+/// the full villager-type registry and is saved back as-is; Horizon has no
+/// such registry entry for it, so the id is kept unresolved (like a
+/// profession) and written back instead of collapsing to plains.
+#[test]
+fn a_custom_villager_type_round_trips() {
+    let data = Tag::compound([
+        ("type", string("example:mars")),
+        ("profession", string("minecraft:farmer")),
+        ("level", Tag::Int(2)),
+    ]);
+    let tag = Tag::compound([
+        ("id", string("minecraft:villager")),
+        ("Pos", doubles(&[0.0, 100.0, 0.0])),
+        ("VillagerData", data.clone()),
+    ]);
+    let mob = mob_from_nbt(&tag, &villager_types(), 7, None).unwrap();
+    assert_eq!(villager_data(&mob), data);
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    let reloaded = mob_from_nbt(&saved, &villager_types(), 8, None).unwrap();
+    assert_eq!(villager_data(&reloaded), data);
+}
+
+/// `GlobalPos.CODEC` saves the dimension with the position: a job site in
+/// the nether (and a potential site in a custom dimension) is written back
+/// with its own dimension, not the overworld.
+#[test]
+fn brain_memory_dimensions_round_trip() {
+    let global_pos = |dimension: &str, pos: [i32; 3]| {
+        Tag::compound([(
+            "value",
+            Tag::compound([
+                ("dimension", string(dimension)),
+                ("pos", Tag::IntArray(pos.to_vec())),
+            ]),
+        )])
+    };
+    let tag = Tag::compound([
+        ("id", string("minecraft:villager")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        (
+            "Brain",
+            Tag::compound([(
+                "memories",
+                Tag::compound([
+                    (
+                        "minecraft:job_site",
+                        global_pos("minecraft:the_nether", [1, 2, 3]),
+                    ),
+                    (
+                        "minecraft:potential_job_site",
+                        global_pos("example:custom", [4, 5, 6]),
+                    ),
+                ]),
+            )]),
+        ),
+    ]);
+    let mob = mob_from_nbt(&tag, &villager_types(), 7, None).unwrap();
+    assert_eq!(mob.extra.home, Some([1, 2, 3]));
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    let memories = saved.get("Brain").and_then(|b| b.get("memories")).unwrap();
+    let value = |key: &str| memories.get(key).and_then(|j| j.get("value")).unwrap();
+    assert_eq!(
+        value("minecraft:job_site").get("dimension"),
+        Some(&string("minecraft:the_nether"))
+    );
+    assert_eq!(
+        value("minecraft:job_site").get("pos"),
+        Some(&Tag::IntArray(vec![1, 2, 3]))
+    );
+    assert_eq!(
+        value("minecraft:potential_job_site").get("dimension"),
+        Some(&string("example:custom"))
+    );
+}
+
 #[test]
 fn loaded_villager_command_names_follow_profession_and_custom_name() {
     use crate::mobs::Species;
