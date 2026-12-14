@@ -2912,12 +2912,14 @@ fn tokens_renew_in_the_background_under_six_hours_left() {
         at
     ));
     // A transient failure kept its expiry: re-inspected on the periodic check while the
-    // token is inside the renewal window (and with no expiry read), so it can recover.
+    // token is inside the renewal window, so it can recover. With no expiry read the status
+    // came from a keychain/lock failure, not the network: never due, or the periodic check
+    // would re-read (and re-prompt to unlock) the keychain every `RENEW_CHECK_EVERY`.
     assert!(session::renew_ahead(
         &left(5 * 3600, session::State::Retry),
         at
     ));
-    assert!(session::renew_ahead(
+    assert!(!session::renew_ahead(
         &session::Status {
             state: session::State::Retry,
             expires_at: None,

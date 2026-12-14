@@ -230,16 +230,18 @@ fn status_within(
 /// Whether a background renewal is due for an account whose last status is `status`, at `now`:
 /// a usable sign-in whose token has less than [`RENEW_AHEAD`] left. Play renews only below an
 /// hour; renewing earlier, while the launcher waits, keeps the renewal's round trips off Play.
-/// A `Retry` (a transient failure kept its expiry, or none could be read) is due on the same
-/// terms, and also with no expiry read: the periodic check re-inspects it every
-/// `RENEW_CHECK_EVERY` (its bound), so a recovered network renews without a wake or an explicit
-/// action. `SignInRequired` is never due.
+/// A `Retry` with its expiry kept (a transient network failure) is due on the same terms: the
+/// periodic check re-inspects it every `RENEW_CHECK_EVERY` (its bound), so a recovered network
+/// renews without a wake or an explicit action. A `Retry` with no expiry came from
+/// [`Status::failed`] (an unreadable or locked keychain, or the operations lock failing), not
+/// from the network; re-inspecting it on the periodic check would re-read the keychain every
+/// `RENEW_CHECK_EVERY` and on every wake, repeatedly prompting to unlock it while the launcher
+/// sits idle. `SignInRequired` is never due.
 pub fn renew_ahead(status: &Status, now: u64) -> bool {
     match status.state {
-        State::Ready | State::NeedsRefresh => {
+        State::Ready | State::NeedsRefresh | State::Retry => {
             status.expires_at.is_some_and(|at| at <= now + RENEW_AHEAD)
         }
-        State::Retry => status.expires_at.is_none_or(|at| at <= now + RENEW_AHEAD),
         State::SignInRequired | State::OwnershipRequired => false,
     }
 }
