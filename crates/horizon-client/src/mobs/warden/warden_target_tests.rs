@@ -139,20 +139,20 @@ fn an_allied_vibration_is_not_heard() {
             targetable: true,
             ..Context::default()
         };
-        let ally = heard_by(ctx, &teams, m.id, true);
+        let ally = warden_brain::heard_by(ctx, &teams, m.id, true);
         assert!(!ally.targetable, "the team mate is not one it may target");
         assert!(
             !can_receive_vibration(&m, None, [0, 64, 0], &ally),
             "an ally is unheard"
         );
-        let stranger = heard_by(ctx, &w.teams, m.id, true);
+        let stranger = warden_brain::heard_by(ctx, &w.teams, m.id, true);
         assert!(stranger.targetable);
         assert!(
             can_receive_vibration(&m, None, [0, 64, 0], &stranger),
             "a stranger is heard"
         );
         // A source on no team at all: `teams_allied` needs both sides.
-        let none = heard_by(ctx, &Teams::default(), m.id, true);
+        let none = warden_brain::heard_by(ctx, &Teams::default(), m.id, true);
         assert!(can_receive_vibration(&m, None, [0, 64, 0], &none));
     });
     assert!(ran, "vanilla data is missing");
@@ -208,7 +208,7 @@ fn the_warden_ignores_what_lies_outside_the_border() {
             ..Context::default()
         };
         assert!(
-            !heard_by(living, &w.teams, m.id, false).targetable,
+            !warden_brain::heard_by(living, &w.teams, m.id, false).targetable,
             "a source outside the border"
         );
         let stand = Context {
@@ -218,11 +218,11 @@ fn the_warden_ignores_what_lies_outside_the_border() {
             ..Context::default()
         };
         assert!(
-            !heard_by(stand, &w.teams, m.id, true).targetable,
+            !warden_brain::heard_by(stand, &w.teams, m.id, true).targetable,
             "an armor stand"
         );
         assert!(
-            heard_by(living, &w.teams, m.id, true).targetable,
+            warden_brain::heard_by(living, &w.teams, m.id, true).targetable,
             "a stranger inside the border"
         );
     });

@@ -10,7 +10,7 @@ use horizon_client::{
     containers::BlockEntity,
     effects::{EffectInstance, PlayerEffects},
     fast_hash::{FxHashMap, FxHashSet},
-    mobs::{Mob, Species, Who, allay, equine, warden},
+    mobs::{Mob, Species, Who, allay, equine, warden, warden_brain},
     particles::{ParticleOptions, ParticleType},
     sculk::{self, Context, Info, SculkEntity, SculkKind, WardenSpawnTracker},
     text::Text,
@@ -1232,7 +1232,7 @@ impl Game<'_> {
             Some(Who::Player) => self
                 .player
                 .as_ref()
-                .is_some_and(|p| warden::box_within_border(Some(geometry), p.bounds())),
+                .is_some_and(|p| warden_brain::box_within_border(Some(geometry), p.bounds())),
             // A mob out of the list (an exploding creeper) has no box to
             // look up here: `explode_event` already applied this border
             // half to the carried bounds, in the `targetable` it restored.
@@ -1240,10 +1240,10 @@ impl Game<'_> {
                 .mobs
                 .iter()
                 .find(|m| m.id == id)
-                .is_none_or(|m| warden::box_within_border(Some(geometry), m.bounds())),
+                .is_none_or(|m| warden_brain::box_within_border(Some(geometry), m.bounds())),
             None => true,
         };
-        let ctx = warden::heard_by(
+        let ctx = warden_brain::heard_by(
             *ctx,
             &self.mob_teams(),
             self.mobs[index].id,
@@ -2685,7 +2685,7 @@ impl Game<'_> {
             && self.mob_slot(id).is_none()
         {
             ctx.targetable = blast.source_bounds.is_none_or(|b| {
-                warden::box_within_border(Some(self.border.geometry()), b)
+                warden_brain::box_within_border(Some(self.border.geometry()), b)
             });
         }
         self.post_game_event("minecraft:explode", at, ctx);

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::health::{Attack, DamageLevel, mob_source};
 use crate::sculk::{self, Context, Info};
-use horizon_core::geometry::{Aabb, Axis, Vec3, border::BorderGeometry, trig::Mth};
+use horizon_core::geometry::{Vec3, border::BorderGeometry, trig::Mth};
 use horizon_protocol::entity_data::PositionSource;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -408,53 +408,6 @@ fn closer_than(m: &Mob, p: Vec3, horizontal: f64, vertical: f64) -> bool {
     dx * dx + dz * dz < horizontal * horizontal && dy * dy < vertical * vertical
 }
 
-// ---- entity facts ----
-
-/// `Entity.isAlliedTo`: `source` on `warden`'s team (`Team.isAlliedTo`).
-fn allied(teams: &super::Teams<'_>, warden: u32, source: Option<Who>) -> bool {
-    let Some(source) = source else {
-        return false;
-    };
-    crate::scoreboard::teams_allied(teams.of(Who::Mob(warden)), teams.of(source))
-}
-/// `WorldBorder.isWithinBounds(BlockPos)`: the block's own x/z, no margin;
-/// no border in this world view counts as within.
-pub fn block_within_border(border: Option<&BorderGeometry>, pos: [i32; 3]) -> bool {
-    border.is_none_or(|b| b.is_within_bounds(f64::from(pos[0]), f64::from(pos[2]), 0.0))
-}
-/// `WorldBorder.isWithinBounds(AABB)`: both corners, the far one pulled in
-/// by `1.0E-5F`; no border in this world view counts as within.
-pub fn box_within_border(border: Option<&BorderGeometry>, bounds: Aabb) -> bool {
-    let Some(border) = border else { return true };
-    let inset = f64::from(1.0e-5_f32);
-    border.is_within_bounds(bounds.min(Axis::X), bounds.min(Axis::Z), 0.0)
-        && border.is_within_bounds(
-            bounds.max(Axis::X) - inset,
-            bounds.max(Axis::Z) - inset,
-            0.0,
-        )
-}
-/// A `GameEvent.Context` as this warden reads it: `canReceiveVibration`
-/// refuses a living source its `canTargetEntity` rejects, allies included.
-/// `source_in_border` is that rejection's border half
-/// (`isWithinBounds` of the source's box), by caller, which holds the
-/// source; a living source with no player or mob actor is an armor stand,
-/// which `canTargetEntity` excludes outright.
-pub fn heard_by(
-    ctx: Context,
-    teams: &super::Teams<'_>,
-    warden: u32,
-    source_in_border: bool,
-) -> Context {
-    Context {
-        targetable: ctx.targetable
-            && source_in_border
-            && !(ctx.living && ctx.source.and_then(|source| source.actor()).is_none())
-            && !allied(teams, warden, ctx.source.and_then(|source| source.actor())),
-        ..ctx
-    }
-}
-
 /// The mob part of `Warden.canTargetEntity` that a `GameEvent.Context`'s
 /// `targetable` flag carries: alive, not a warden, not invulnerable.
 pub fn can_be_targeted(m: &Mob) -> bool {
@@ -474,9 +427,9 @@ pub fn can_target(w: &MobWorld, warden: u32, who: Who) -> bool {
             .is_some_and(|s| s.alive && s.species != Species::Warden && !s.invulnerable),
     };
     targetable
-        && !allied(&w.teams, warden, Some(who))
+        && !warden_brain::allied(&w.teams, warden, Some(who))
         && w.target_info(who)
-            .is_some_and(|t| box_within_border(w.border, t.bounds))
+            .is_some_and(|t| warden_brain::box_within_border(w.border, t.bounds))
 }
 fn position_of(w: &MobWorld, who: Who) -> Option<Vec3> {
     w.target_info(who).map(|t| t.position)
@@ -666,7 +619,7 @@ pub fn can_receive_vibration(
         && m.alive()
         && !st.brain.mem.vibration_cooldown.present()
         && !digging_or_emerging(m)
-        && block_within_border(border, pos)
+        && warden_brain::block_within_border(border, pos)
         && (!ctx.living || ctx.targetable)
 }
 /// `VibrationSystem.Listener.handleGameEvent` for the warden: a free
@@ -763,9 +716,10 @@ pub fn hear_mob_events(
             living: true,
             ..Context::default()
         };
-        let source_in_border = who.is_some_and(|s| box_within_border(w.border, s.bounds()));
+        let source_in_border =
+            who.is_some_and(|s| warden_brain::box_within_border(w.border, s.bounds()));
         for m in mobs.iter_mut().filter(|m| m.extra.warden.is_some()) {
-            let ctx = heard_by(ctx, &w.teams, m.id, source_in_border);
+            let ctx = warden_brain::heard_by(ctx, &w.teams, m.id, source_in_border);
             listen(m, w.game_time, event, at, &ctx, w.border, |a, b| {
                 sculk::is_occluded(a, b, |p| {
                     let block = w.world.block(p.x, p.y, p.z);
