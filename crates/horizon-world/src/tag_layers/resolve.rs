@@ -15,17 +15,23 @@ impl TagLayers {
     /// fails its tag.
     ///
     /// The sorter adds required edges first, then optional ones, each only
-    /// when it would not close a cycle (`addDependencyIfNotCyclic`), and
-    /// builds in postorder, so a required `#tag` whose target was not
-    /// published before it fails its tag, while an optional (or removal)
-    /// reference to a not-yet-built tag just adds/removes nothing. A cycle
-    /// through optional or removal references therefore publishes its tags,
-    /// truncated at the dropped back-edges; only a cycle through required
-    /// references fails every tag on it, whose required dependents then
-    /// fail in turn.
+    /// when it would not close a cycle (`addDependencyIfNotCyclic`: the
+    /// edge is dropped exactly when its target already reaches its source
+    /// through retained edges), and builds in postorder over the retained
+    /// edges, so a required `#tag` whose target was not published before
+    /// it fails its tag, while an optional (or removal) reference to a
+    /// not-yet-built tag just adds/removes nothing. A cycle through
+    /// optional or removal references therefore publishes its tags along
+    /// the retained chain (in a three-tag optional ring the last-built
+    /// tag expands a fully built successor and holds every element),
+    /// while edges the sorter dropped expand nothing; only a cycle
+    /// through required references fails every tag on it, whose required
+    /// dependents then fail in turn.
     ///
-    /// Graph traversal is O(V + E), plus the work of applying members in
-    /// entry order for successfully built tags.
+    /// Graph traversal is O(V + E), plus the reachability check for each
+    /// in-component edge when a multi-tag component's retained edges are
+    /// selected, plus the work of applying members in entry order for
+    /// successfully built tags.
     pub fn resolve_all(
         raw: HashMap<String, Self>,
         known: impl Fn(&str) -> bool,
@@ -84,15 +90,20 @@ impl TagLayers {
             }
         }
         let mut ordered_seen = vec![false; names.len()];
-        let mut buildable_mark = vec![false; names.len()];
+        let mut component_mark = vec![false; names.len()];
+        // Retained edges per tag, filled only inside a multi-tag component
+        // and cleared again before the next one.
+        let mut retained: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+        let mut reach_seen = vec![false; names.len()];
         for tags in all_components.into_iter().rev() {
             let order: Vec<usize> = match tags.as_slice() {
                 &[tag] => vec![tag],
                 _ => {
                     // A cycle through required references fails its tags; the
-                    // rest build in required-dependency order, expanding a
-                    // reference to a tag built later in the component as
-                    // nothing, as `TagEntry.build` does for an unpublished tag.
+                    // rest build in the sorter's retained-edge postorder,
+                    // expanding a reference to a tag built later in the
+                    // component as nothing, as `TagEntry.build` does for an
+                    // unpublished tag.
                     let mut buildable = Vec::new();
                     for &tag in &tags {
                         if required_cycle[tag] {
@@ -101,21 +112,67 @@ impl TagLayers {
                             buildable.push(tag);
                         }
                     }
-                    for &tag in &buildable {
-                        buildable_mark[tag] = true;
-                    }
-                    let order =
-                        postorder(buildable.iter().copied(), &required_dependencies, |tag| {
-                            buildable_mark[tag] && !std::mem::replace(&mut ordered_seen[tag], true)
+                    if buildable.len() <= 1 {
+                        buildable
+                    } else {
+                        for &tag in &tags {
+                            component_mark[tag] = true;
+                        }
+                        // `DependencySorter.orderByDependencies` adds edges
+                        // required first, then optional, each only when the
+                        // target does not already reach the source through
+                        // retained edges (`addDependencyIfNotCyclic` over
+                        // `isCyclic`), over every tag in the component --
+                        // required-cycle tags included, as in vanilla; they
+                        // are skipped when their turn to build comes. Removals
+                        // have no vanilla sorter pass; they are added last,
+                        // optional-like, as before. Ingestion order is
+                        // `names` order (the index).
+                        let mut ingestion = tags.clone();
+                        ingestion.sort_unstable();
+                        for pass in 0..3 {
+                            for &tag in &ingestion {
+                                for entry in &layers[tag].0 {
+                                    let category = if entry.remove {
+                                        2
+                                    } else if entry.required {
+                                        0
+                                    } else {
+                                        1
+                                    };
+                                    let Some(name) = entry.id.strip_prefix('#') else {
+                                        continue;
+                                    };
+                                    let Some(&child) = index.get(name) else {
+                                        continue;
+                                    };
+                                    if category != pass || !component_mark[child] {
+                                        continue;
+                                    }
+                                    if !reaches(&retained, child, tag, &mut reach_seen) {
+                                        retained[tag].push(child);
+                                    }
+                                }
+                            }
+                        }
+                        let order = postorder(ingestion.iter().copied(), &retained, |tag| {
+                            component_mark[tag] && !std::mem::replace(&mut ordered_seen[tag], true)
                         });
-                    for &tag in &buildable {
-                        buildable_mark[tag] = false;
-                        ordered_seen[tag] = false;
+                        for &tag in &tags {
+                            component_mark[tag] = false;
+                            ordered_seen[tag] = false;
+                            retained[tag].clear();
+                        }
+                        order
                     }
-                    order
                 }
             };
             for tag in order {
+                // Tags on a required cycle were failed above; the retained
+                // postorder still walks through them, as vanilla's does.
+                if failed[tag] {
+                    continue;
+                }
                 let missing: Vec<&str> = layers[tag]
                     .0
                     .iter()
@@ -157,6 +214,33 @@ impl TagLayers {
             .filter_map(|((name, members), failed)| (!failed).then_some((name, members)))
             .collect()
     }
+}
+
+/// `DependencySorter.isCyclic`: whether `target` reaches `from` in at
+/// least one retained step. `seen` is scratch, restored before returning.
+fn reaches(retained: &[Vec<usize>], from: usize, target: usize, seen: &mut [bool]) -> bool {
+    let mut pending: Vec<usize> = retained[from].clone();
+    let mut visited = Vec::new();
+    while let Some(tag) = pending.pop() {
+        #[cfg(test)]
+        super::work_budget::check_step();
+        if seen[tag] {
+            continue;
+        }
+        seen[tag] = true;
+        visited.push(tag);
+        if tag == target {
+            for tag in visited {
+                seen[tag] = false;
+            }
+            return true;
+        }
+        pending.extend(retained[tag].iter().copied());
+    }
+    for tag in visited {
+        seen[tag] = false;
+    }
+    false
 }
 
 fn components(dependencies: &[Vec<usize>]) -> Vec<Vec<usize>> {
@@ -299,6 +383,101 @@ mod tests {
             a.contains(&"minecraft:dirt".to_string()),
             "c expands a as published: c={c:?} a={a:?}"
         );
+    }
+
+    #[test]
+    fn optional_three_ring_builds_a_chain_with_one_full_tag() {
+        // Ring of optional references a -> b -> c -> a. The sorter retains
+        // two of the three optional edges and drops the one that would
+        // close the cycle, then builds postorder along the retained chain,
+        // so member counts are 1, 2 and 3 and the last-built tag (which
+        // expands the middle tag, which expanded the first) holds all
+        // three elements. Which tag is last depends on ingestion order,
+        // so this pins the chain shape, not the names.
+        let resolved = TagLayers::resolve_all(
+            HashMap::from([
+                (
+                    "minecraft:a".into(),
+                    layers(json!([
+                        "minecraft:stick",
+                        {"id": "#minecraft:b", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:b".into(),
+                    layers(json!([
+                        "minecraft:dirt",
+                        {"id": "#minecraft:c", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:c".into(),
+                    layers(json!([
+                        "minecraft:apple",
+                        {"id": "#minecraft:a", "required": false}
+                    ])),
+                ),
+            ]),
+            |_| true,
+        );
+        let own = [
+            ("minecraft:a", "minecraft:stick"),
+            ("minecraft:b", "minecraft:dirt"),
+            ("minecraft:c", "minecraft:apple"),
+        ];
+        let mut by_size: Vec<_> = own
+            .iter()
+            .map(|(tag, element)| {
+                let members = &resolved[*tag];
+                assert!(
+                    members.contains(&(*element).to_string()),
+                    "{tag} keeps its own element: {members:?}"
+                );
+                (*tag, members.clone())
+            })
+            .collect();
+        by_size.sort_by_key(|(_, members)| members.len());
+        let sizes: Vec<usize> = by_size.iter().map(|(_, m)| m.len()).collect();
+        assert_eq!(sizes, [1, 2, 3], "chain member counts: {by_size:?}");
+        // The sets nest: each tag expands the next tag in the retained
+        // chain, so the 2-tag holds the 1-tag's element plus its own and
+        // the 3-tag holds everything.
+        assert_eq!(by_size[0].1.len(), 1);
+        assert!(
+            by_size[1].1.contains(&by_size[0].1[0]),
+            "middle expands first: {by_size:?}"
+        );
+        assert!(
+            by_size[1].1.iter().all(|m| by_size[2].1.contains(m)),
+            "full tag expands middle: {by_size:?}"
+        );
+        assert_eq!(by_size[2].1.len(), 3);
+    }
+
+    #[test]
+    fn required_three_ring_still_fails_every_tag() {
+        // A cycle through required references only: the sorter drops one
+        // required edge for ordering, the first-built tag then misses its
+        // required reference to the unpublished next tag and fails, and
+        // the failure cascades around the ring.
+        let resolved = TagLayers::resolve_all(
+            HashMap::from([
+                (
+                    "minecraft:a".into(),
+                    layers(json!(["minecraft:stick", "#minecraft:b"])),
+                ),
+                (
+                    "minecraft:b".into(),
+                    layers(json!(["minecraft:dirt", "#minecraft:c"])),
+                ),
+                (
+                    "minecraft:c".into(),
+                    layers(json!(["minecraft:apple", "#minecraft:a"])),
+                ),
+            ]),
+            |_| true,
+        );
+        assert!(resolved.is_empty(), "{resolved:?}");
     }
 
     #[test]
