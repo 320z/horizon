@@ -84,26 +84,35 @@ pub(super) fn player_for(
     // (`source_uuid`, a guest boat driver's splash included, or the
     // projectile owner's), and what it does when the vibration arrives —
     // the warden's anger above all — reads the player this tick sees. Seeing
-    // a nearer guest would put that anger on the wrong player.
-    if let Some(uuid) = vibration_player_uuid(m) {
-        if host.is_some_and(|v| v.uuid == uuid) {
-            return None;
-        }
-        if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == uuid) {
-            return Some(*conn);
+    // a nearer guest would put that anger on the wrong player. A player
+    // vibration with no UUID is the window player's own (a guest's context
+    // always names its guest), so the host is seen, not the nearest guest.
+    if let Some(player) = vibration_player(m) {
+        match player {
+            VibrationPlayer::Host => return None,
+            VibrationPlayer::Named(uuid) => {
+                if host.is_some_and(|v| v.uuid == uuid) {
+                    return None;
+                }
+                if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == uuid) {
+                    return Some(*conn);
+                }
+            }
         }
     }
     let aimed = m.ai.target == Some(Who::Player);
     choose(m.position, targeting, aimed, host, guests, bound)
 }
 
-/// The player a mob's pending vibration names, by the UUID its info saved
-/// when the event was posted: the source player, or the player who shot the
-/// projectile (`owner`). A loaded vibration's info has no live source, so a
-/// `None` source with a UUID counts too (a mob's UUID names no player view
-/// and falls through). `None` when no vibration is travelling or waiting, or
-/// it names no player.
-fn vibration_player_uuid(m: &Mob) -> Option<[i32; 4]> {
+/// The player a mob's pending vibration names: the source player, or the
+/// player who shot the projectile (`owner`) — by the UUID its info saved
+/// when the event was posted, or the window player when it saved none (a
+/// guest's context always carries its UUID, the window player's never
+/// does). A loaded vibration's info has no live source, so a `None` source
+/// with a UUID counts too (a mob's UUID names no player view and falls
+/// through). `None` when no vibration is travelling or waiting, or it names
+/// no player.
+fn vibration_player(m: &Mob) -> Option<VibrationPlayer> {
     let data = match (&m.extra.warden, &m.extra.allay) {
         (Some(w), _) => Some(&w.vibration),
         (_, Some(a)) => Some(&a.vibration),
@@ -114,15 +123,25 @@ fn vibration_player_uuid(m: &Mob) -> Option<[i32; 4]> {
         if (info.source == Some(Who::Player.into()) || info.source.is_none())
             && let Some(uuid) = info.source_uuid
         {
-            return Some(uuid);
+            return Some(VibrationPlayer::Named(uuid));
         }
         if info.owner == Some(Who::Player)
             && let Some(uuid) = info.owner_uuid
         {
-            return Some(uuid);
+            return Some(VibrationPlayer::Named(uuid));
+        }
+        if info.source == Some(Who::Player.into()) || info.owner == Some(Who::Player) {
+            return Some(VibrationPlayer::Host);
         }
     }
     None
+}
+
+/// [`vibration_player`]'s answer: the window player, or the named player by
+/// the UUID its info saved.
+enum VibrationPlayer {
+    Host,
+    Named([i32; 4]),
 }
 
 fn choose(
@@ -1049,6 +1068,12 @@ mod tests {
         // From the host: the host is seen.
         let mut info = info;
         info.source_uuid = Some(host.uuid);
+        warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
+        // The host's own splash names no UUID (only a guest's context
+        // carries one): the host is still seen, not the nearer guest.
+        let mut info = info;
+        info.source_uuid = None;
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
         assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
     }
