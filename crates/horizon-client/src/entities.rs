@@ -4296,6 +4296,7 @@ mod slime_bounce_tests {
             air: horizon_world::registry::BlockStateId(0),
             woods: Default::default(),
             sign_texts: Default::default(),
+            experience: Default::default(),
         };
         item.tick_settle(
             &world,
