@@ -1014,8 +1014,8 @@ mod tests {
             // A dead current still in the level (9006, health 0, not yet
             // removed) resolves and stands against a farther offer.
             game.mobs
-                .push(Mob::new(9005, piglin_kind, Vec3::new(20.0, 64.0, 0.0), 0.0));
-            let mut dead = Mob::new(9006, zombie_kind, Vec3::new(21.0, 64.0, 0.0), 0.0);
+                .push(Mob::new(9005, piglin_kind.clone(), Vec3::new(20.0, 64.0, 0.0), 0.0));
+            let mut dead = Mob::new(9006, zombie_kind.clone(), Vec3::new(21.0, 64.0, 0.0), 0.0);
             dead.health = 0.0;
             game.mobs.push(dead);
             {
