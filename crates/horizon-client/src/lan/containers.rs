@@ -674,7 +674,7 @@ impl Hub {
         }))
     }
 
-    fn send_menu_content(&mut self, i: usize, mut items: Vec<Option<ItemStack>>) {
+    pub(super) fn send_menu_content(&mut self, i: usize, mut items: Vec<Option<ItemStack>>) {
         for j in 0..36 {
             items.push(self.guests[i].inventory[player_slot(j)].clone());
         }
@@ -698,50 +698,6 @@ impl Hub {
             g.send(&packet);
             g.inventory_told();
         });
-    }
-
-    /// `AbstractContainerMenu.synchronizeCarriedToRemote`, which
-    /// `broadcastChanges` runs after the slots and before the data slots:
-    /// the carried stack reaches the client whenever it stops being the
-    /// one last sent, click or no click.
-    pub fn sync_carried(&mut self, i: usize) {
-        let carried = self.guests[i].carried.clone();
-        if self.guests[i].sent_carried.as_ref() == Some(&carried) {
-            return;
-        }
-        let net = self.stack(&carried);
-        self.guests.update(i, |g| {
-            g.sent_carried = Some(carried);
-            g.send(&C::SetCursorItem(play::SetCursorItem { item: net }));
-        });
-    }
-
-    /// A full-state send (`sendAllDataToRemote`) that carried `carried` to
-    /// the guest on `conn` told it its carried stack:
-    /// `AbstractContainerMenu.lastSentCarried` takes it.
-    pub fn note_carried_sent(&mut self, conn: u32, carried: &Option<ItemStack>) {
-        if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
-            let carried = carried.clone();
-            self.guests.update(i, |g| g.sent_carried = Some(carried));
-        }
-    }
-
-    /// `AbstractContainerMenu.sendAllDataToRemote` for the guest's open
-    /// block container `window`: every slot and the carried stack again.
-    pub fn resend_menu(&mut self, conn: u32, window: i32, world: &World) {
-        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
-            return;
-        };
-        let g = &self.guests[i];
-        let Some(items) = g
-            .menu
-            .as_ref()
-            .filter(|m| window != 0 && m.window == window)
-            .and_then(|m| m.slots.read(world, g))
-        else {
-            return;
-        };
-        self.send_menu_content(i, items);
     }
 
     fn close_container_at(&mut self, i: usize) {
