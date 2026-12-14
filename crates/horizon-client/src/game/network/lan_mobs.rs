@@ -1072,7 +1072,6 @@ mod tests {
         assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
         // The host's own splash names no UUID (only a guest's context
         // carries one): the host is still seen, not the nearer guest.
-        let mut info = info;
         info.source_uuid = None;
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
         assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
