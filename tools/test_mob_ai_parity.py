@@ -563,16 +563,19 @@ def scenarios():
     add('villager_golem_panic', 100, ['fill -2 -60 -3 4 -60 4 minecraft:oak_fence', 'fill -1 -60 -2 3 -60 3 minecraft:air',
                                       'player 14.5 -60 0.5'] + golem_callers[:3]
         + ['mob minecraft:zombie 6.5 -60 0.5 90 86 persistent noai'], 'time=18000')
-    # A pen of motionless cows on every column the gossip summon can draw
-    # (each caller's start ±8): every candidate's box meets a cow, so vanilla
-    # discards all ten attempts and no golem appears
-    # (IronGolem.checkSpawnObstruction's isUnobstructed). The callers' own
-    # columns stay cow-free; a candidate there still meets the neighbouring
-    # cows, the golem being 1.4 wide.
-    villager_columns = {(0, 0), (2, 0), (0, 2), (2, 2), (1, -2)}
+    # Motionless cows on a sparse grid (every second column, offset odd/odd)
+    # covering every column the gossip summon can draw (each caller's start
+    # ±8, plus their wandering room): a candidate's 1.4-wide box strictly
+    # overlaps a cow's 0.9-wide box whenever their columns differ by at most
+    # one in both axes, and the offset grid puts such a cow by every
+    # candidate (most by two or four), so vanilla discards all ten attempts
+    # and no golem appears (IronGolem.checkSpawnObstruction's
+    # isUnobstructed). The spacing keeps the cows (and the callers, on the
+    # even columns between them) out of contact with each other: a cow on
+    # every column made the pen a dense push chain whose last-ulp float
+    # divergence swamped the summon being tested.
     cows = [f'mob minecraft:cow {x + 0.5} -60 {z + 0.5} 0 {1000 + i} persistent noai'
-            for i, (x, z) in enumerate((x, z) for x in range(-8, 11) for z in range(-10, 11)
-                                       if (x, z) not in villager_columns)]
+            for i, (x, z) in enumerate((x, z) for x in range(-11, 14, 2) for z in range(-13, 14, 2))]
     add('villager_golem_blocked', 200, ['player 14.5 -60 0.5'] + golem_callers + cows, 'time=100')
     # Mob.checkDespawn removes disallowed types before persistence/NoAI checks.
     # Keep the non-Peaceful controls and the allowed hostile/neutral exceptions.
