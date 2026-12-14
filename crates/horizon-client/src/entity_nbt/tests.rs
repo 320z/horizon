@@ -992,11 +992,9 @@ fn a_malformed_recipe_fails_the_whole_offers_list() {
     assert_eq!(saved.get("Offers"), None, "{saved:?}");
 
     let mob = load_villager(
-        &format!(
-            r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
-                Offers:{{Recipes:[{{buy:{{id:"minecraft:emerald",count:4}},
-                    sell:{{id:"minecraft:glass",count:3}},uses:"many"}}]}}}}"#
-        ),
+        r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
+            Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:4},
+                sell:{id:"minecraft:glass",count:3},uses:"many"}]}}"#,
         7,
     );
     let trade = mob.extra.trade.as_ref().expect("trade");
