@@ -93,7 +93,10 @@ pub(super) struct RecipeUi {
     /// Ticks, for the ghost and button cycling (`RecipeBookComponent.time`).
     time: f32,
     ghost: Vec<Ghost>,
-    last_placed: Option<String>,
+    /// `lastPlacedRecipe`: the placed recipe's id and display id (the display
+    /// alone is the vanilla identity; the id keeps entries whose display is
+    /// not numbered yet distinct).
+    last_placed: Option<(String, i32)>,
     overlay: Option<Overlay>,
     /// A press landed in the search box, so a drag selects text in it.
     search_drag: bool,
@@ -905,10 +908,11 @@ impl Game<'_> {
                 let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
                 if !right && inside(cursor, x, y, 24.0, 24.0) {
                     let shift = self.shift_down();
-                    if self.try_place(*entry, shift) {
-                        self.remember_click(*entry);
-                        self.close_narrow_book(book_type, &batch);
+                    if !self.try_place(*entry, shift) {
+                        return false;
                     }
+                    self.remember_click(*entry);
+                    self.close_narrow_book(book_type, &batch);
                     return true;
                 }
             }
@@ -949,10 +953,11 @@ impl Game<'_> {
                 let step = self.swap_index();
                 let (entry, _) = button.entries[step % button.entries.len()];
                 let shift = self.shift_down();
-                if self.try_place(entry, shift) {
-                    self.remember_click(entry);
-                    self.close_narrow_book(book_type, &batch);
+                if !self.try_place(entry, shift) {
+                    return false;
                 }
+                self.remember_click(entry);
+                self.close_narrow_book(book_type, &batch);
             }
             return true;
         }
@@ -1206,7 +1211,7 @@ impl Game<'_> {
             .book
             .as_ref()
             .and_then(|b| b.entries.get(entry_index))
-            .map(|e| e.id.clone());
+            .map(|e| (e.id.clone(), e.display_id));
         self.recipe_ui.ghost.clear();
         self.recipe_ui.overlay = None;
         self.place_book_recipe(BookType::Crafting, entry_index, false);
@@ -1352,19 +1357,30 @@ impl Game<'_> {
         true
     }
     /// `RecipeBookComponent.tryPlaceRecipe`: false when the click is refused.
+    /// A recipe that cannot be crafted any more is refused when it is the one
+    /// last placed (`!isCraftable && recipe == lastPlacedRecipe`): nothing is
+    /// placed or sent, and the caller leaves the click (and a narrow book)
+    /// alone. Craftable is the view's own test (`selected && canCraft`).
     fn try_place(&mut self, entry_index: usize, use_max: bool) -> bool {
         let Some(book_type) = self.active_book() else {
             return false;
         };
-        let Some(id) = self
-            .recipe_ui
-            .book
-            .as_ref()
-            .and_then(|b| b.entries.get(entry_index))
-            .map(|e| e.id.clone())
-        else {
+        let available = self.book_available(book_type);
+        let (gw, gh) = self.book_grid();
+        let Some((id, craftable)) = self.recipe_ui.book.as_ref().and_then(|b| {
+            b.entries.get(entry_index).map(|e| {
+                (
+                    (e.id.clone(), e.display_id),
+                    (book_type != BookType::Crafting || e.fits(gw, gh))
+                        && b.can_craft(e, &available),
+                )
+            })
+        }) else {
             return false;
         };
+        if !craftable && self.recipe_ui.last_placed.as_ref() == Some(&id) {
+            return false;
+        }
         self.recipe_ui.last_placed = Some(id);
         self.recipe_ui.ghost.clear();
         self.place_book_recipe(book_type, entry_index, use_max);
@@ -1877,10 +1893,18 @@ impl Game<'_> {
         if p.container != open {
             return;
         }
-        let entry = self.recipe_ui.last_placed.as_ref().and_then(|id| {
-            let book = self.recipe_ui.book.as_ref()?;
-            book.entry(id).cloned()
-        });
+        let entry = self
+            .recipe_ui
+            .last_placed
+            .as_ref()
+            .and_then(|(id, display)| {
+                let book = self.recipe_ui.book.as_ref()?;
+                book.entries
+                    .iter()
+                    .find(|e| &e.id == id && (*display < 0 || e.display_id == *display))
+                    .or_else(|| book.entry(id))
+                    .cloned()
+            });
         if let Some(entry) = entry {
             self.recipe_ui.ghost.clear();
             self.fill_ghost(book_type, &entry);

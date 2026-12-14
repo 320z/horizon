@@ -390,3 +390,113 @@ fn recipe_book_time_advances_by_the_clocks_delta_ticks() {
         assert_eq!(game.recipe_ui.time, 1.25);
     });
 }
+
+/// `RecipeBookComponent.tryPlaceRecipe`: clicking the recipe placed last
+/// again is refused once it can no longer be crafted — nothing is placed,
+/// the book stays open and the click is not claimed — while another
+/// uncraftable recipe still places (here, as a ghost).
+#[test]
+#[ignore = "daily"]
+fn repeat_click_on_the_last_placed_recipe_is_refused_once_it_cannot_be_crafted() {
+    with_client_game(|game| {
+        game.title = None;
+        game.screen = Screen::Inventory;
+        game.container = None;
+        game.craft_size = 2;
+        game.settings.gui_scale = 1;
+        game.level.recipe_book.open = [false; 4];
+        game.level.recipe_book.filtering = [false; 4];
+        game.ui.hide_gui = true;
+        game.inventory.fill(None);
+        game.inventory[0] = Some(ItemStack::new("minecraft:oak_planks", 4));
+        game.level
+            .recipe_book
+            .recipes
+            .insert("minecraft:crafting_table".to_owned());
+        game.level
+            .recipe_book
+            .recipes
+            .insert("minecraft:stick".to_owned());
+        game.level.recipe_book.open[BookType::Crafting.index()] = true;
+        let size = [500, 240];
+        game.recipe_ui.test_viewport = Some(size);
+        let batch = HudBatch::scratch(size);
+        let book_type = BookType::Crafting;
+        game.refresh_book_view(book_type);
+        let target = game
+            .recipe_ui
+            .book
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|e| e.id == "minecraft:crafting_table")
+            .expect("the book lists the crafting table");
+        let click_button_of = |game: &Game<'_>, entry: usize| {
+            let (n, at) = game
+                .recipe_ui
+                .view
+                .buttons
+                .iter()
+                .enumerate()
+                .find_map(|(n, b)| {
+                    b.entries
+                        .iter()
+                        .position(|&(i, _)| i == entry)
+                        .map(|at| (n, at))
+                })
+                .expect("the entry has a button");
+            (n, at)
+        };
+        let (xo, yo) = game.book_origin(&batch);
+        let (n, at) = click_button_of(game, target);
+        let (x, y) = Game::button_pos(xo, yo, n);
+        game.recipe_ui.time = at as f32 * 30.0;
+        game.cursor = (x + 2.0, y + 2.0);
+        assert!(game.recipe_book_click(false), "the first click places");
+        assert!(
+            (100..104).all(|s| game.slot_mut(s).is_some()),
+            "the recipe's ingredients fill the grid"
+        );
+
+        // The ingredients go away without a crafting-slot click (thrown,
+        // moved into a chest…): the recipe placed last cannot be crafted.
+        game.inventory.fill(None);
+        for s in 100..104 {
+            *game.slot_mut(s) = None;
+        }
+        assert!(!game.recipe_craftable(target));
+        assert!(
+            !game.recipe_book_click(false),
+            "the repeat click is refused and not claimed"
+        );
+        assert!(game.book_open(book_type), "the book stays open");
+        assert!(
+            (100..104).all(|s| game.slot_mut(s).is_none()),
+            "nothing is placed again"
+        );
+        assert!(game.recipe_ui.ghost.is_empty(), "no ghost recipe either");
+
+        // A different recipe the player cannot craft is not refused: it
+        // places, and locally that shows as a ghost recipe.
+        let stick = game
+            .recipe_ui
+            .book
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|e| e.id == "minecraft:stick")
+            .expect("the book lists the stick");
+        let (xo, yo) = game.book_origin(&batch);
+        let (n, at) = click_button_of(game, stick);
+        let (x, y) = Game::button_pos(xo, yo, n);
+        game.recipe_ui.time = at as f32 * 30.0;
+        game.cursor = (x + 2.0, y + 2.0);
+        assert!(game.recipe_book_click(false), "the other recipe places");
+        assert!(
+            !game.recipe_ui.ghost.is_empty(),
+            "the uncraftable other recipe ghosts into the grid"
+        );
+    });
+}
