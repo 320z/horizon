@@ -11,7 +11,7 @@
 //! seeded when the brain is built.
 use super::{
     Mob, MobEvent, MobWorld, Species, Who,
-    brain::{Timed, living_near},
+    brain::Timed,
     goals::Cx,
     path::Path,
     villager_brain::{NEVER, Slot, Tracker, Visible, WalkTarget, compute_path, reached},
@@ -317,13 +317,27 @@ fn tick_sensors(m: &mut Mob, w: &MobWorld) {
 /// `NearestLivingEntitySensor`: everything alive within the follow range,
 /// nearest first.
 fn sense_living(m: &mut Mob, w: &MobWorld) {
-    let list = living_near(m, w);
+    // Refill the two memories' own lists (the visible cache starts empty):
+    // same contents and order as building both from the scan, without
+    // allocating or cloning.
+    let (mut mobs_buf, mut visible) = {
+        let mm = mem(m);
+        (
+            mm.mobs.take().unwrap_or_default(),
+            mm.visible_mobs.take().unwrap_or_default(),
+        )
+    };
+    visible.cache.clear();
+    super::brain::living_near_into(m, w, &mut visible.list);
+    mobs_buf.clear();
+    mobs_buf.extend_from_slice(&visible.list);
     let mm = mem(m);
-    mm.mobs.set_list(list.clone());
-    mm.visible_mobs.set(Visible {
-        list,
-        cache: Vec::new(),
-    });
+    if mobs_buf.is_empty() {
+        mm.mobs.clear();
+    } else {
+        mm.mobs.set(mobs_buf);
+    }
+    mm.visible_mobs.set(visible);
 }
 /// `HurtBySensor`: the last damage (forgotten 40 ticks after) and who did it.
 fn sense_hurt(m: &mut Mob, w: &MobWorld) {
@@ -433,9 +447,16 @@ fn visible_test(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
 }
 /// `NearestVisibleLivingEntities.findClosest`.
 fn find_closest(m: &mut Mob, w: &MobWorld, filter: impl Fn(&Mob, Who) -> bool) -> Option<Who> {
-    let list = mem_ref(m).visible_mobs.get()?.list.clone();
-    list.into_iter()
-        .find(|&who| filter(m, who) && visible_test(m, w, who))
+    // By index, copying each `Who` out, instead of cloning the list (the
+    // visibility cache is filled as it goes); same order, same first match.
+    let n = mem_ref(m).visible_mobs.get()?.list.len();
+    for i in 0..n {
+        let who = mem_ref(m).visible_mobs.get()?.list[i];
+        if filter(m, who) && visible_test(m, w, who) {
+            return Some(who);
+        }
+    }
+    None
 }
 /// `NearestVisibleLivingEntities.contains(entity)`.
 fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
@@ -473,16 +494,24 @@ fn sense_players(m: &mut Mob, w: &MobWorld) {
 /// `BreezeAttackEntitySensor`: the nearest living entity (not a creative or
 /// spectator player) it may attack.
 fn sense_breeze_attack(m: &mut Mob, w: &MobWorld) {
-    let list = mem_ref(m).mobs.value().unwrap_or_default();
-    let found = list.into_iter().find(|&who| {
+    // By index over the living list instead of cloning it; same first match.
+    let n = mem_ref(m).mobs.get().map_or(0, |l| l.len());
+    let mut found = None;
+    for i in 0..n {
+        let Some(who) = mem_ref(m).mobs.get().map(|l| l[i]) else {
+            break;
+        };
         let shown = match who {
             Who::Player => w
                 .selected_player()
                 .is_some_and(|p| !p.creative && !p.spectator),
             Who::Mob(_) => true,
         };
-        shown && attackable(m, w, who)
-    });
+        if shown && attackable(m, w, who) {
+            found = Some(who);
+            break;
+        }
+    }
     mem(m).nearest_attackable.set_opt(found);
 }
 
