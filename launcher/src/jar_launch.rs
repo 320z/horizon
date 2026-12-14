@@ -24,27 +24,42 @@ pub(crate) fn prepare(
     tx: &Sender<Msg>,
     steps: &mut crate::play_step::Steps<'_>,
 ) -> Result<Command, String> {
+    // Main's per-step stderr timers (#23001) ride on `steps` now: a failed sub-step fails its
+    // timer (category only) instead of logging a done line when the start ends.
     steps.say(
         "profile",
         "applying the instance's profile",
         tr("Applying the instance's profile…").into(),
     );
-    profile(&mut command)?;
+    if let Err(error) = profile(&mut command) {
+        steps.fail(horizon_launcher::backend::PlayStepFailure::Failed);
+        return Err(error);
+    }
     steps.say(
         "jars",
         "preparing Java jars",
         tr("Preparing Java jars…").into(),
     );
-    with_consent(tx, |permission| {
+    let jars = with_consent(tx, |permission| {
         jars::prepare_launch(&mut command, launch, permission)
     })
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string());
+    if let Err(error) = jars {
+        steps.fail(horizon_launcher::backend::PlayStepFailure::Failed);
+        return Err(error);
+    }
     steps.say(
         "pre_launch",
         "starting the game",
         tr("Starting the game…").into(),
     );
-    launch::wrap_stoppable(command, launch, stop)
+    match launch::wrap_stoppable(command, launch, stop) {
+        Ok(cmd) => Ok(cmd),
+        Err(error) => {
+            steps.fail(horizon_launcher::backend::PlayStepFailure::Failed);
+            Err(error)
+        }
+    }
 }
 
 /// Used only from background jobs: the UI owns the one complete-set prompt.

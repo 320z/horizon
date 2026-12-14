@@ -13,11 +13,13 @@ pub(crate) fn say(tx: &Sender<Msg>, stderr: &str, shown: String) {
     let _ = tx.send(Msg::PlayStep(shown));
 }
 
-/// A start's steps, timed: each [`Steps::say`] ends the step before it and sends its time
-/// ([`Msg::PlayTime`]), which the window records as `launcher.play.<name>_ms`.
+/// A start's steps, timed two ways at once: each step holds a [`backend::PlayStepTimer`], so
+/// stderr gets its start line and its timed done/failed line (#23001), and each [`Steps::say`]
+/// ends the step before it and sends its time ([`Msg::PlayTime`]), which the window records as
+/// `launcher.play.<name>_ms`.
 pub(crate) struct Steps<'a> {
     tx: &'a Sender<Msg>,
-    on: Option<(&'static str, Instant)>,
+    on: Option<(&'static str, Instant, backend::PlayStepTimer)>,
 }
 
 impl<'a> Steps<'a> {
@@ -25,16 +27,38 @@ impl<'a> Steps<'a> {
         Self { tx, on: None }
     }
 
-    /// Starts step `name`, said as [`say`] says it.
+    /// Starts step `name`: ends the step before it, says this one on stderr (through its
+    /// timer) and to the window.
     pub(crate) fn say(&mut self, name: &'static str, stderr: &str, shown: String) {
         self.end();
-        say(self.tx, stderr, shown);
-        self.on = Some((name, Instant::now()));
+        let timer = backend::PlayStepTimer::start(stderr);
+        let _ = self.tx.send(Msg::PlayStep(shown));
+        self.on = Some((name, Instant::now(), timer));
     }
 
-    /// Ends the step in progress, if any, and sends its time.
+    /// Ends the step in progress, if any: its timer logs the done line, and its time goes to
+    /// the window.
     pub(crate) fn end(&mut self) {
-        if let Some((name, began)) = self.on.take() {
+        if let Some((name, began, timer)) = self.on.take() {
+            timer.done();
+            let _ = self.tx.send(Msg::PlayTime(name, began.elapsed()));
+        }
+    }
+
+    /// Ends the step in progress with a short static note on its done line (main's
+    /// `done_with`): offline sign-in, an up-to-date registry.
+    pub(crate) fn end_with(&mut self, detail: &str) {
+        if let Some((name, began, timer)) = self.on.take() {
+            timer.done_with(detail);
+            let _ = self.tx.send(Msg::PlayTime(name, began.elapsed()));
+        }
+    }
+
+    /// Ends the step in progress as failed, category only on stderr; its time still goes to
+    /// the window.
+    pub(crate) fn fail(&mut self, category: backend::PlayStepFailure) {
+        if let Some((name, began, timer)) = self.on.take() {
+            timer.failed(category);
             let _ = self.tx.send(Msg::PlayTime(name, began.elapsed()));
         }
     }

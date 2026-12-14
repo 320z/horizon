@@ -586,6 +586,7 @@ impl Launcher {
         }
         self.client_error = None;
         self.crash = None;
+        self.client_stop_pressed = false;
         self.prepare_log.clear();
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
@@ -731,6 +732,14 @@ impl Launcher {
         true
     }
 
+    /// Stops the running game process on user request.
+    pub(crate) fn stop_client(&mut self) {
+        if let Some(client) = &self.client {
+            self.client_stop_pressed = true;
+            client.kill();
+        }
+    }
+
     /// Starts the game: the session first (a network round trip when the token needs
     /// renewing), then `drain` starts the process when it arrives.
     pub(crate) fn start_client(&mut self, tag: String, instance_id: Option<String>) {
@@ -761,6 +770,7 @@ impl Launcher {
         self.starting_work = work;
         self.client_error = None;
         self.crash = None;
+        self.client_stop_pressed = false;
         self.prepare_log.clear();
         // A little earlier than the spawn: file times can be coarse.
         self.client_started =
@@ -805,7 +815,9 @@ impl Launcher {
         let auto_enabled = self.settings.auto_updates_mods();
         let pack = self.starting_pack.clone();
         std::thread::spawn(move || {
-            // One step at a time, on stderr and in the window, each timed.
+            // One step at a time, on stderr and in the window, each timed. `steps` also holds
+            // main's stderr timers (#23001), so a step ends here with its done line as its
+            // timer did, before the untimed-by-`steps` index sync below.
             let mut steps = play_step::Steps::new(&tx);
             let mut found = horizon_launcher::backend::PlayFound::default();
             steps.say(
@@ -814,16 +826,27 @@ impl Launcher {
                 tr("Checking the game's assets…").into(),
             );
             backend::complete_assets(&tag);
+            steps.end();
             // The game folder this start uses gets the index the launcher verified last, found as the start finds
             // it (`handle_game_session`), not by the window's list.
-            let home = match (&pack, launched.as_deref()) {
-                (Some(work), _) => horizon_launcher::instances::pack_for_launch(work).ok(),
-                (None, Some(id)) => horizon_launcher::instances::for_launch_id(id).ok(),
+            let home_result = match (&pack, launched.as_deref()) {
+                (Some(work), _) => Some(horizon_launcher::instances::pack_for_launch(work)),
+                (None, Some(id)) => Some(horizon_launcher::instances::for_launch_id(id)),
                 (None, None) => None,
-            }
-            .map(|i| i.home);
-            if let Some(home) = home {
-                horizon_launcher::browser::horizon::sync_copy(&home);
+            };
+            if let Some(result) = home_result {
+                let step = backend::PlayStepTimer::start("syncing the registry index");
+                match result {
+                    Ok(instance) => {
+                        let synced = horizon_launcher::browser::horizon::sync_copy(&instance.home);
+                        step.done_with(if synced.is_some() {
+                            "synced"
+                        } else {
+                            "skipped"
+                        });
+                    }
+                    Err(_) => step.failed(backend::PlayStepFailure::Unavailable),
+                }
             }
             if let Some(auto) = auto {
                 steps.say(
@@ -844,9 +867,11 @@ impl Launcher {
                 let (lines, after_exit) =
                     mods_page::auto_update_at_play(&auto, auto_enabled, &progress);
                 found.registry_after_exit = after_exit;
-                if !lines.is_empty() {
+                let updated = !lines.is_empty();
+                if updated {
                     let _ = mods_tx.send(mods_page::Event::AutoUpdated(lines));
                 }
+                steps.end_with(if updated { "updated" } else { "up to date" });
             }
             steps.say(
                 "sign_in",
@@ -854,9 +879,19 @@ impl Launcher {
                 tr("Reading the sign-in…").into(),
             );
             let session = if horizon_launcher::developer_offline::enabled(&tag) {
+                steps.end_with("offline");
                 Ok(None)
             } else {
-                account::session_for_game(&backend::game_home()).map(Some)
+                let result = account::session_for_game(&backend::game_home()).map(Some);
+                match &result {
+                    Ok(_) => steps.end(),
+                    Err(refused) => steps.fail(if refused.keyring.is_some() {
+                        backend::PlayStepFailure::Keyring
+                    } else {
+                        backend::PlayStepFailure::Account
+                    }),
+                }
+                result
             };
             let prepared = developer_play::command(plan, session, &mut found).and_then(|ready| {
                 let developer_play::Ready {
