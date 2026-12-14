@@ -186,23 +186,28 @@ impl Game<'_> {
     /// closes that return to play), so swapping a pausing screen for a
     /// non-pausing one leaves the paused channels paused.
     pub(super) fn tick_sound_engine(&mut self) {
-        self.tick_sound_engine_inner(self.pause);
+        self.tick_sound_engine_inner(self.pause, true);
     }
     /// `WinScreen.tick` -> `SoundManager.tick(false)`: the credits tick
     /// the sound manager unpaused even when the credits without the poem
     /// pause the game; the global pass right after ticks it with the
-    /// client's pause again (`client_tick_steps`). The bundled starts in
-    /// the shared body are guarded/drained, so this second pass in a tick
-    /// starts nothing new.
+    /// client's pause again (`client_tick_steps`). Only the
+    /// `audio.tick(false, ..)` argument differs from that pass: this one
+    /// must not run the pause edge or mutate `sound_paused`, or the
+    /// global pass would see a fresh mismatch and re-fire
+    /// `pauseAllExcept(MUSIC, UI)` every client tick, pausing sounds
+    /// started in this pass — vanilla fires it only on the pause
+    /// transition. The bundled starts in the shared body are
+    /// guarded/drained, so this second pass in a tick starts nothing new.
     pub(super) fn tick_sound_engine_from_win_screen(&mut self) {
-        self.tick_sound_engine_inner(false);
+        self.tick_sound_engine_inner(false, false);
     }
-    fn tick_sound_engine_inner(&mut self, paused: bool) {
+    fn tick_sound_engine_inner(&mut self, paused: bool, pause_edge: bool) {
         update_bound_entities(self.audio.engine.bound_entities(), |id| {
             self.sound_entity_state(id)
         });
 
-        if paused != self.sound_paused {
+        if pause_edge && paused != self.sound_paused {
             if paused {
                 self.audio.pause();
             }

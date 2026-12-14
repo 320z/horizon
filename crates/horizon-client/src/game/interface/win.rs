@@ -225,6 +225,37 @@ mod tests {
                 ticked + 1,
                 "WinScreen.tick ticks the sound manager unpaused on the pausing credits"
             );
+            // The win pass must not mutate the shared pause edge: flipping
+            // `sound_paused` to false would make the global pass below see a
+            // fresh mismatch and re-fire `pauseAllExcept(MUSIC, UI)` every
+            // client tick (vanilla fires it only on the transition).
+            assert!(
+                game.sound_paused,
+                "the win pass leaves the pause edge to the global pass"
+            );
+            // One full win + global pair as in `client_tick_steps`: the
+            // global pass ticks paused (no in-game advance) and the edge
+            // stays settled, so a second pair cannot re-fire either.
+            game.tick_sound_engine();
+            assert_eq!(
+                game.audio.engine.tick_count(),
+                ticked + 1,
+                "the global pass still ticks with the client's pause"
+            );
+            assert!(
+                game.sound_paused && game.audio.engine.game_paused(),
+                "pauseAllExcept holds from the one transition"
+            );
+            game.tick_win_screen().unwrap();
+            assert!(
+                game.sound_paused,
+                "the win pass does not reopen the pause edge"
+            );
+            game.tick_sound_engine();
+            assert!(
+                game.sound_paused && game.audio.engine.game_paused(),
+                "the second pair does not re-fire pauseAllExcept"
+            );
         });
     }
 }
