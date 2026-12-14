@@ -704,7 +704,7 @@ mod tests {
             rider.extra.mount = Some(2);
             game.mobs = [vehicle, rider].into_iter().collect();
             let health = game.mobs[1].health;
-            let affected = game.stab_mob(1, 2.0, true, true, true);
+            let affected = game.stab_mob(1, 2.0, true, true, true, Hand::Main);
             assert!(affected, "immune={immune}");
             assert!(
                 game.mobs[1].health < health,
