@@ -75,7 +75,7 @@ impl<T> Slot<T> {
     }
     /// Takes the value out (the slot reads absent until it is set again):
     /// lets a sensor refill the same allocation instead of cloning it.
-    pub(super) fn take(&mut self) -> Option<T> {
+    fn take(&mut self) -> Option<T> {
         self.ttl = NEVER;
         self.v.take()
     }
@@ -866,6 +866,25 @@ mod profession_jobs;
 pub use profession_jobs::poi_at;
 use profession_jobs::*;
 
+/// Tickets taken on a POI: by this villager's memories and by others'
+/// (the map from [`others_tickets`], or empty when the others were counted
+/// only for the candidates at hand, as in [`pois_in_range`]).
+fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i32; 3]) -> usize {
+    let mut n = 0;
+    if let Some(mm) = mem_ref(m) {
+        for s in [
+            &mm.job_site,
+            &mm.potential_job_site,
+            &mm.home,
+            &mm.meeting_point,
+        ] {
+            if s.get() == Some(&p) {
+                n += 1;
+            }
+        }
+    }
+    n + others.get(&p).copied().unwrap_or(0)
+}
 /// The tickets the other living villagers' POIs take, by POI.
 pub(super) fn others_tickets(
     m: &Mob,
@@ -1011,22 +1030,10 @@ fn pois_in_range(
             }
             None => w.others.iter().for_each(count),
         }
+        let no_others = crate::fast_hash::FxHashMap::default();
         found.retain(|&(poi, p)| {
-            let own = mem_ref(m)
-                .map(|mm| {
-                    [
-                        &mm.job_site,
-                        &mm.potential_job_site,
-                        &mm.home,
-                        &mm.meeting_point,
-                    ]
-                    .iter()
-                    .filter(|s| s.get() == Some(&p))
-                    .count()
-                })
-                .unwrap_or(0);
             let idx = sorted.binary_search(&p).expect("a candidate");
-            own + counts[idx] < poi.max_tickets()
+            tickets(m, &no_others, p) + counts[idx] < poi.max_tickets()
         });
     }
     found.sort_by_key(|&(_, p)| dist_sqr(p, c));

@@ -510,39 +510,37 @@ fn sense_players(m: &mut Mob, w: &MobWorld) {
 /// `WardenEntitySensor`: `NearestLivingEntitySensor`, then the nearest
 /// targetable player, else the nearest other targetable entity.
 fn sense_entities(m: &mut Mob, w: &MobWorld) {
-    // The scan is `NearestLivingEntitySensor`'s (`living_near_into`):
-    // refill the two memories' own lists (the visible cache starts empty)
-    // instead of allocating and cloning.
-    let (mut mobs_buf, mut visible) = {
-        let mm = mem(m);
-        (
-            mm.mobs.take().unwrap_or_default(),
-            mm.visible_mobs.take().unwrap_or_default(),
-        )
-    };
-    visible.cache.clear();
-    super::brain::living_near_into(m, w, &mut visible.list);
-    let attackable = visible
-        .list
+    let r = m.attrs.follow_range;
+    let area = m.bounds().inflate(Vec3::new(r, r, r));
+    let mut found: Vec<(Who, f64)> = Vec::new();
+    for o in w.others_near(area) {
+        if o.id != m.id && o.alive && o.bounds.intersects(area) {
+            found.push((Who::Mob(o.id), m.distance_sqr(o.position)));
+        }
+    }
+    if let Some(p) = w.selected_player()
+        && p.alive
+        && p.bounds.intersects(area)
+    {
+        found.push((Who::Player, m.distance_sqr(p.position)));
+    }
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let list: Vec<Who> = found.into_iter().map(|(w, _)| w).collect();
+    let attackable = list
         .iter()
         .copied()
         .find(|&e| e == Who::Player && warden::can_target(w, m.id, e))
         .or_else(|| {
-            visible
-                .list
-                .iter()
+            list.iter()
                 .copied()
                 .find(|&e| e != Who::Player && warden::can_target(w, m.id, e))
         });
-    mobs_buf.clear();
-    mobs_buf.extend_from_slice(&visible.list);
     let mm = mem(m);
-    if mobs_buf.is_empty() {
-        mm.mobs.clear();
-    } else {
-        mm.mobs.set(mobs_buf);
-    }
-    mm.visible_mobs.set(visible);
+    mm.mobs.set_list(list.clone());
+    mm.visible_mobs.set(Visible {
+        list,
+        cache: Vec::new(),
+    });
     mm.nearest_attackable.set_opt(attackable);
 }
 /// The visible-entities memory's line-of-sight test, cached per memory.
