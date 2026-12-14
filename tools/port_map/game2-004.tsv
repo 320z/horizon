@@ -84,7 +84,7 @@ PiglinAi.retreatFromNearestTarget	port	crates/horizon-client/src/mobs/piglin.rs:
 PiglinAi.wantsToStopFleeing	port	crates/horizon-client/src/mobs/piglin.rs::wants_to_stop_fleeing	the avoid target is gone or nearby and no hoglin outnumbers the piglin
 PiglinAi.hoglinsOutnumberPiglins	port	crates/horizon-client/src/mobs/piglin.rs::hoglins_outnumber_piglins	a piglin counts itself and sees more adult hoglins than adult piglins
 PiglinAi.setAvoidTargetAndDontHuntForAWhile	port	crates/horizon-client/src/mobs/piglin.rs::set_avoid_target_and_dont_hunt	the hunt is pushed back by 30 to 120 seconds
-PiglinAi.dontKillAnyMoreHoglinsForAWhile	port	crates/horizon-client/src/mobs/piglin.rs::HuntHoglin::start	gap: minor: sets only the hunting piglin's own wait; the wait from a hit on a hoglin is not set; fixed: a hoglin hit's victim (piglin_hurt) and a broadcast recipient whose ANGRY_AT changes to the hoglin (SetTarget handler) start the wait too
+PiglinAi.dontKillAnyMoreHoglinsForAWhile	port	crates/horizon-client/src/mobs/piglin.rs::HuntHoglin::start	gap: minor: sets only the hunting piglin's own wait; the wait from a hit on a hoglin is not set; fixed: a hoglin hit's victim (piglin_hurt) and a broadcast recipient whose ANGRY_AT changes to the hoglin (`PiglinAngerTarget` delivery, `apply_piglin_anger_target`) start the wait too
 PiglinAi.getRandomNearbyPos	inline	crates/horizon-gameplay/src/piglins.rs::finish_admiring	gap: minor: a random spot within 4 blocks, not a land position
 PiglinAi.isPlayerHoldingLovedItem	port	crates/horizon-client/src/mobs/piglin.rs::holds_loved	gold in either hand of the nearest player
 PiglinAi.isNotHoldingLovedItemInOffHand	inline	crates/horizon-gameplay/src/piglins.rs::piglin_wants	the off hand holds no loved item test

@@ -77,7 +77,9 @@ impl Game<'_> {
     /// resolves through the recipient's bound player and the incoming
     /// player through the offer's stamp, never one player for both. A
     /// dead-but-present current mob still resolves, as vanilla's
-    /// `getLivingEntityFromUUIDMemory` resolves it.
+    /// `getLivingEntityFromUUIDMemory` resolves it; a removed one (gone
+    /// from the level, as `level.getEntity(uuid)` would miss it) counts
+    /// as no current.
     pub(in crate::game) fn piglin_anger_target(
         &mut self,
         mob: u32,
@@ -119,7 +121,11 @@ impl Game<'_> {
                 return;
             }
             let current_pos = match current {
-                Who::Mob(id) => self.mobs.iter().find(|m| m.id == id).map(|m| m.position),
+                Who::Mob(id) => self
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == id && !m.removed)
+                    .map(|m| m.position),
                 Who::Player => self.anger_player_position(bound),
             };
             // Unresolved current counts as none; otherwise it stands only
@@ -1031,6 +1037,33 @@ mod tests {
                 "the nearer dead current stands"
             );
             assert_eq!(recipient.extra.piglin.angry_at, Some(Who::Mob(9006)));
+            // A removed current (9008, nearer than the offer but gone
+            // from the level) counts as no current, so the farther
+            // offer takes the recipient.
+            game.mobs
+                .push(Mob::new(9007, piglin_kind.clone(), Vec3::new(30.0, 64.0, 0.0), 0.0));
+            let mut gone = Mob::new(9008, zombie_kind.clone(), Vec3::new(31.0, 64.0, 0.0), 0.0);
+            gone.removed = true;
+            game.mobs.push(gone);
+            {
+                let m = game.mobs.iter_mut().find(|m| m.id == 9007).unwrap();
+                m.ai.target = Some(Who::Mob(9008));
+                m.extra.piglin.angry_at = Some(Who::Mob(9008));
+                m.extra.anger = 600;
+            }
+            game.handle_mob_events(vec![MobEvent::PiglinAngerTarget {
+                mob: 9007,
+                target: Who::Mob(9002),
+                player: None,
+            }])
+            .unwrap();
+            let recipient = game.mobs.iter().find(|m| m.id == 9007).unwrap();
+            assert_eq!(
+                recipient.ai.target,
+                Some(Who::Mob(9002)),
+                "the nearer removed current counts as none"
+            );
+            assert_eq!(recipient.extra.piglin.angry_at, Some(Who::Mob(9002)));
         });
     }
 
