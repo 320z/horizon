@@ -102,7 +102,7 @@ pub fn load_disk(
     // `PlayerDataStorage.load`: a `.dat` that does not read is copied aside
     // (`<uuid>_corrupted_<time>.dat`) before the `.dat_old` is tried, so the
     // guest's next save does not bury the only copy of it. The owner's load
-    // from level.dat defers the same copy to its own save (`save_owner`).
+    // from level.dat (`Level::read`) makes the same copy at its load.
     let main = read_player_dat(&file);
     if main.is_none() {
         crate::save::back_up_unreadable_player(&file);
@@ -177,7 +177,8 @@ pub fn save_owner_live(
     // then the owner's own, not another player's the world happened to name.
     level.player_uuid = Some(uuid_ints(guest.uuid));
     store_with_attachments(guest, level, None, live);
-    crate::save::back_up_unreadable_player(&path(world, guest.uuid));
+    // `PlayerDataStorage.save` never backs up: the owner's load already copied a
+    // file that did not read aside (`load_owner` / `Level::read`).
     if !save_with_attachments(guest, world, live) {
         return false;
     }

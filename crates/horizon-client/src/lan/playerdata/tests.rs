@@ -814,6 +814,56 @@ fn a_corrupted_guest_file_is_copied_aside_at_load() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `PlayerDataStorage.load` for the owner (`Level::read`): a `.dat` that does
+/// not read is copied aside at load, with no save, before the `.dat_old`
+/// fallback; a valid `.dat` makes no copy, and the owner's later save adds none.
+#[test]
+fn a_corrupted_owner_file_is_copied_aside_at_load() {
+    let backups = |dir: &Path, uuid: u128| {
+        let stem = format!("{}_corrupted_", uuid_string(uuid));
+        let mut found: Vec<PathBuf> = std::fs::read_dir(path(dir, uuid).parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem))
+            .collect();
+        found.sort();
+        found
+    };
+    let owner = 45;
+    let dir = world("corrupted-owner");
+    let mut level = Level::default();
+    store(&holding(owner, "minecraft:diamond", 5), &mut level, None);
+    level.player_uuid = Some(uuid_ints(owner));
+    level.write(&dir).unwrap();
+    let file = path(&dir, owner);
+    std::fs::copy(&file, file.with_extension("dat_old")).unwrap();
+    // A valid `.dat` loads and makes no copy.
+    let valid = Level::read(&dir).unwrap();
+    assert!(valid.singleplayer_file);
+    assert!(backups(&dir, owner).is_empty());
+    // The broken `.dat` is copied aside by the load itself, before any save,
+    // and the readable `.dat_old` still loads.
+    std::fs::write(&file, b"cut short").unwrap();
+    let saved = Level::read(&dir).unwrap();
+    assert!(
+        saved.singleplayer_file,
+        "the `.dat_old` fallback still loads"
+    );
+    let mut g = guest();
+    g.uuid = owner;
+    assert!(load_owner(&mut g, &dir, Some(&saved), &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+    let kept = backups(&dir, owner);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), b"cut short");
+    // The owner's save writes over the broken file without a second copy:
+    // `PlayerDataStorage.save` never backs up.
+    assert!(save_owner(&g, &mut Level::default(), &dir));
+    assert_eq!(backups(&dir, owner).len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `PlayerDataStorage.backup` copies without `REPLACE_EXISTING`: a file
 /// already standing at the `_corrupted_<time>` destination (the stamp has
 /// one-second resolution) is left alone, not truncated by the backup.
