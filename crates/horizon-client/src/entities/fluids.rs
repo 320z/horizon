@@ -85,44 +85,6 @@ pub fn water_clip(
         .shape(&mut scene, state, p)
         .is_ok_and(|shape| shape.clip(from, to, p).is_some())
 }
-/// Whether no section the deflated `bounds`, or the eye column at `position`
-/// inside it, can hold a fluid state: the palette answer `EntityFluidInteraction.update`
-/// would scan for nothing. A missing chunk counts as air (no fluid), which is
-/// also what the scan answers for one (`has_fluid_and_loaded` finds none), and
-/// a global palette may hold anything. Non-finite bounds keep the full scan,
-/// which answers with the error the caller maps to no fluid.
-fn no_fluid_may_reach(bounds: Aabb, position: Vec3, world: &World, fluids: &FluidResources) -> bool {
-    let b = bounds.deflate(Vec3::new(0.001, 0.001, 0.001));
-    let (lo, hi) = (b.min_position(), b.max_position());
-    if ![lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
-        .iter()
-        .all(|v| v.is_finite())
-    {
-        return false;
-    }
-    let (bx, bz) = (position.x.floor() as i32, position.z.floor() as i32);
-    // An entity's box is a few blocks wide; a wider span keeps the scan,
-    // whose chunk budget bounds its own work.
-    if hi.x - lo.x > 64.0 || hi.y - lo.y > 64.0 || hi.z - lo.z > 64.0 {
-        return false;
-    }
-    let cells = (
-        [
-            (lo.x.floor() as i32).min(bx),
-            lo.y.floor() as i32,
-            (lo.z.floor() as i32).min(bz),
-        ],
-        [
-            (hi.x.ceil() as i32 - 1).max(bx),
-            hi.y.ceil() as i32 - 1,
-            (hi.z.ceil() as i32 - 1).max(bz),
-        ],
-    );
-    !world.may_hold(cells.0, cells.1, |s| {
-        fluids.fluid(s).kind() != FluidKind::Empty
-    })
-}
-
 /// `Entity.baseTick`'s fluid step for an entity that is pushed by fluid: its
 /// immersion heights, then the current of each fluid it sits in, added to
 /// `velocity` with vanilla's scales (water 0.014, lava 0.007 fast or
@@ -137,9 +99,6 @@ pub fn update_entity_fluids(
     fluids: &FluidResources,
     context: &LoopContext,
 ) -> (f64, f64, bool) {
-    if no_fluid_may_reach(bounds, position, world, fluids) {
-        return (0.0, 0.0, false);
-    }
     let mut interaction = EntityFluidInteraction::new([WATER, LAVA]);
     let mut scene = EntityFluidWorld {
         bounds,
@@ -183,9 +142,6 @@ pub fn update_entity_water(
     fluids: &FluidResources,
     context: &LoopContext,
 ) -> f64 {
-    if no_fluid_may_reach(bounds, position, world, fluids) {
-        return 0.0;
-    }
     let mut interaction = EntityFluidInteraction::new([WATER]);
     let mut scene = EntityFluidWorld {
         bounds,
