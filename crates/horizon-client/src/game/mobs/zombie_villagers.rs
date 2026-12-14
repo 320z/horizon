@@ -405,8 +405,18 @@ pub(super) fn convert_to_villager(
         };
         drops::clear_slot(to, name);
         if enchantments.prevents_armor_change(&stack) {
-            // `getIndex() + 300`: hands 0..1, then feet, legs, chest, head 0..3.
-            let index = if slot < 2 { slot } else { slot - 2 };
+            // `villager.getSlot(getIndex() + 300)`: `EquipmentSlot.getIndex`
+            // is type-relative — hands 0..1, humanoid armor feet..head
+            // 0..3, and body and saddle both 0.
+            let index = match slot {
+                0 => 0,
+                1 => 1,
+                2 => 0,
+                3 => 1,
+                4 => 2,
+                5 => 3,
+                _ => 0,
+            };
             let inventory = &mut villager::ext_mut(to).inventory;
             if index < inventory.len() {
                 inventory[index] = stack;
@@ -699,6 +709,24 @@ mod tests {
         let kept = &villager::ext(&bare).unwrap().inventory;
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].item.as_ref(), "minecraft:iron_boots");
+
+        // Cursed body and saddle stacks also land at inventory[0]:
+        // `EquipmentSlot.getIndex` is type-relative (BODY and SADDLE are
+        // both 0), taken in VALUES order, so the saddle replaces the
+        // body stack there instead of taking a slot of its own.
+        let mut gear2 = mob(20, Species::ZombieVillager, "minecraft:zombie_villager");
+        let mut body = ItemStack::new("minecraft:wolf_armor", 1);
+        body.set_crafting_enchantments(vec![("minecraft:binding_curse".into(), 1)]);
+        gear2.extra.set_body_stack(Some(body));
+        let mut saddle = ItemStack::new("minecraft:saddle", 1);
+        saddle.set_crafting_enchantments(vec![("minecraft:binding_curse".into(), 1)]);
+        gear2.set_saddle(Some(saddle));
+        let mut bare2 = mob(21, Species::Villager, "minecraft:villager");
+        let drops2 = convert_to_villager(&gear2, &mut bare2, true, &enchantments);
+        assert!(drops2.is_empty(), "{drops2:?}");
+        let kept2 = &villager::ext(&bare2).unwrap().inventory;
+        assert_eq!(kept2.len(), 1, "{kept2:?}");
+        assert_eq!(kept2[0].item.as_ref(), "minecraft:saddle");
 
         // Curing an unfinalized zombie villager keeps the curing biome's
         // finalized villager type; a finalized source keeps its own type.
