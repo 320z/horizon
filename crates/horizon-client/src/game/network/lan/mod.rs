@@ -5501,6 +5501,19 @@ mod tests {
                 2,
             ));
 
+            // A new player's spawn search waits for its candidate chunks
+            // (`ServerPlayer.adjustSpawnLocation`'s `managedBlock`): load
+            // the chunks around the suggestion so this join places at once
+            // (the waiting itself is pinned by
+            // `a_deferred_join_announces_its_login_once_when_placed`).
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    game.streaming.insert_remote(
+                        &mut game.world,
+                        horizon_client::chunk::Chunk::empty(x, z),
+                    );
+                }
+            }
             let host = game.lan.take().unwrap();
             game.lan =
                 game.lan_process_events(host, [HostEvent::Joined(20)], &[], [0.5, 64.0, 0.5]);
