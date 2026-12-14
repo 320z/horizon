@@ -2350,6 +2350,15 @@ impl<R: RandomSource> LootContext<'_, R> {
     }
     /// `LootTable.getRandomItemsRaw`.
     fn evaluate(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
+        self.evaluate_inner(table, random).0
+    }
+    /// [`Self::evaluate`] plus the vanilla-throw signal: true when a pick
+    /// would have thrown out of the roll (see `choose`). On a throw the
+    /// stacks already emitted stay, the in-flight roll's stacks are
+    /// dropped without their pool/table modifiers, and no later pool or
+    /// roll draws -- the partial result stands in for the exception,
+    /// which `evaluate`'s callers cannot receive.
+    fn evaluate_inner(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
         let ctx = self;
         let mut out = Vec::new();
         for pool in table["pools"].as_array().into_iter().flatten() {
@@ -2366,11 +2375,13 @@ impl<R: RandomSource> LootContext<'_, R> {
             let rolls = (base + (bonus * ctx.luck).floor() as i32).max(0) as u32;
             for _ in 0..rolls {
                 let mut produced = Vec::new();
-                ctx.choose(
+                if ctx.choose(
                     pool["entries"].as_array().map_or(&[][..], Vec::as_slice),
                     random,
                     &mut produced,
-                );
+                ) {
+                    return (out, true);
+                }
                 for (mut stack, emitted) in produced {
                     ctx.modifiers(&pool["modifier"], &mut stack, random);
                     ctx.modifiers(&table["modifier"], &mut stack, random);
@@ -2383,7 +2394,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 }
             }
         }
-        out
+        (out, false)
     }
 }
 /// `LootTable.createStackSplitter` (every item is enabled): a stack below its
@@ -2747,6 +2758,15 @@ impl<R: RandomSource> LootContext<'_, R> {
             _ => false,
         }
     }
+    /// `EntryBase.getWeight`: `max(floor(weight + quality * luck), 0)`. The
+    /// pool consumer keeps a candidate iff this is positive, so expansion
+    /// filters on it (never on the raw weight alone) and `choose` totals
+    /// these effective weights.
+    fn effective_weight(e: &Value, luck: f32) -> i32 {
+        let w = e["weight"].as_i64().unwrap_or(1) as i32 as f32
+            + e["quality"].as_i64().unwrap_or(0) as i32 as f32 * luck;
+        w.floor().max(0.0) as i32
+    }
     /// Expand entries; returns whether an entry succeeded (for alternatives).
     /// The last candidate field distinguishes emitted items from empty/deferred
     /// placeholders, without changing existing selection/modifier draws.
@@ -2759,23 +2779,26 @@ impl<R: RandomSource> LootContext<'_, R> {
         if !self.conditions(e, random) {
             return false;
         }
+        let weight = Self::effective_weight(e, self.luck);
         match e["type"].as_str().unwrap_or("") {
             "minecraft:item" => {
                 let Some(name) = e["name"].as_str().filter(|s| !s.is_empty()) else {
                     return false;
                 };
-                out.push((
-                    e["weight"].as_i64().unwrap_or(1) as i32,
-                    ItemStack {
-                        stack_id: horizon_core::provenance::StackId::NONE,
-                        item: Arc::from(name),
-                        count: 1,
-                        damage: 0,
-                        extra: None,
-                    },
-                    e["modifier"].clone(),
-                    true,
-                ));
+                if weight > 0 {
+                    out.push((
+                        weight,
+                        ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
+                            item: Arc::from(name),
+                            count: 1,
+                            damage: 0,
+                            extra: None,
+                        },
+                        e["modifier"].clone(),
+                        true,
+                    ));
+                }
                 true
             }
             "minecraft:alternatives" => {
@@ -2803,73 +2826,84 @@ impl<R: RandomSource> LootContext<'_, R> {
             // DynamicLoot: what the block entity adds (a cracked decorated
             // pot's sherds), filled in by `block_drops`.
             "minecraft:dynamic" => {
-                out.push((
-                    e["weight"].as_i64().unwrap_or(1) as i32,
-                    ItemStack {
-                        stack_id: horizon_core::provenance::StackId::NONE,
-                        item: Arc::from(format!("{DYNAMIC}{}", e["name"].as_str().unwrap_or(""))),
-                        count: 1,
-                        damage: 0,
-                        extra: None,
-                    },
-                    Value::Null,
-                    false,
-                ));
+                if weight > 0 {
+                    out.push((
+                        weight,
+                        ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
+                            item: Arc::from(format!(
+                                "{DYNAMIC}{}",
+                                e["name"].as_str().unwrap_or("")
+                            )),
+                            count: 1,
+                            damage: 0,
+                            extra: None,
+                        },
+                        Value::Null,
+                        false,
+                    ));
+                }
                 true
             }
             // NestedLootTable: chosen by its weight like an item; `choose`
             // then rolls its table (an id or inline) and applies its functions.
             "minecraft:loot_table" => {
-                out.push((
-                    e["weight"].as_i64().unwrap_or(1) as i32,
-                    ItemStack {
-                        stack_id: horizon_core::provenance::StackId::NONE,
-                        item: Arc::from(NESTED),
-                        count: 1,
-                        damage: 0,
-                        extra: None,
-                    },
-                    e.clone(),
-                    true,
-                ));
+                if weight > 0 {
+                    out.push((
+                        weight,
+                        ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
+                            item: Arc::from(NESTED),
+                            count: 1,
+                            damage: 0,
+                            extra: None,
+                        },
+                        e.clone(),
+                        true,
+                    ));
+                }
                 true
             }
             "minecraft:empty" => {
-                out.push((
-                    e["weight"].as_i64().unwrap_or(1) as i32,
-                    ItemStack {
-                        stack_id: horizon_core::provenance::StackId::NONE,
-                        item: Arc::from("minecraft:air"),
-                        count: 0,
-                        damage: 0,
-                        extra: None,
-                    },
-                    Value::Null,
-                    false,
-                ));
+                if weight > 0 {
+                    out.push((
+                        weight,
+                        ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
+                            item: Arc::from("minecraft:air"),
+                            count: 0,
+                            damage: 0,
+                            extra: None,
+                        },
+                        Value::Null,
+                        false,
+                    ));
+                }
                 true
             }
             // TagEntry: expanded, one candidate per item in the tag; not
             // expanded, one candidate that emits every item when chosen.
             "minecraft:tag" => {
                 if e["expand"].as_bool().unwrap_or(false) {
-                    for item in self.tag_items(&e["items"]) {
-                        out.push((
-                            e["weight"].as_i64().unwrap_or(1) as i32,
-                            ItemStack {
-                                stack_id: horizon_core::provenance::StackId::NONE,
-                                item: Arc::from(item),
-                                count: 1,
-                                damage: 0,
-                                extra: None,
-                            },
-                            e["modifier"].clone(),
-                            true,
-                        ));
+                    if weight > 0 {
+                        for item in self.tag_items(&e["items"]) {
+                            out.push((
+                                weight,
+                                ItemStack {
+                                    stack_id: horizon_core::provenance::StackId::NONE,
+                                    item: Arc::from(item),
+                                    count: 1,
+                                    damage: 0,
+                                    extra: None,
+                                },
+                                e["modifier"].clone(),
+                                true,
+                            ));
+                        }
                     }
-                } else {
+                } else if weight > 0 {
                     out.push((
-                        e["weight"].as_i64().unwrap_or(1) as i32,
+                        weight,
                         ItemStack {
                             stack_id: horizon_core::provenance::StackId::NONE,
                             item: Arc::from(TAG),
@@ -2916,22 +2950,40 @@ impl<R: RandomSource> LootContext<'_, R> {
             _ => Vec::new(),
         }
     }
-    fn choose(&self, entries: &[Value], random: &mut R, produced: &mut Vec<(ItemStack, bool)>) {
+    /// One `LootPool.addRandomItem`. Returns true when vanilla would have
+    /// thrown out of the roll: the effective weights total in a wrapping
+    /// Java `int`, and `nextInt` on a negative wrapped total throws
+    /// "Bound must be positive" before drawing. The caller then aborts
+    /// the roll, keeping the stacks emitted before the throw and drawing
+    /// nothing for the throwing pick (see `evaluate_inner`).
+    fn choose(
+        &self,
+        entries: &[Value],
+        random: &mut R,
+        produced: &mut Vec<(ItemStack, bool)>,
+    ) -> bool {
         let mut candidates = Vec::new();
         for e in entries {
             self.expand(e, random, &mut candidates);
         }
         if candidates.is_empty() {
-            return;
+            return false;
+        }
+        let total = candidates
+            .iter()
+            .fold(0i32, |total, c| total.wrapping_add(c.0));
+        if total == 0 {
+            return false;
         }
         let pick = if candidates.len() == 1 {
             0
+        } else if total < 0 {
+            return true;
         } else {
-            let total: i32 = candidates.iter().map(|c| c.0.max(0)).sum();
-            let mut r = random.next_int_bound(total.max(1)).unwrap_or(0);
+            let mut r = random.next_int_bound(total).unwrap_or(0);
             let mut chosen = 0;
             for (i, c) in candidates.iter().enumerate() {
-                r -= c.0.max(0);
+                r -= c.0;
                 if r < 0 {
                     chosen = i;
                     break;
@@ -2941,8 +2993,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         };
         let (_, mut stack, modifiers, emitted) = candidates.swap_remove(pick);
         if &*stack.item == NESTED {
-            self.nested(&modifiers, random, produced);
-            return;
+            return self.nested(&modifiers, random, produced);
         }
         if &*stack.item == TAG {
             for item in self.tag_items(&modifiers["items"]) {
@@ -2956,21 +3007,24 @@ impl<R: RandomSource> LootContext<'_, R> {
                 self.modifiers(&modifiers["modifier"], &mut stack, random);
                 produced.push((stack, true));
             }
-            return;
+            return false;
         }
         self.modifiers(&modifiers, &mut stack, random);
         produced.push((stack, emitted));
+        false
     }
     /// `NestedLootTable.createItemStack`: the entry's table rolls in full
     /// (its pools and its own functions), then the entry's functions apply to
     /// each stack. A table already rolling further out adds nothing.
-    fn nested(&self, entry: &Value, random: &mut R, produced: &mut Vec<(ItemStack, bool)>) {
+    fn nested(&self, entry: &Value, random: &mut R, produced: &mut Vec<(ItemStack, bool)>) -> bool {
         let (name, table) = match &entry["value"] {
             Value::String(name) => (name.as_str(), self.items.loot.get(name.as_str())),
             inline @ Value::Object(_) => ("<inline>", Some(inline)),
-            _ => return,
+            _ => return false,
         };
-        let Some(table) = table else { return };
+        let Some(table) = table else {
+            return false;
+        };
         let entered = NESTED_ROLLS.with(|v| {
             let mut v = v.borrow_mut();
             let fresh = !v.iter().any(|n| n == name);
@@ -2980,14 +3034,20 @@ impl<R: RandomSource> LootContext<'_, R> {
             fresh
         });
         if !entered {
-            return;
+            return false;
         }
-        let stacks = self.evaluate(table, random);
+        let (stacks, aborted) = self.evaluate_inner(table, random);
         NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        if aborted {
+            // The nested roll threw: its in-flight stacks are discarded
+            // (no entry-modifier draws) and the outer roll aborts too.
+            return true;
+        }
         for mut stack in stacks {
             self.modifiers(&entry["modifier"], &mut stack, random);
             produced.push((stack, true));
         }
+        false
     }
     /// An enchantment function's `options` (`HolderSet`): a tag, a list or
     /// one id; every enchantment when absent (`registryAccess().listElements`).
