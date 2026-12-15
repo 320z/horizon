@@ -801,17 +801,20 @@ fn main() -> Result<(), Error> {
         if let Some(dec) = &run.decorate {
             decorate_wall_samples.push(dec.elapsed.as_secs_f64());
         }
-        match &first {
+        let prev_hashes = first
+            .as_ref()
+            .map(|prev| (prev.hash_proto.clone(), prev.hash_decorated.clone()));
+        match prev_hashes {
             None => first = Some(run),
-            Some(prev) => {
-                if prev.hash_proto != run.hash_proto || prev.hash_decorated != run.hash_decorated {
+            Some((prev_proto, prev_decorated)) => {
+                if prev_proto != run.hash_proto || prev_decorated != run.hash_decorated {
                     hashes_match = false;
                     eprintln!(
                         "hash mismatch on repeat {}: proto {} vs {}, decorated {:?} vs {:?}",
                         r + 1,
-                        prev.hash_proto,
+                        prev_proto,
                         run.hash_proto,
-                        prev.hash_decorated,
+                        prev_decorated,
                         run.hash_decorated
                     );
                 }
