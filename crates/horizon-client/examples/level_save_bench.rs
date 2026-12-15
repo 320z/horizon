@@ -447,10 +447,10 @@ fn tickets_fixture(count: usize) -> (Tag, HashSet<(i32, i32)>, Vec<PortalTicket>
                 Tag::IntArray(vec![ticket.chunk.0, ticket.chunk.1]),
             ),
         ]);
-        if ticket.ticks_left != 0 {
-            if let Tag::Compound(map) = &mut tag {
-                map.insert("ticks_left".into(), Tag::Long(ticket.ticks_left));
-            }
+        if ticket.ticks_left != 0
+            && let Tag::Compound(map) = &mut tag
+        {
+            map.insert("ticks_left".into(), Tag::Long(ticket.ticks_left));
         }
         tickets.push(tag);
         portal.push(ticket);
@@ -682,8 +682,16 @@ fn main() -> Result<(), Error> {
         bytes: tagged_bytes(&world_gen).len(),
     });
 
-    // The roundtrip stage rewrites chunk_tickets.dat; the reloaded state must
-    // still be the fixture's.
+    // The roundtrip stage rewrites chunk_tickets.dat; the complete payload
+    // on disk afterwards (preserved tickets, forced chunks with their
+    // levels, portal tickets with their ticks_left) must still be the
+    // fixture's, not just the forced set.
+    assert_eq!(
+        horizon_client::save::read_saved_dat(&dimension_saved_dir.join("chunk_tickets.dat"))
+            .and_then(|root| root.get("data").cloned()),
+        Some(tickets_data.clone()),
+        "complete chunk_tickets payload after roundtrip"
+    );
     assert_eq!(
         saves.load_forced_chunks(),
         forced,
