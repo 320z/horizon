@@ -71,6 +71,7 @@ def cases(cmd, setup):
                expect_result=None),
         modify('{"!minecraft:custom_name":5}', expect_result=None),
         modify('{"minecraft:use_remainder":5}', expect_result=None),
+        modify('{"minecraft:container":[5]}', expect_result=None),
         cmd(f'{selected}.components', expect_result=1),
         *setup('/clear @s'),
     ]

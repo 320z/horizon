@@ -2889,6 +2889,8 @@ mod tests {
             r#"{"minecraft:pot_decorations":["minecraft:brick"]}"#,
             r#"{"!minecraft:custom_name":5}"#,
             r#"{"minecraft:use_remainder":5}"#,
+            r#"{"minecraft:container":[5]}"#,
+            r#"{"minecraft:container":[[1]]}"#,
         ] {
             apply_components_and_validate(&mut stack, &patch(invalid), &items);
             assert_eq!(

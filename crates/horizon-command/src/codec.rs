@@ -635,6 +635,25 @@ mod predicate_tests {
             decode_modifier(modifier),
             Err(r#"Not a map: ["minecraft:brick"] missed input: {"minecraft:pot_decorations":["minecraft:brick"]}"#.into())
         );
+        // `ItemContainerContents.Slot.CODEC` is a record codec: a scalar or
+        // list slot is not a map, while a map slot still decodes.
+        for (patch, rendered) in [
+            (r#"{"minecraft:container":[5]}"#, "5"),
+            (r#"{"minecraft:container":[[1]]}"#, "[1]"),
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!("Not a map: {rendered} missed input: {patch}")),
+                "{patch}"
+            );
+        }
+        assert!(
+            decode_modifier(
+                r#"{type:"minecraft:set_components",components:{"minecraft:container":[{slot:0,item:{id:"compass"}}]}}"#
+            )
+            .is_ok()
+        );
         // `BundleContents.CODEC` is a list codec.
         let modifier =
             r#"{type:"minecraft:set_components",components:{"minecraft:bundle_contents":{}}}"#;

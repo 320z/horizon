@@ -89,6 +89,10 @@ fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<
                 }
                 "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
                 "minecraft:container" => map_items(value, |slot| {
+                    // `ItemContainerContents.Slot.CODEC` is a record codec.
+                    if !matches!(slot, Tag::Compound(_)) {
+                        return Err(not_a_map(slot));
+                    }
                     map_fields(slot, |key, field| {
                         if key == &JavaString::from("item") {
                             decode_item(field)
