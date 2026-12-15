@@ -70,14 +70,14 @@ fn list_file() -> PathBuf {
 
 /// The servers, in the order they were added; folders on this computer that are gone are left out.
 pub fn list() -> Vec<Entry> {
-    let entries: Vec<Entry> = fs::read_to_string(list_file())
+    // Parsed from the bytes as read: no second copy of the file as text
+    // first. An unreadable or unparsable list reads as empty, as before.
+    let mut entries: Vec<Entry> = fs::read(list_file())
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    entries.retain(|e| e.host.is_some() || e.dir.is_dir());
     entries
-        .into_iter()
-        .filter(|e| e.host.is_some() || e.dir.is_dir())
-        .collect()
 }
 
 fn save_list(entries: &[Entry]) -> Result<(), String> {
