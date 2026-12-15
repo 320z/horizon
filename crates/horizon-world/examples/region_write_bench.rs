@@ -207,7 +207,7 @@ fn main() -> io::Result<()> {
     let directory = directory.ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "expected a scratch directory")
     })?;
-    let chunks = if small { 64 } else { 512 };
+    let chunks: usize = if small { 64 } else { 512 };
     // Fixture construction and compression are outside every timed region.
     let mut compressed_bytes = 0usize;
     let mut uncompressed_bytes = 0usize;
