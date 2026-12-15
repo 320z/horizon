@@ -625,7 +625,10 @@ impl Game<'_> {
                     // cannot answer for a rider who is another player.
                     let tame_pet = m.extra.tame
                         && matches!(m.species(), Species::Wolf | Species::Cat | Species::Parrot);
-                    let mob_leashed = matches!(m.extra.leash, Some(horizon_client::mobs::leash::Holder::Mob(_)));
+                    let mob_leashed = matches!(
+                        m.extra.leash,
+                        Some(horizon_client::mobs::leash::Holder::Mob(_))
+                    );
                     let several_players = || {
                         let mut count = usize::from(active_identity.is_some());
                         if seen_guest.is_some() && base.player_identity.is_some() {
