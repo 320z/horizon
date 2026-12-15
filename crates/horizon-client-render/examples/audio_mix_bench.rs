@@ -87,8 +87,9 @@ const SCENARIOS: &[Scenario] = &[
 ];
 
 /// One second of deterministic pseudo-random samples per channel (an LCG, so
-/// setup stays cheap under callgrind), amplitudes below 0.25 so the limiter
-/// stays out of the way and the hash measures mixing itself.
+/// setup stays cheap under callgrind), amplitudes below 1/32 so even all 16
+/// synchronized sources summed together stay below 1.0, keeping the limiter
+/// out of the way so the hash measures mixing itself.
 fn clip(rate: u32, channels: u16, seed: f32) -> Vec<f32> {
     let frames = rate as usize;
     let mut out = Vec::with_capacity(frames * channels as usize);
@@ -99,7 +100,7 @@ fn clip(rate: u32, channels: u16, seed: f32) -> Vec<f32> {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         let unit = (state >> 40) as f32 * (1.0 / 16_777_216.0);
-        out.push((unit - 1.0) * 0.25);
+        out.push((unit - 1.0) * (1.0 / 32.0));
     }
     out
 }
