@@ -77,7 +77,8 @@ pub(super) struct AirMemo {
     pub(super) asked: u32,
     pub(super) built: bool,
     pub(super) lo: [i32; 3],
-    pub(super) stamps: Vec<Option<horizon_client::world::RegionStamp>>,
+    /// `World::section_stamps` of the table's box when it was built.
+    pub(super) stamps: Vec<Option<(u64, u32)>>,
     pub(super) table: horizon_core::geometry::SummedVolume,
 }
 
@@ -165,6 +166,10 @@ pub(super) struct CombatTracker {
     /// once `super.doHurtTarget` did (`MobEvent::IgniteIfHit` follows the
     /// attack it rides).
     pub(super) hit_landed: bool,
+    /// Whether `MobEvent::IronGolemHit` should also record its `hurt` result in `hit_landed`
+    /// (enabled only during a mod's `MobRef::do_hurt_target` so a mob tick's golem hit cannot
+    /// leak into a `StabMemory` read in the same batch).
+    pub(super) record_golem_hit: bool,
     /// A firework rocket's burst is hurting the player now: the rocket is
     /// the direct entity (`rocket_hurt_player`).
     pub(super) rocket_hit: bool,

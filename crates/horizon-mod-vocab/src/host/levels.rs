@@ -1279,6 +1279,22 @@ pub trait LevelsBackendMut {
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError>;
     /// Side: server.
+    /// Run `Block.setPlacedBy` for the block standing at `pos`, with no placer and an optional
+    /// read-only `stack`: runs vanilla's `setPlacedBy` work (such as companion blocks, scheduled
+    /// ticks, command-block defaults, the dried ghast place sound, or jukebox record state) and
+    /// then dispatches `BlockPart::set_placed_by` for the
+    /// block at `pos`. Does not notify `ItemPart::on_block_placed_by`. Writes the block part
+    /// makes through the `ServerHost` join the active transaction, if any. Returns `Ok(true)`
+    /// when `setPlacedBy` ran; `Ok(false)` for a stale or parked handle, a client, or an
+    /// unloaded or out-of-height position.
+    #[access(WorldOnly)]
+    fn level_set_placed_by(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: Option<&ItemStack>,
+    ) -> Result<bool, StackWriteError>;
+    /// Side: server.
     /// Writes `state` at `pos` on the level in place with a placement's flags
     /// (`NEIGHBORS | CLIENTS`, plus `KNOWN_SHAPE` when `update_neighbour_shapes` is false;
     /// without it the neighbours' shapes update, so fences, walls and stairs connect) and then
@@ -1377,6 +1393,24 @@ pub trait LevelsBackendMut {
         level: LevelRef,
         pos: [i32; 3],
         drop: bool,
+        tool: Option<&ItemStack>,
+        collect: bool,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
+    /// Side: server.
+    /// `level_destroy_block` with `breaker` as the breaking entity
+    /// (`Level.destroyBlock(pos, dropResources, entity)`): when given, `breaker` reaches
+    /// `block_drops` (`breaker_entity`), the enchanted block loot hook (`entity`, the
+    /// roll's `THIS_ENTITY`) and the `minecraft:block_destroy` game event (neighbour
+    /// updates it cascades stay sourceless, as in vanilla). Loot tables themselves see
+    /// `THIS_ENTITY` only as set, never which entity it is. A stale breaker, or one not
+    /// resident in this level, refuses with None and changes nothing.
+    #[access(WorldOnly)]
+    fn level_destroy_block_with_entity(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        drop: bool,
+        breaker: Option<EntityRef>,
         tool: Option<&ItemStack>,
         collect: bool,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
@@ -1530,6 +1564,21 @@ pub trait LevelsBackendMut {
     /// live. False for a stale handle, a request already released and another mod's request.
     #[access(WorldOnly)]
     fn chunk_request_ticket_release(&mut self, chunk_request_ticket: ChunkRequestTicket) -> bool;
+    /// Side: server.
+    /// **Blocks the server tick until the chunk `pos` (`[cx, cz]`) is loaded or generated to
+    /// `FULL` status (resident and lit)** (`Level.getChunk(x, z)` /
+    /// `ServerChunkCache.getChunk(x, z, ChunkStatus.FULL, true)`). Works in any open server
+    /// level, in place or parked, without switching the acting level. Places a short-lived
+    /// `UNKNOWN` ticket (timeout 1 tick) so the column stays resident through the next chunk
+    /// tick before unloading if nothing else holds it; no forced chunk is created and nothing
+    /// is saved. Fires `chunk_load` for any newly loaded columns while they are resident and
+    /// before returning. To light the column, its 3x3 neighbours finish too; only `pos` keeps
+    /// the ticket and the 8 neighbours unload on the next sweep. Returns `true` once the
+    /// column is resident and lit (at once if already `FULL`), or `false` for a stale handle,
+    /// a client, an unopened level, a chunk past `ChunkPos.isValid` (`±2_097_061`), or a
+    /// column that cannot finish while streaming is paused or generation is aborted or failed.
+    #[access(WorldOnly)]
+    fn level_load_chunk(&mut self, level: LevelRef, pos: [i32; 2]) -> bool;
     /// Side: server.
     /// The state the block at `pos` takes when its neighbour in `direction` becomes `neighbour`
     /// (`BlockState.updateShape` with the neighbour's position, as `Level.setBlock` runs it): fences
@@ -1795,6 +1844,39 @@ pub trait LevelsBackendMut {
         source: SoundSource,
         volume: f32,
         pitch: f32,
+    ) -> bool;
+    /// Side: server.
+    /// Draws the next seed from the server's sound-seed stream without playing
+    /// a sound, as `Level.playSound` does (`soundSeedGenerator.nextLong()`)
+    /// before forwarding to `playSeededSound`. Pair it with
+    /// [`LevelRef::play_seeded_sound`] or
+    /// [`EntityRef::play_seeded_bound_sound`] when a caller decides after the
+    /// draw whether the sound is sent so the stream stays aligned. Note that
+    /// Horizon currently shares one server-wide sound-seed stream across
+    /// levels. Returns `None` on a client, for a stale level handle, or when no
+    /// server host is active.
+    #[access(WorldOnly)]
+    fn level_next_sound_seed(&mut self, level: LevelRef) -> Option<i64>;
+    /// Side: server.
+    /// Plays sound event `sound` at `at` with an explicit `seed` for the
+    /// players in this level within range (16 blocks, times the volume above
+    /// 1), leaving out `except` if given, as
+    /// `ServerLevel.playSeededSound(except, x, y, z, ...)` does. Unlike
+    /// [`LevelRef::play_sound`], this sends `seed` directly and does not
+    /// advance the sound-seed stream. True means queued, not heard; false on a
+    /// client, for a stale level or `except` player handle, an unknown
+    /// `minecraft:` event, or arguments the network cannot carry.
+    #[access(WorldOnly)]
+    fn level_play_seeded_sound(
+        &mut self,
+        level: LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+        except: Option<PlayerRef>,
+        seed: i64,
     ) -> bool;
     /// Side: server.
     /// `level_play_sound`, leaving `except`'s player's client out, as

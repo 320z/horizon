@@ -314,7 +314,7 @@ impl Game<'_> {
         }
         let (e0, e1) = rail.shape.exits();
         let (mut xd, mut zd) = (f64::from(e1[0] - e0[0]), f64::from(e1[2] - e0[2]));
-        let length = xd.hypot(zd);
+        let length = (xd * xd + zd * zd).sqrt();
         if c.velocity.x * xd + c.velocity.z * zd < 0.0 {
             xd = -xd;
             zd = -zd;
@@ -683,13 +683,13 @@ impl Game<'_> {
             }
             // calculateHaltTrackSpeed (until the input halted).
             if !halted && &*rail.name == "minecraft:powered_rail" && !rail.powered {
-                let before = v.x.hypot(v.z);
-                if before < 0.03 {
-                    v = Vec3::ZERO;
+                let before = v.horizontal_distance_squared();
+                v = if v.length() < 0.03 {
+                    Vec3::ZERO
                 } else {
-                    v = Vec3::new(v.x * 0.5, v.y, v.z * 0.5);
-                }
-                halted = v.x.hypot(v.z) != before;
+                    v.scale(0.5)
+                };
+                halted = v.horizontal_distance_squared() != before;
             }
             // applyNaturalSlowdown and the speed cap (first iteration).
             if first {
@@ -760,7 +760,7 @@ impl Game<'_> {
         if movement.dot(out_dir) < movement.dot(in_dir) {
             out_dir = in_dir;
         }
-        let out_len = out_dir.x.hypot(out_dir.z);
+        let out_len = out_dir.horizontal_distance();
         let mut out_pos = Vec3::new(
             f64::from(pos[0]) + 0.5 + out_dir.x + out_dir.x / out_len * f64::from(1.0e-5_f32),
             f64::from(pos[1]) + 0.1,
@@ -772,8 +772,8 @@ impl Game<'_> {
         let towards_out = c.position.vector_to(out_pos).normalize();
         // The movement turns onto the exit's direction, at the same speed
         // (`this.setDeltaMovement(movement)` at stepAlongTrack's end).
-        let h_speed = movement.x.hypot(movement.z);
-        let th = towards_out.x.hypot(towards_out.z);
+        let h_speed = movement.horizontal_distance();
+        let th = towards_out.horizontal_distance();
         let movement = towards_out.scale(h_speed / th);
         let mut new_pos = if in_hill {
             old.add_vector(
@@ -809,7 +809,7 @@ impl Game<'_> {
                     return 0.0;
                 }
             }
-            let h_dist = (out_pos.x - c.position.x).hypot(out_pos.z - c.position.z);
+            let h_dist = out_pos.subtract(c.position).horizontal_distance();
             let project = out_pos.y
                 + if Self::is_descending(movement, rail.shape) {
                     h_dist
@@ -1696,6 +1696,7 @@ impl Game<'_> {
 
     /// Every cart but the ridden one (which ticks with its rider).
     pub(super) fn tick_carts(&mut self) {
+        self.native_cart_sizes();
         self.vehicles_ticking(true);
         self.tick_carts_now();
         self.vehicles_ticking(false);
@@ -1725,13 +1726,15 @@ impl Game<'_> {
             };
             hint = i + 1;
             let p = self.carts[i].position;
-            if Some(id) == self.riding
-                || ridden.contains(&id)
-                || !ticking(p.x.floor() as i32, p.z.floor() as i32)
-            {
+            let (bx, bz) = (
+                horizon_core::jmath::floor_i32(p.x),
+                horizon_core::jmath::floor_i32(p.z),
+            );
+            if Some(id) == self.riding || ridden.contains(&id) || !ticking(bx, bz) {
                 continue;
             }
             let kind = self.carts[i].kind.id();
+            horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
             horizon_threads::work::set_entity(horizon_threads::work::entity_id(kind));
             if !self.native_tick_pre_one(&mut round, id, kind) {
                 continue;
@@ -1763,7 +1766,15 @@ impl Game<'_> {
             if let Some(i) = cart_at(&self.carts, id, hint) {
                 hint = i + 1;
                 let p = self.carts[i].position;
-                if ticking(p.x.floor() as i32, p.z.floor() as i32) {
+                let (bx, bz) = (
+                    horizon_core::jmath::floor_i32(p.x),
+                    horizon_core::jmath::floor_i32(p.z),
+                );
+                if ticking(bx, bz) {
+                    horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
+                    horizon_threads::work::set_entity(horizon_threads::work::entity_id(
+                        self.carts[i].kind.id(),
+                    ));
                     // `Entity.isInLava` is false while `firstTick` stands.
                     // The tick recorded whether it was the cart's first
                     // (`first_tick_now`), on the server and rider paths
@@ -1775,6 +1786,7 @@ impl Game<'_> {
                 }
             }
         }
+        horizon_threads::work::clear_work();
     }
     /// `lavaHurt` twice a tick in lava: from `LavaFluid.entityInside` in the
     /// behaviour's `applyEffectsFromBlocks`, then from `AbstractMinecart.tick`'s

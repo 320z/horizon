@@ -436,23 +436,27 @@ impl Game<'_> {
     /// The environment attributes the frame draws: the packs' Polytone layers over the
     /// current dimension's, when a pack has some. Gameplay keeps `dim_environment`.
     pub(super) fn view_environment(&self) -> &Environment {
-        match (&self.pack.environments, self.dim) {
-            (Some(e), Dim::Overworld) => &e[0],
-            (Some(e), Dim::Nether) => &e[1],
-            (Some(e), Dim::End) => &e[2],
-            (None, _) | (_, Dim::Extra(_)) => self.dim_environment(),
-        }
-    }
-
-    /// The environment attributes of the current dimension.
-    pub(super) fn dim_environment(&self) -> &Environment {
-        // A client of a server draws a level of a mod or a pack with the type the server sent.
         if let Some(own) = self
             .remote
             .as_ref()
             .and_then(|r| r.level_environment.as_ref())
         {
-            return own;
+            return own.view();
+        }
+        self.pack
+            .environment_of(self.dim.id())
+            .unwrap_or_else(|| self.dim_environment())
+    }
+
+    /// The environment attributes of the current dimension.
+    pub(super) fn dim_environment(&self) -> &Environment {
+        // A client of a server draws the level with the type the server sent.
+        if let Some(own) = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.level_environment.as_ref())
+        {
+            return &own.base;
         }
         self.res.environment_of(&self.dimension_type().id)
     }
@@ -1661,6 +1665,20 @@ impl Game<'_> {
         if self.remote.is_some() {
             return;
         }
+        // No gateway block entity in this level: every placement path makes the gateway's
+        // block entity beside its block (the gateway feature, block edits, chunk saves), so
+        // no box the entities sweep through holds a gateway. Travellers already inside a
+        // gateway (removed under them) still advance.
+        if self
+            .world
+            .block_entities
+            .listed(horizon_client::block_entities::Listed::EndGateway)
+            .next()
+            .is_none()
+        {
+            self.handle_end_gateway_portals_phase(true);
+            return;
+        }
         let is_gateway = |game: &Self, p: BlockPos| {
             &*game.res.facts().get(game.world.block(p.x, p.y, p.z)).name == "minecraft:end_gateway"
         };
@@ -1670,7 +1688,10 @@ impl Game<'_> {
             .dropped
             .iter()
             .filter(|e| ticks(e.position))
-            .map(|e| (e.id, e.position, 0.25, 0.25))
+            .map(|e| {
+                let [width, height, _] = e.dims();
+                (e.id, e.position, width, height)
+            })
             .collect();
         let mobs: Vec<(u32, Vec3, f32, f32)> = self
             .mobs
@@ -1682,12 +1703,8 @@ impl Game<'_> {
                     .iter()
                     .filter(|b| ticks(b.position) && self.vehicle_can_use_portal(b.id))
                     .map(|b| {
-                        (
-                            b.id,
-                            b.position,
-                            super::boats::WIDTH as f32,
-                            super::boats::HEIGHT as f32,
-                        )
+                        let [width, height, _] = b.dims();
+                        (b.id, b.position, width, height)
                     }),
             )
             .chain(
@@ -1695,12 +1712,8 @@ impl Game<'_> {
                     .iter()
                     .filter(|c| ticks(c.position) && self.vehicle_can_use_portal(c.id))
                     .map(|c| {
-                        (
-                            c.id,
-                            c.position,
-                            super::minecarts::WIDTH as f32,
-                            super::minecarts::HEIGHT as f32,
-                        )
+                        let [width, height, _] = c.dims();
+                        (c.id, c.position, width, height)
                     }),
             )
             .collect();
