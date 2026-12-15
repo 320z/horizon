@@ -46,7 +46,7 @@ fn datapack_overlay() -> horizon_client::Result<Vec<(String, Vec<Vec<u8>>)>> {
                     .with_extension("")
                     .to_string_lossy()
                     .replace('\\', "/");
-                out.push((format!("recipe/{ns}:{rel}"), fs::read(&path)?));
+                out.push((format!("recipe/{ns}:{rel}"), vec![fs::read(&path)?]));
             }
         }
         Ok(())
