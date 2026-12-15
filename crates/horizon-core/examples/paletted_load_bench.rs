@@ -193,7 +193,7 @@ fn main() {
     println!(
         "{{\"example\":\"paletted_load_bench\",\"total_ns\":{},\"ns_per_section\":{},\"iterations\":{},\"cases\":{},\"sections\":{},\"output_hash\":\"{:016x}\",\"mismatches\":0}}",
         elapsed.as_nanos(),
-        elapsed.as_nanos() / sections.max(1),
+        elapsed.as_nanos() / u128::from(sections.max(1)),
         iterations,
         cases.len(),
         sections,
