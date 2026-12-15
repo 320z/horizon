@@ -305,30 +305,30 @@ mod tests {
         let single = tags
             .iter()
             .copied()
-            .find(|tag| resolved[tag].len() == 1)
+            .find(|tag| resolved[*tag].len() == 1)
             .expect("one tag builds first");
         assert_eq!(
-            resolved[single],
+            resolved[*single],
             [own_element(single).to_string()],
             "{resolved:?}"
         );
         let middle = tags
             .iter()
             .copied()
-            .find(|tag| resolved[tag].len() == 2)
+            .find(|tag| resolved[*tag].len() == 2)
             .expect("one tag builds second");
         assert!(
-            resolved[middle].contains(&resolved[single][0]),
+            resolved[*middle].contains(&resolved[*single][0]),
             "{resolved:?}"
         );
         let full = tags
             .iter()
             .copied()
-            .find(|tag| resolved[tag].len() == 3)
+            .find(|tag| resolved[*tag].len() == 3)
             .expect("one tag builds last");
         for tag in tags {
             assert!(
-                resolved[full].contains(&own_element(tag).to_string()),
+                resolved[*full].contains(&own_element(tag).to_string()),
                 "{resolved:?}"
             );
         }
