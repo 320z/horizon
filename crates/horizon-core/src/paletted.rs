@@ -1126,8 +1126,11 @@ impl PalettedContainer {
             Config::Global => ceil_log2(palette.len()),
         };
         let tail = entries % in_per;
-        let padding_zero =
-            tail == 0 || self.words.last().is_none_or(|&w| w >> (tail * in_bits) == 0);
+        let padding_zero = tail == 0
+            || self
+                .words
+                .last()
+                .is_none_or(|&w| w >> (tail * in_bits) == 0);
         if bits == self.bits
             && palette.len() == list.len()
             && self.words.len() == storage_len(self.bits, entries)

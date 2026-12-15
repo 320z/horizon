@@ -19,7 +19,8 @@ const BLOCKS: Strategy = Strategy::blocks(16);
 const BIOMES: Strategy = Strategy::biomes(16);
 
 fn hash_int(x: u32, y: u32, salt: u32) -> u32 {
-    let mut h = x.wrapping_mul(0x27D4_EB2D) ^ y.wrapping_mul(0x1656_67B1) ^ salt.wrapping_mul(0x85EB_CA77);
+    let mut h =
+        x.wrapping_mul(0x27D4_EB2D) ^ y.wrapping_mul(0x1656_67B1) ^ salt.wrapping_mul(0x85EB_CA77);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);
     h ^= h >> 12;
@@ -29,7 +30,9 @@ fn hash_int(x: u32, y: u32, salt: u32) -> u32 {
 fn values(pattern: usize, entries: usize, seed: u32) -> Vec<u32> {
     let mut v: Vec<u32> = match pattern % 14 {
         0 => vec![42; entries],
-        1 => (0..entries).map(|i| if i & 1 == 0 { 10 } else { 20 }).collect(),
+        1 => (0..entries)
+            .map(|i| if i & 1 == 0 { 10 } else { 20 })
+            .collect(),
         2 => (0..entries)
             .map(|i| {
                 let layer = [3, 3, 1, 1, 2, 4, 5, 6][(i >> 8) % 8];
@@ -38,15 +41,21 @@ fn values(pattern: usize, entries: usize, seed: u32) -> Vec<u32> {
             })
             .collect(),
         3 => (0..entries).map(|i| ((i / 16) % 5) as u32 + 200).collect(),
-        4 => (0..entries).map(|i| (hash_int(i as u32, seed, 4) % 16) * 3 + 5).collect(),
+        4 => (0..entries)
+            .map(|i| (hash_int(i as u32, seed, 4) % 16) * 3 + 5)
+            .collect(),
         5 => {
-            let mut v: Vec<u32> = (0..entries).map(|i| (hash_int(i as u32, seed, 5) % 17) + 1000).collect();
+            let mut v: Vec<u32> = (0..entries)
+                .map(|i| (hash_int(i as u32, seed, 5) % 17) + 1000)
+                .collect();
             for k in 0..17.min(entries) {
                 v[k] = 1000 + k as u32;
             }
             v
         }
-        6 => (0..entries).map(|i| hash_int(i as u32, seed, 6) % 64 + 300).collect(),
+        6 => (0..entries)
+            .map(|i| hash_int(i as u32, seed, 6) % 64 + 300)
+            .collect(),
         7 => (0..entries).map(|i| ((i / 512) % 3) as u32 + 50).collect(),
         8 => (0..entries)
             .map(|i| {
@@ -57,9 +66,15 @@ fn values(pattern: usize, entries: usize, seed: u32) -> Vec<u32> {
                 }
             })
             .collect(),
-        9 => (0..entries).map(|i| 70_000 + (hash_int(i as u32, seed, 9) % 40) * 131).collect(),
-        10 => (0..entries).map(|i| hash_int(i as u32, seed, 10) % 129 + 11).collect(),
-        11 => (0..entries).map(|i| hash_int(i as u32, seed, 11) % 300 + 7).collect(),
+        9 => (0..entries)
+            .map(|i| 70_000 + (hash_int(i as u32, seed, 9) % 40) * 131)
+            .collect(),
+        10 => (0..entries)
+            .map(|i| hash_int(i as u32, seed, 10) % 129 + 11)
+            .collect(),
+        11 => (0..entries)
+            .map(|i| hash_int(i as u32, seed, 11) % 300 + 7)
+            .collect(),
         12 => {
             // First occurrences run descending, then a two-value filler.
             let mut v = vec![8u32; entries];
@@ -68,15 +83,25 @@ fn values(pattern: usize, entries: usize, seed: u32) -> Vec<u32> {
             }
             v
         }
-        _ => (0..entries).map(|i| (hash_int(i as u32, seed, 13) % 32) + 500).collect(),
+        _ => (0..entries)
+            .map(|i| (hash_int(i as u32, seed, 13) % 32) + 500)
+            .collect(),
     };
     if entries == 64 {
         match pattern % 5 {
             0 => v = vec![3; entries],
             1 => v = (0..entries).map(|i| (i % 2) as u32 + 2).collect(),
-            2 => v = (0..entries).map(|i| (hash_int(i as u32, seed, 21) % 4) + 1).collect(),
+            2 => {
+                v = (0..entries)
+                    .map(|i| (hash_int(i as u32, seed, 21) % 4) + 1)
+                    .collect()
+            }
             3 => v = (0..entries).map(|i| (i % 8) as u32).collect(),
-            _ => v = (0..entries).map(|i| (hash_int(i as u32, seed, 24) % 9) + 1).collect(),
+            _ => {
+                v = (0..entries)
+                    .map(|i| (hash_int(i as u32, seed, 24) % 9) + 1)
+                    .collect()
+            }
         }
     }
     v
@@ -105,11 +130,7 @@ fn expected_bits(entries: usize, len: usize) -> u8 {
         return 0;
     }
     let ceil = (usize::BITS - (len - 1).leading_zeros()) as u8;
-    if entries == 4096 {
-        ceil.max(4)
-    } else {
-        ceil
-    }
+    if entries == 4096 { ceil.max(4) } else { ceil }
 }
 
 fn expected(strategy_entries: usize, vals: &[u32]) -> (Vec<u32>, u8, Option<Vec<u64>>) {
@@ -232,9 +253,7 @@ fn check(container: &PalettedContainer, strategy: Strategy, label: &str, hasher:
             &palette[..palette.len().min(8)]
         ));
     }
-    let data_i64: Option<Vec<i64>> = data
-        .as_ref()
-        .map(|w| w.iter().map(|&x| x as i64).collect());
+    let data_i64: Option<Vec<i64>> = data.as_ref().map(|w| w.iter().map(|&x| x as i64).collect());
     let want_tag = expected_tag(&palette, &data_i64);
     let got_tag = container.pack_nbt(None, name);
     if got_tag != want_tag {
@@ -368,7 +387,8 @@ fn main() -> ExitCode {
             black_box(c.pack());
         }
     }
-    let pack_ns_per_block_section = start.elapsed().as_nanos() as f64 / (chunks * 24 * passes) as f64;
+    let pack_ns_per_block_section =
+        start.elapsed().as_nanos() as f64 / (chunks * 24 * passes) as f64;
 
     if json {
         println!(
