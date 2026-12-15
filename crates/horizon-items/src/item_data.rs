@@ -375,11 +375,51 @@ struct ConsumableComponent {
     raw: Tag,
     value: crate::items::ItemConsumable,
 }
+/// A saved consumable or death-protection component as JSON for
+/// `parse_consumable`/`parse_death_effects`. A saved mob-effect amplifier
+/// is the codec's unsigned byte, which `tag_to_json` would turn into a
+/// JSON boolean and lose its magnitude, so applied effects' amplifiers
+/// are rewritten to ints first; numeric flags keep the boolean path.
+fn consume_effects_json(raw: &Tag) -> serde_json::Value {
+    fn amplifier_as_int(effect: &mut Tag) {
+        let Tag::Compound(map) = effect else {
+            return;
+        };
+        if let Some(Tag::Byte(amp)) =
+            map.get(&JavaString::from("amplifier")).cloned()
+        {
+            map.insert(
+                JavaString::from("amplifier"),
+                Tag::Int(i32::from(amp as u8)),
+            );
+        }
+        if let Some(hidden) = map.get_mut(&JavaString::from("hidden_effect")) {
+            amplifier_as_int(hidden);
+        }
+    }
+    let mut raw = raw.clone();
+    if let Tag::Compound(map) = &mut raw {
+        for field in ["on_consume_effects", "death_effects"] {
+            if let Some(Tag::List(effects)) = map.get_mut(&JavaString::from(field)) {
+                for effect in effects.iter_mut() {
+                    let applied = matches!(effect, Tag::Compound(entries)
+                        if consume_effect_kind(entries).as_deref() == Some("minecraft:apply_effects"));
+                    if applied
+                        && let Tag::Compound(entries) = effect
+                        && let Some(Tag::List(instances)) =
+                            entries.get_mut(&JavaString::from("effects"))
+                    {
+                        instances.iter_mut().for_each(amplifier_as_int);
+                    }
+                }
+            }
+        }
+    }
+    horizon_client_core::scoreboard::tag_to_json(&raw)
+}
 impl ConsumableComponent {
     fn new(raw: Tag) -> Option<Arc<Self>> {
-        let mut value =
-            crate::items::parse_consumable(&horizon_client_core::scoreboard::tag_to_json(&raw))
-                .ok()?;
+        let mut value = crate::items::parse_consumable(&consume_effects_json(&raw)).ok()?;
         value.seconds = raw
             .get("consume_seconds")
             .and_then(crate::properties::component_float)
@@ -592,9 +632,7 @@ impl StackData {
     pub fn set_other(&mut self, id: &str, value: Option<Tag>) {
         if id == "minecraft:death_protection" {
             let replacement = match value.as_ref() {
-                Some(raw) => match crate::items::parse_death_effects(
-                    &horizon_client_core::scoreboard::tag_to_json(raw),
-                ) {
+                Some(raw) => match crate::items::parse_death_effects(&consume_effects_json(raw)) {
                     Ok(effects) => Some(Arc::new(effects)),
                     Err(_) => return,
                 },
@@ -1138,11 +1176,7 @@ impl ItemStack {
             Some(Tag::Float(bits)) => f32::from_bits(*bits),
             Some(Tag::Double(bits)) => f64::from_bits(*bits) as f32,
             Some(t) if int(t).is_some() => int(t).unwrap_or(1) as f32,
-            _ => match &*self.item {
-                "minecraft:tipped_arrow" => 0.125,
-                "minecraft:lingering_potion" => 0.25,
-                _ => 1.0,
-            },
+            _ => vanilla_potion_duration_scale(&self.item),
         }
     }
     pub fn with_potion(mut self, potion: &str) -> Self {
@@ -1550,13 +1584,20 @@ fn explosion_from(e: &Tag) -> crate::firework::FireworkExplosion {
             .unwrap_or(false),
     }
 }
-/// An `ItemStackTemplate`: `{id, count?, components?}`.
-fn template_tag(stack: &ItemStack, disk: bool) -> Tag {
+/// An `ItemStackTemplate`: `{id, count?, components?}`. A live read keeps
+/// the nested stack's spellings at every depth; only a saved read puts
+/// them through the saved encoder's codec canonicalization.
+fn template_tag(stack: &ItemStack, disk: bool, live: bool) -> Tag {
     let mut entries = vec![("id", Tag::String((&*stack.item).into()))];
     if stack.count != 1 {
         entries.push(("count", Tag::Int(stack.count as i32)));
     }
-    if let Some(components) = encode_saved_components(stack, disk) {
+    let components = if live {
+        components_tag_inner(stack.damage, stack.data(), true, disk, true)
+    } else {
+        encode_saved_components(stack, disk)
+    };
+    if let Some(components) = components {
         entries.push(("components", components));
     }
     crate::item_nbt::encode_stack_id(&mut entries, stack.stack_id, disk);
@@ -1907,38 +1948,59 @@ fn canon_mob_effect(value: &Tag) -> Tag {
     }
     Tag::Compound(map)
 }
-/// A `ConsumeEffect`: its status effects are mob effect instances, and an
-/// applied effect's probability is a float defaulting to 1.
+/// A consume effect's kind as `parse_consume_effect` resolves it: a bare
+/// name or an empty namespace is `minecraft:`'s own.
+fn consume_effect_kind(map: &horizon_core::nbt::Compound) -> Option<String> {
+    let kind = map.get(&JavaString::from("type"))?;
+    let Tag::String(kind) = kind else {
+        return None;
+    };
+    let kind = kind.to_string_lossy();
+    Some(match kind.split_once(':') {
+        Some(("", path)) => format!("minecraft:{path}"),
+        Some(_) => kind,
+        None => format!("minecraft:{kind}"),
+    })
+}
+/// A `ConsumeEffect`: dispatch on its kind before touching fields. Applied
+/// effects are mob effect instances with a probability defaulting to 1;
+/// removed ones are a holder set of effect ids. Every other kind, vanilla
+/// or a mod's own, is an opaque payload and saves unchanged.
 fn canon_consume_effect(value: &Tag) -> Tag {
     let Tag::Compound(map) = value else {
         return value.clone();
     };
     let mut map = map.clone();
-    if let Some(effects) = map.get(&JavaString::from("effects")).cloned() {
-        // Applied effects are mob effect instances; removed ones are a
-        // holder set of effect ids.
-        let effects = match &effects {
-            Tag::List(items) if items.iter().all(|e| matches!(e, Tag::String(_))) => {
-                canon_holder_set(&effects)
+    match consume_effect_kind(&map).as_deref() {
+        Some("minecraft:apply_effects") => {
+            if let Some(Tag::List(items)) = map.get(&JavaString::from("effects")).cloned() {
+                let effects = Tag::List(
+                    items
+                        .iter()
+                        .map(|effect| {
+                            if matches!(effect, Tag::Compound(_)) {
+                                canon_mob_effect(effect)
+                            } else {
+                                effect.clone()
+                            }
+                        })
+                        .collect(),
+                );
+                map.insert(JavaString::from("effects"), effects);
             }
-            Tag::List(items) => Tag::List(
-                items
-                    .iter()
-                    .map(|effect| {
-                        if matches!(effect, Tag::Compound(_)) {
-                            canon_mob_effect(effect)
-                        } else {
-                            effect.clone()
-                        }
-                    })
-                    .collect(),
-            ),
-            _ => effects,
-        };
-        map.insert(JavaString::from("effects"), effects);
+            float_field(&mut map, "probability", Some(1.0));
+        }
+        Some("minecraft:remove_effects") => {
+            if let Some(effects) = map.get(&JavaString::from("effects")).cloned() {
+                let effects = canon_holder_set(&effects);
+                map.insert(JavaString::from("effects"), effects);
+            }
+        }
+        Some("minecraft:play_sound") => {
+            name_field(&mut map, "sound");
+        }
+        _ => {}
     }
-    name_field(&mut map, "sound");
-    float_field(&mut map, "probability", Some(1.0));
     Tag::Compound(map)
 }
 fn canon_consume_effects(map: &mut horizon_core::nbt::Compound, name: &str) {
@@ -2285,17 +2347,12 @@ pub fn encode_extra_components(stack: &ItemStack) -> Option<Tag> {
 }
 
 fn encode_stack_components(stack: &ItemStack, include_damage: bool, disk: bool) -> Option<Tag> {
-    let mut components = components_tag_inner(stack.damage, stack.data(), include_damage, disk)?;
+    let mut components =
+        components_tag_inner(stack.damage, stack.data(), include_damage, disk, false)?;
     // The saved patch is the decoded values re-encoded by their codecs:
     // typed numbers and omitted defaults, whatever spelling the stack held.
     if let Tag::Compound(entries) = components.clone() {
         components = canonical_saved_components(entries);
-    }
-    if let Some(Tag::List(effects)) = components
-        .get_mut("minecraft:potion_contents")
-        .and_then(|potion| potion.get_mut("custom_effects"))
-    {
-        canonical_effect_icons(effects);
     }
     if let Some(tracker) = components.get_mut("minecraft:lodestone_tracker") {
         canonical_lodestone_tracker(tracker);
@@ -2312,18 +2369,6 @@ fn encode_stack_components(stack: &ItemStack, include_damage: bool, disk: bool) 
         }
     }
     Some(components)
-}
-
-/// The icon follows show_particles when omitted. Its default is true.
-fn canonical_effect_icons(effects: &mut [Tag]) {
-    for effect in effects {
-        let shown = effect.get("show_particles").and_then(int).unwrap_or(1) != 0;
-        if let Tag::Compound(fields) = effect {
-            fields
-                .entry(JavaString::from("show_icon"))
-                .or_insert(Tag::Byte(i8::from(shown)));
-        }
-    }
 }
 
 /// LodestoneTracker.CODEC uses true when tracked is omitted.
@@ -2410,8 +2455,15 @@ fn normalize_saved_stack(stack: &mut ItemStack) {
         if key == "custom_effects"
             && let Tag::List(effects) = value
         {
-            canonical_effect_icons(effects);
+            // `canon_mob_effect` resolves the icon from `show_particles`
+            // itself, in whatever tag type it was spelled.
             effects.iter_mut().for_each(|e| *e = canon_mob_effect(e));
+        } else if key == "custom_color"
+            && let Some(color) = crate::properties::component_int(value)
+        {
+            // The saved form is an int tag (`int_field` in the potion
+            // contents codec form); compare in that form.
+            *value = Tag::Int(color);
         }
     }
     // The saved patch re-encodes modelled raws as their codecs write them;
@@ -2493,7 +2545,7 @@ pub fn encode_components_with_items(stack: &ItemStack, items: &crate::items::Ite
     if let Some(prototype) = items.component_defaults.get(&*stack.item)
         && let Tag::Compound(entries) = &mut components
     {
-        prototype_patch(entries, prototype);
+        prototype_patch_for_item(&stack.item, entries, prototype);
         return (!entries.is_empty()).then_some(Tag::Compound(entries.clone()));
     }
     let Some(prototype) = items.get(&stack.item) else {
@@ -2530,7 +2582,7 @@ pub fn encode_components_with_items(stack: &ItemStack, items: &crate::items::Ite
 }
 /// `encode_components` from the damage value and extra components.
 pub fn components_tag(damage: u32, data: Option<&StackData>) -> Option<Tag> {
-    components_tag_inner(damage, data, true, false)
+    components_tag_inner(damage, data, true, false, true)
 }
 
 fn components_tag_inner(
@@ -2538,8 +2590,9 @@ fn components_tag_inner(
     data: Option<&StackData>,
     include_damage: bool,
     disk: bool,
+    live: bool,
 ) -> Option<Tag> {
-    let template = |stack: &ItemStack| template_tag(stack, disk);
+    let template = |stack: &ItemStack| template_tag(stack, disk, live);
     let mut entries: Vec<(&str, Tag)> = Vec::new();
     // Explicit damage patches survive even at zero; a custom max damage can
     // also make its saved zero meaningful.
@@ -2879,12 +2932,7 @@ fn decode_component_patch(
         potion_extra,
         death_protection: c
             .get("minecraft:death_protection")
-            .and_then(|raw| {
-                crate::items::parse_death_effects(&horizon_client_core::scoreboard::tag_to_json(
-                    raw,
-                ))
-                .ok()
-            })
+            .and_then(|raw| crate::items::parse_death_effects(&consume_effects_json(raw)).ok())
             .map(Arc::new),
         consumable: c
             .get("minecraft:consumable")
@@ -3087,7 +3135,7 @@ pub fn drop_prototype_values(
     let Some(Tag::Compound(mut patch)) = components_tag(stack.damage, stack.data()) else {
         return false;
     };
-    if !prototype_patch(&mut patch, prototype) {
+    if !prototype_patch_for_item(&stack.item, &mut patch, prototype) {
         return false;
     }
     let old = stack.extra.take();
@@ -3103,6 +3151,43 @@ pub fn drop_prototype_values(
         data.bundle_selected = old.bundle_selected;
     }
     true
+}
+
+/// The scale `potion_duration_scale()` falls back to with no patch entry:
+/// the vanilla per-item default, whatever a pack prototype says.
+fn vanilla_potion_duration_scale(item: &str) -> f32 {
+    match item {
+        "minecraft:tipped_arrow" => 0.125,
+        "minecraft:lingering_potion" => 0.25,
+        _ => 1.0,
+    }
+}
+fn potion_scale_differs_from_vanilla(item: &str, value: &Tag) -> bool {
+    crate::properties::component_float(value)
+        .is_some_and(|f| f.to_bits() != vanilla_potion_duration_scale(item).to_bits())
+}
+fn potion_scale_to_keep(item: &str, patch: &horizon_core::nbt::Compound) -> Option<Tag> {
+    patch
+        .get("minecraft:potion_duration_scale")
+        .filter(|value| potion_scale_differs_from_vanilla(item, value))
+        .cloned()
+}
+/// [`prototype_patch`] for one item, keeping an explicit
+/// `potion_duration_scale` that differs from the vanilla fallback: a pack
+/// prototype may carry that same value, but the reader restores the
+/// vanilla fallback, not the pack's, when the patch entry is gone.
+pub(crate) fn prototype_patch_for_item(
+    item: &str,
+    patch: &mut horizon_core::nbt::Compound,
+    prototype: &horizon_core::nbt::Compound,
+) -> bool {
+    let before = patch.clone();
+    let keep = potion_scale_to_keep(item, patch);
+    prototype_patch(patch, prototype);
+    if let Some(value) = keep {
+        patch.insert(JavaString::from("minecraft:potion_duration_scale"), value);
+    }
+    *patch != before
 }
 
 /// The `applyPatch` rule on a saved patch: drop each value equal to the
@@ -3158,7 +3243,10 @@ pub fn apply_components_and_validate(
             None => JavaString::from(format!("!{id}").as_str()),
         };
         merged.remove(&opposite);
-        if keep_patch_entry(&key, &value, prototype) {
+        if keep_patch_entry(&key, &value, prototype)
+            || (id == "minecraft:potion_duration_scale"
+                && potion_scale_differs_from_vanilla(&stack.item, &value))
+        {
             merged.insert(key, value);
         } else {
             merged.remove(&key);
@@ -4577,6 +4665,130 @@ mod tests {
         );
     }
 
+    /// A saved applied effect's amplifier is an unsigned byte; reloading
+    /// it (consumable or death protection) keeps its magnitude, and a
+    /// mod's own consume-effect payload saves unchanged.
+    #[test]
+    fn saved_consume_effect_amplifiers_and_native_payloads_survive() {
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let stack = |patch: &str| {
+            let tag = Tag::compound([
+                ("id", Tag::String("minecraft:stone".into())),
+                ("count", Tag::Int(1)),
+                ("components", parse(patch)),
+            ]);
+            crate::item_nbt::item_from_nbt(&tag).unwrap()
+        };
+        let applied = stack(
+            r#"{"minecraft:consumable":{on_consume_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:speed",amplifier:2,duration:40}]}]},"minecraft:death_protection":{death_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:speed",amplifier:3,duration:40}]}]}}"#,
+        );
+        let saved = crate::item_nbt::item_to_nbt(&applied);
+        assert_eq!(
+            saved.get("components"),
+            Some(&parse(
+                r#"{"minecraft:consumable":{on_consume_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:speed",amplifier:2b,duration:40,show_icon:1b}]}]},"minecraft:death_protection":{death_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:speed",amplifier:3b,duration:40,show_icon:1b}]}]}}"#
+            ))
+        );
+        let reloaded = crate::item_nbt::item_from_nbt(&saved).unwrap();
+        let amplifier = |effect: &crate::items::ConsumeEffect| match effect {
+            crate::items::ConsumeEffect::ApplyEffects { effects, .. } => effects[0].amplifier,
+            _ => panic!("apply_effects"),
+        };
+        assert_eq!(amplifier(&reloaded.consumable(None).unwrap().effects[0]), 2);
+        assert_eq!(amplifier(&reloaded.death_protection(None).unwrap()[0]), 3);
+        let native = stack(
+            r#"{"minecraft:consumable":{on_consume_effects:[{type:"example:custom",probability:1.0d,effects:["minecraft:speed"]}]}}"#,
+        );
+        assert_eq!(
+            crate::item_nbt::item_to_nbt(&native).get("components"),
+            Some(&parse(
+                r#"{"minecraft:consumable":{on_consume_effects:[{type:"example:custom",probability:1.0d,effects:["minecraft:speed"]}]}}"#
+            ))
+        );
+    }
+
+    /// A live `components_tag` read keeps a nested template's spellings
+    /// (a double stays a double inside a bundle); only the saved form
+    /// takes the codec's float.
+    #[test]
+    fn live_nested_templates_keep_live_spellings() {
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let tag = Tag::compound([
+            ("id", Tag::String("minecraft:bundle".into())),
+            ("count", Tag::Int(1)),
+            (
+                "components",
+                parse(
+                    r#"{"minecraft:bundle_contents":[{id:"minecraft:stone",components:{"minecraft:use_cooldown":{seconds:0.5d}}}]}}"#,
+                ),
+            ),
+        ]);
+        let stack = crate::item_nbt::item_from_nbt(&tag).unwrap();
+        assert_eq!(
+            components_tag(stack.damage, stack.data()),
+            Some(parse(
+                r#"{"minecraft:bundle_contents":[{id:"minecraft:stone",components:{"minecraft:use_cooldown":{seconds:0.5d}}}]}}"#
+            ))
+        );
+        assert_eq!(
+            crate::item_nbt::item_to_nbt(&stack).get("components"),
+            Some(&parse(
+                r#"{"minecraft:bundle_contents":[{id:"minecraft:stone",components:{"minecraft:use_cooldown":{seconds:0.5f}}}]}}"#
+            ))
+        );
+    }
+
+    /// A byte `custom_color` and a float `show_particles` with no
+    /// `show_icon` save and reload to a stack that still matches.
+    #[test]
+    fn potion_colour_and_float_icon_match_after_save() {
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let tag = Tag::compound([
+            ("id", Tag::String("minecraft:potion".into())),
+            ("count", Tag::Int(1)),
+            (
+                "components",
+                parse(
+                    r#"{"minecraft:potion_contents":{custom_color:1b,custom_effects:[{id:"minecraft:speed",show_particles:0.0f}]}}"#,
+                ),
+            ),
+        ]);
+        let stack = crate::item_nbt::item_from_nbt(&tag).unwrap();
+        let saved = crate::item_nbt::item_to_nbt(&stack);
+        let reloaded = crate::item_nbt::item_from_nbt(&saved).unwrap();
+        assert!(stack.matches_saved(&reloaded));
+    }
+
+    /// An explicit `potion_duration_scale` equal to a pack prototype
+    /// (but not the vanilla lingering default) stays in the saved patch,
+    /// so a reloaded dropped stack keeps its scale.
+    #[test]
+    fn lingering_potion_scale_matching_a_pack_prototype_survives_save() {
+        use crate::items::Items;
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let Tag::Compound(prototype) = parse(r#"{"minecraft:potion_duration_scale":0.5f}"#)
+        else {
+            panic!("prototype compound");
+        };
+        let mut items = Items::for_tests(Default::default());
+        items.component_defaults = Arc::new(std::collections::HashMap::from([(
+            "minecraft:lingering_potion".to_owned(),
+            prototype,
+        )]));
+        let mut stack = ItemStack::new("minecraft:lingering_potion", 1);
+        stack.data_mut().set_other(
+            "minecraft:potion_duration_scale",
+            Some(Tag::Float(0.5f32.to_bits())),
+        );
+        assert_eq!(
+            encode_components_with_items(&stack, &items),
+            Some(parse(r#"{"minecraft:potion_duration_scale":0.5f}"#))
+        );
+        let saved = crate::item_nbt::item_to_nbt_with_items(&stack, &items);
+        let reloaded = crate::item_nbt::item_from_nbt(&saved).unwrap();
+        assert_eq!(reloaded.potion_duration_scale(), 0.5);
+    }
+
     /// A patch value equal to the item's prototype as the codec reads it
     /// (doubles for the prototype's floats, spelled-out defaults) is no
     /// part of the saved patch against that prototype, and cleaning a
@@ -5168,12 +5380,7 @@ mod tests {
             damage_set: damage == 0 && c.get("minecraft:damage").is_some(),
             death_protection: c
                 .get("minecraft:death_protection")
-                .and_then(|raw| {
-                    crate::items::parse_death_effects(
-                        &horizon_client_core::scoreboard::tag_to_json(raw),
-                    )
-                    .ok()
-                })
+                .and_then(|raw| crate::items::parse_death_effects(&consume_effects_json(raw)).ok())
                 .map(Arc::new),
             consumable: c
                 .get("minecraft:consumable")
