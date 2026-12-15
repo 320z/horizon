@@ -128,3 +128,26 @@ pub(crate) fn command(
         run,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refused sign-in makes no command, so the caller never prepares one: preparation is
+    /// what announces the game starting, and on refusal the failed sign-in stays the last step
+    /// in both the log and the window.
+    #[test]
+    fn a_refused_session_never_prepares_a_command() {
+        let mut found = PlayFound::default();
+        let plan = Plan {
+            tag: "nightly-2026-11-19".into(),
+            instance_id: None,
+            pack: None,
+            joining: None,
+            quick_play: None,
+        };
+        let ready = command(plan, Err(Default::default()), &mut found);
+        assert!(ready.is_err(), "a refused session must not start the game");
+        assert_eq!(found.owner, Some(false));
+    }
+}
