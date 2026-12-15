@@ -385,9 +385,7 @@ fn consume_effects_json(raw: &Tag) -> serde_json::Value {
         let Tag::Compound(map) = effect else {
             return;
         };
-        if let Some(Tag::Byte(amp)) =
-            map.get(&JavaString::from("amplifier")).cloned()
-        {
+        if let Some(Tag::Byte(amp)) = map.get(&JavaString::from("amplifier")).cloned() {
             map.insert(
                 JavaString::from("amplifier"),
                 Tag::Int(i32::from(amp as u8)),
@@ -3168,7 +3166,7 @@ fn potion_scale_differs_from_vanilla(item: &str, value: &Tag) -> bool {
 }
 fn potion_scale_to_keep(item: &str, patch: &horizon_core::nbt::Compound) -> Option<Tag> {
     patch
-        .get("minecraft:potion_duration_scale")
+        .get(&JavaString::from("minecraft:potion_duration_scale"))
         .filter(|value| potion_scale_differs_from_vanilla(item, value))
         .cloned()
 }
@@ -4766,8 +4764,7 @@ mod tests {
     fn lingering_potion_scale_matching_a_pack_prototype_survives_save() {
         use crate::items::Items;
         let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
-        let Tag::Compound(prototype) = parse(r#"{"minecraft:potion_duration_scale":0.5f}"#)
-        else {
+        let Tag::Compound(prototype) = parse(r#"{"minecraft:potion_duration_scale":0.5f}"#) else {
             panic!("prototype compound");
         };
         let mut items = Items::for_tests(Default::default());
