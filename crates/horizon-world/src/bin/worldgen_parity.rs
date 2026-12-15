@@ -762,7 +762,7 @@ fn tag_layers_probe(
     writeln!(out, "tag_layers built {}", sorted.len())?;
     for (name, values) in &sorted {
         writeln!(out, "tag_layers members {name} {}", values.len())?;
-        for value in values {
+        for value in *values {
             writeln!(out, "tag_layers member {value}")?;
         }
     }
