@@ -3,6 +3,11 @@
 //! `decode_light_into`/`copy_nibble_layer`, included unchanged from
 //! `game/network/remote_chunks.rs` through `chunk_install_bench_game.rs`)
 //! over fixed-seed columns with full sky+block light in every section.
+//! Three fixture classes are timed separately: both layers varied
+//! (`Light::Full`), uniform sky with varied block (`Light::Block`), and
+//! varied sky with uniform block (`Light::Sky`). The latter two are the
+//! production arms that copy a layer through `copy_nibble_layer`; the first
+//! combines both layers instead.
 //!
 //!     cargo run --profile fast -p horizon-client-lib --example chunk_install_bench --
 //!         [--seed N] [--chunks N] [--repeats N] [--small] [--json [out.json]]
@@ -54,11 +59,35 @@ struct Expected {
     block: Vec<[u8; 4096]>,
 }
 
+/// Which production light arm a fixture class exercises.
+#[derive(Clone, Copy)]
+enum LightFixture {
+    /// Varied sky and block: `Light::Full` via `combine_sky_and_block`.
+    Full,
+    /// Uniform sky, varied block: `Light::Block`, copying the block layer.
+    UniformSky,
+    /// Varied sky, uniform block: `Light::Sky`, copying the sky layer.
+    UniformBlock,
+}
+
+impl LightFixture {
+    const ALL: [Self; 3] = [Self::Full, Self::UniformSky, Self::UniformBlock];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::UniformSky => "uniform_sky",
+            Self::UniformBlock => "uniform_block",
+        }
+    }
+}
+
 /// One synthetic full-light chunk packet plus its ground truth.
 fn synthetic(
     seed: u64,
     chunk_index: i32,
     sections: usize,
+    fixture: LightFixture,
 ) -> (play::LevelChunkWithLight, Expected) {
     let mut rng = Rng(seed ^ u64::from(chunk_index as u32).wrapping_mul(0xD1B5_4D32_D192_ED03));
     let mut expected = Expected {
@@ -83,6 +112,19 @@ fn synthetic(
         sky[1] = 2;
         block[0] = 3;
         block[1] = 4;
+        // Both layers stay present in every class; only uniformity differs,
+        // which is what selects the production copy/combine arms.
+        match fixture {
+            LightFixture::Full => {}
+            LightFixture::UniformSky => {
+                let uniform = sky[0];
+                sky.fill(uniform);
+            }
+            LightFixture::UniformBlock => {
+                let uniform = block[0];
+                block.fill(uniform);
+            }
+        }
         let wire_biome = (s % BIOME_MAP.len()) as i32;
         wire_sections.push(Wire {
             non_empty: states.iter().filter(|&&v| v != 0).count() as i16,
@@ -248,19 +290,30 @@ fn median(values: &mut [f64]) -> f64 {
     }
 }
 
-fn flag<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1)?.parse().ok())
-        .unwrap_or(default)
+/// The default applies only when the flag is absent; an explicit value must
+/// parse, otherwise the run reports the unintended configuration as an error.
+fn flag<T>(args: &[String], name: &str, default: T) -> Result<T, Error>
+where
+    T: std::str::FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    let Some(i) = args.iter().position(|a| a == name) else {
+        return Ok(default);
+    };
+    let value = args
+        .get(i + 1)
+        .ok_or_else(|| -> Error { format!("{name} needs a value").into() })?;
+    value
+        .parse()
+        .map_err(|e| -> Error { format!("{name} {value:?}: {e}").into() })
 }
 
 fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().collect();
     let small = args.iter().any(|a| a == "--small");
-    let seed: u64 = flag(&args, "--seed", 1234);
-    let chunks: i32 = flag(&args, "--chunks", if small { 2 } else { 8 });
-    let repeats: usize = flag(&args, "--repeats", if small { 3 } else { 5 });
+    let seed: u64 = flag(&args, "--seed", 1234)?;
+    let chunks: i32 = flag(&args, "--chunks", if small { 2 } else { 8 })?;
+    let repeats: usize = flag(&args, "--repeats", if small { 3 } else { 5 })?;
     if chunks <= 0 || repeats == 0 {
         return Err("--chunks and --repeats must be positive".into());
     }
@@ -277,86 +330,172 @@ fn main() -> Result<(), Error> {
     let sections = dimension.sections();
     let format = game::BenchFormat::new(&dimension, BIOME_MAP.to_vec(), 2);
 
-    // Build phase (untimed): deterministic packets and their wire hash.
-    let build_start = Instant::now();
-    let mut packets = Vec::with_capacity(chunks as usize);
-    let mut wire_hash = 0xcbf2_9ce4_8422_2325u64;
-    for i in 0..chunks {
-        let (packet, _) = synthetic(seed, i, sections);
-        fnv(&mut wire_hash, &packet.chunk.buffer);
-        for layer in packet.light.sky.iter().chain(packet.light.block.iter()) {
-            fnv(&mut wire_hash, layer);
-        }
-        packets.push(packet);
+    struct FixtureRun {
+        name: &'static str,
+        wire_hash: u64,
+        state_hash: u64,
+        build_ms: f64,
+        verify_ms: f64,
+        samples_ms: Vec<f64>,
+        median_ms: f64,
+        mad_ms: f64,
+        mean_ms: f64,
+        min_ms: f64,
+        per_chunk_us: f64,
     }
-    let build_ms = build_start.elapsed().as_secs_f64() * 1e3;
-
-    // Verify phase (untimed): decode each packet once and compare the whole
-    // installed column against regenerated ground truth.
-    let verify_start = Instant::now();
-    let mut state_hash = 0xcbf2_9ce4_8422_2325u64;
-    for (i, packet) in packets.iter().enumerate() {
-        let column = format
-            .decode(packet)
-            .map_err(|e| format!("chunk {i}: decode failed: {e}"))?;
-        let (_, expected) = synthetic(seed, i as i32, sections);
-        if column.sections.len() != sections {
-            return Err(format!(
-                "chunk {i}: {} sections, want {sections}",
-                column.sections.len()
-            )
-            .into());
+    let mut runs: Vec<FixtureRun> = Vec::with_capacity(LightFixture::ALL.len());
+    let mut sink = 0u64;
+    for fixture in LightFixture::ALL {
+        // Build phase (untimed): deterministic packets and their wire hash.
+        let build_start = Instant::now();
+        let mut packets = Vec::with_capacity(chunks as usize);
+        let mut wire_hash = 0xcbf2_9ce4_8422_2325u64;
+        for i in 0..chunks {
+            let (packet, _) = synthetic(seed, i, sections, fixture);
+            fnv(&mut wire_hash, &packet.chunk.buffer);
+            for layer in packet.light.sky.iter().chain(packet.light.block.iter()) {
+                fnv(&mut wire_hash, layer);
+            }
+            packets.push(packet);
         }
-        for (s, section) in column.sections.iter().enumerate() {
-            let mut states = [0u32; 4096];
-            section.unpack(&mut states);
-            for (cell, &state) in states.iter().enumerate() {
-                if state != u32::from(expected.states[s][cell]) {
+        let build_ms = build_start.elapsed().as_secs_f64() * 1e3;
+
+        // Verify phase (untimed): decode each packet once and compare the whole
+        // installed column against regenerated ground truth.
+        let verify_start = Instant::now();
+        let mut state_hash = 0xcbf2_9ce4_8422_2325u64;
+        for (i, packet) in packets.iter().enumerate() {
+            let column = format
+                .decode(packet)
+                .map_err(|e| format!("{} chunk {i}: decode failed: {e}", fixture.name()))?;
+            let (_, expected) = synthetic(seed, i as i32, sections, fixture);
+            if column.sections.len() != sections {
+                return Err(format!(
+                    "chunk {i}: {} sections, want {sections}",
+                    column.sections.len()
+                )
+                .into());
+            }
+            for (s, section) in column.sections.iter().enumerate() {
+                let mut states = [0u32; 4096];
+                section.unpack(&mut states);
+                for (cell, &state) in states.iter().enumerate() {
+                    if state != u32::from(expected.states[s][cell]) {
+                        return Err(format!(
+                            "chunk {i} section {s} cell {cell}: block {state} != {}",
+                            expected.states[s][cell]
+                        )
+                        .into());
+                    }
+                }
+                for j in 0..64 {
+                    if section.biomes.get(j) != u32::from(expected.biomes[s][j]) {
+                        return Err(format!("chunk {i} section {s} biome {j}").into());
+                    }
+                }
+                // The fixture class must land on its production arm: `Block`/`Sky`
+                // are only built by the `copy_nibble_layer` arms, `Full` only by
+                // combining both layers.
+                let variant_ok = match fixture {
+                    LightFixture::Full => matches!(section.light, Light::Full(_)),
+                    LightFixture::UniformSky => matches!(section.light, Light::Block(_, _)),
+                    LightFixture::UniformBlock => matches!(section.light, Light::Sky(_, _)),
+                };
+                if !variant_ok {
+                    let got = match &section.light {
+                        Light::Uniform(_) => "Uniform",
+                        Light::Sky(_, _) => "Sky",
+                        Light::Block(_, _) => "Block",
+                        Light::Full(_) => "Full",
+                    };
+                    let want = match fixture {
+                        LightFixture::Full => "Full",
+                        LightFixture::UniformSky => "Block",
+                        LightFixture::UniformBlock => "Sky",
+                    };
                     return Err(format!(
-                        "chunk {i} section {s} cell {cell}: block {state} != {}",
-                        expected.states[s][cell]
+                        "{} chunk {i} section {s}: light variant {got}, want {want}",
+                        fixture.name()
                     )
                     .into());
                 }
+                check_light(&section.light, &expected.sky[s], &expected.block[s])
+                    .map_err(|e| format!("{} chunk {i} section {s}: {e}", fixture.name()))?;
             }
-            for j in 0..64 {
-                if section.biomes.get(j) != u32::from(expected.biomes[s][j]) {
-                    return Err(format!("chunk {i} section {s} biome {j}").into());
-                }
-            }
-            check_light(&section.light, &expected.sky[s], &expected.block[s])
-                .map_err(|e| format!("chunk {i} section {s}: {e}"))?;
-        }
-        hash_column(&mut state_hash, &column);
-        black_box(column);
-    }
-    let verify_ms = verify_start.elapsed().as_secs_f64() * 1e3;
-
-    // Install phase (timed): the real decode, repeated; nothing else runs.
-    let mut samples_ms = Vec::with_capacity(repeats);
-    let mut sink = 0u64;
-    for _ in 0..repeats {
-        let start = Instant::now();
-        for packet in &packets {
-            let column = format.decode(black_box(packet)).expect("verified above");
-            sink = sink.wrapping_add(
-                u64::from(column.x as u32)
-                    ^ u64::from(column.sections.len() as u32) << 32
-                    ^ u64::from(column.lit),
-            );
+            hash_column(&mut state_hash, &column);
             black_box(column);
         }
-        samples_ms.push(start.elapsed().as_secs_f64() * 1e3);
-    }
-    let mut sorted = samples_ms.clone();
-    let median_ms = median(&mut sorted);
-    let mut deviations: Vec<f64> = samples_ms.iter().map(|v| (v - median_ms).abs()).collect();
-    let mad_ms = median(&mut deviations);
-    let mean_ms = samples_ms.iter().sum::<f64>() / samples_ms.len() as f64;
-    let min_ms = samples_ms.iter().copied().fold(f64::INFINITY, f64::min);
-    let per_chunk_us = median_ms * 1e3 / f64::from(chunks);
-    black_box(sink);
+        let verify_ms = verify_start.elapsed().as_secs_f64() * 1e3;
 
+        // Install phase (timed): the real decode, repeated; nothing else runs.
+        let mut samples_ms = Vec::with_capacity(repeats);
+        for _ in 0..repeats {
+            let start = Instant::now();
+            for packet in &packets {
+                let column = format.decode(black_box(packet)).expect("verified above");
+                sink = sink.wrapping_add(
+                    u64::from(column.x as u32)
+                        ^ u64::from(column.sections.len() as u32) << 32
+                        ^ u64::from(column.lit),
+                );
+                black_box(column);
+            }
+            samples_ms.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+        let mut sorted = samples_ms.clone();
+        let median_ms = median(&mut sorted);
+        let mut deviations: Vec<f64> = samples_ms.iter().map(|v| (v - median_ms).abs()).collect();
+        let mad_ms = median(&mut deviations);
+        let mean_ms = samples_ms.iter().sum::<f64>() / samples_ms.len() as f64;
+        let min_ms = samples_ms.iter().copied().fold(f64::INFINITY, f64::min);
+        let per_chunk_us = median_ms * 1e3 / f64::from(chunks);
+        runs.push(FixtureRun {
+            name: fixture.name(),
+            wire_hash,
+            state_hash,
+            build_ms,
+            verify_ms,
+            samples_ms,
+            median_ms,
+            mad_ms,
+            mean_ms,
+            min_ms,
+            per_chunk_us,
+        });
+    }
+    black_box(sink);
+    // The first class is `Full`; the top-level report fields mirror it so
+    // existing default-fixture hashes and comparisons stay stable.
+    let (wire_hash, state_hash, build_ms, verify_ms) = {
+        let full = &runs[0];
+        (
+            full.wire_hash,
+            full.state_hash,
+            full.build_ms,
+            full.verify_ms,
+        )
+    };
+
+    let mut fixtures = serde_json::Map::new();
+    for run in &runs {
+        fixtures.insert(
+            run.name.to_string(),
+            serde_json::json!({
+                "wire_hash": format!("{:016x}", run.wire_hash),
+                "state_hash": format!("{:016x}", run.state_hash),
+                "build_ms": run.build_ms,
+                "verify_ms": run.verify_ms,
+                "install": {
+                    "median_ms": run.median_ms,
+                    "mad_ms": run.mad_ms,
+                    "mean_ms": run.mean_ms,
+                    "min_ms": run.min_ms,
+                    "per_chunk_us": run.per_chunk_us,
+                    "samples_ms": run.samples_ms,
+                },
+            }),
+        );
+    }
     let report = serde_json::json!({
         "bench": "chunk_install_bench",
         "seed": seed,
@@ -370,25 +509,44 @@ fn main() -> Result<(), Error> {
         "build_ms": build_ms,
         "verify_ms": verify_ms,
         "install": {
-            "median_ms": median_ms,
-            "mad_ms": mad_ms,
-            "mean_ms": mean_ms,
-            "min_ms": min_ms,
-            "per_chunk_us": per_chunk_us,
-            "samples_ms": samples_ms,
+            "median_ms": runs[0].median_ms,
+            "mad_ms": runs[0].mad_ms,
+            "mean_ms": runs[0].mean_ms,
+            "min_ms": runs[0].min_ms,
+            "per_chunk_us": runs[0].per_chunk_us,
+            "samples_ms": runs[0].samples_ms,
         },
+        "fixtures": serde_json::Value::Object(fixtures),
     });
-    println!(
+    // Diagnostics never touch stdout in no-path --json mode: there stdout is
+    // the JSON document and nothing else.
+    let diag = |msg: String| {
+        if json_stdout {
+            eprintln!("{msg}");
+        } else {
+            println!("{msg}");
+        }
+    };
+    diag(format!(
         "chunk_install_bench seed={seed} chunks={chunks} repeats={repeats} sections/chunk={sections}"
-    );
-    println!("wire_hash={wire_hash:016x} state_hash={state_hash:016x} oracle=pass");
-    println!("build={build_ms:.3}ms verify={verify_ms:.3}ms");
-    println!(
-        "install median={median_ms:.3}ms mad={mad_ms:.3}ms mean={mean_ms:.3}ms min={min_ms:.3}ms per_chunk={per_chunk_us:.3}us"
-    );
+    ));
+    for run in &runs {
+        diag(format!(
+            "fixture={} wire_hash={:016x} state_hash={:016x} oracle=pass",
+            run.name, run.wire_hash, run.state_hash
+        ));
+        diag(format!(
+            "  build={:.3}ms verify={:.3}ms",
+            run.build_ms, run.verify_ms
+        ));
+        diag(format!(
+            "  install median={:.3}ms mad={:.3}ms mean={:.3}ms min={:.3}ms per_chunk={:.3}us",
+            run.median_ms, run.mad_ms, run.mean_ms, run.min_ms, run.per_chunk_us
+        ));
+    }
     if let Some(path) = &json_path {
         std::fs::write(path, serde_json::to_string_pretty(&report)?)?;
-        println!("json={path}");
+        diag(format!("json={path}"));
     }
     if json_stdout {
         println!("{}", serde_json::to_string_pretty(&report)?);
