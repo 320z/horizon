@@ -358,7 +358,7 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     // VillagerData and the trades, experience and gossip.
     let from_finalized = villager::ext(from).is_some_and(|e| e.data_finalized);
     if copy_unfinalized_data || from_finalized {
-        to.extra.variant = from.extra.variant;
+        horizon_client::mobs::villager_types::VillagerType::of(from).apply(to);
         villager::ext_mut(to).data_finalized = true;
     }
     to.extra.profession = from.extra.profession.clone();
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn conversions_preserve_body_equipment() {
+    fn conversions_preserve_body_equipment_and_villager_type() {
         // The prepared data: `HORIZON_TEST_RESOURCES`, else `.local/horizon-client` in the checkout.
         let root = std::env::var_os("HORIZON_TEST_RESOURCES")
             .map(std::path::PathBuf::from)
@@ -459,6 +459,8 @@ mod tests {
             )
         };
         let mut source = mob(1, "minecraft:villager");
+        use horizon_client::mobs::villager_types::{set_type, type_id};
+        set_type(&mut source, "test:meadow");
         let mut armor = horizon_client::items::ItemStack::new("minecraft:wolf_armor", 1);
         armor.damage = 7;
         armor.data_mut().custom_name = Some(horizon_core::nbt::Tag::String("kept".into()));
@@ -468,6 +470,7 @@ mod tests {
         assert_eq!(zombie.extra.body_id(), Some("minecraft:wolf_armor"));
         assert_eq!(zombie.extra.body_damage(), 7);
         assert_eq!(zombie.extra.body_stack(), source.extra.body_stack());
+        assert_eq!(type_id(&zombie), "test:meadow");
         zombie.set_saddle(Some(horizon_client::items::ItemStack::new(
             "minecraft:saddle",
             1,
@@ -478,6 +481,7 @@ mod tests {
         // not preserved on a zombie villager, so it vanishes unworn.
         assert_eq!(cured.extra.body_id(), None);
         assert_eq!(cured.extra.body_stack(), None);
+        assert_eq!(type_id(&cured), "test:meadow");
         // A saddle's drop chance is preserved, so it drops instead of staying.
         assert_eq!(drops.len(), 1, "{drops:?}");
         assert_eq!(drops[0].item.as_ref(), "minecraft:saddle");

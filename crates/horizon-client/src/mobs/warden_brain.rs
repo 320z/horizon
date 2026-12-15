@@ -533,7 +533,7 @@ fn sense_players(m: &mut Mob, w: &MobWorld) {
     let range = m.attrs.follow_range;
     let near = w
         .selected_player()
-        .is_some_and(|p| !p.spectator && m.distance_sqr(p.position) < range * range);
+        .is_some_and(|p| !p.spectator && !p.hidden && m.distance_sqr(p.position) < range * range);
     let players: Vec<Who> = if near { vec![Who::Player] } else { vec![] };
     let visible: Vec<Who> = players
         .iter()
@@ -566,6 +566,7 @@ fn sense_entities(m: &mut Mob, w: &MobWorld) {
     }
     if let Some(p) = w.selected_player()
         && p.alive
+        && !p.hidden
         && p.bounds.intersects(area)
     {
         found.push((Who::Player, m.distance_sqr(p.position)));
