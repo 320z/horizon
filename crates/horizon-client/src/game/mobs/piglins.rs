@@ -1131,7 +1131,11 @@ mod tests {
             }])
             .unwrap();
             let recipient = game.mobs.iter().find(|m| m.id == 9001).unwrap();
-            assert_eq!(recipient.ai.target, Some(Who::Mob(9003)), "the mob at 3 displaces player 12 at 4");
+            assert_eq!(
+                recipient.ai.target,
+                Some(Who::Mob(9003)),
+                "the mob at 3 displaces player 12 at 4"
+            );
             assert_eq!(recipient.extra.piglin.angry_at, Some(Who::Mob(9003)));
             // Bound to player 13 (distance 1): the mob at 3 is farther.
             angry_at_player(game, 13, 600);
@@ -1142,7 +1146,11 @@ mod tests {
             }])
             .unwrap();
             let recipient = game.mobs.iter().find(|m| m.id == 9001).unwrap();
-            assert_eq!(recipient.ai.target, Some(Who::Player), "player 13 at 1 stands against the mob at 3");
+            assert_eq!(
+                recipient.ai.target,
+                Some(Who::Player),
+                "player 13 at 1 stands against the mob at 3"
+            );
             assert_eq!(recipient.extra.piglin.angry_at, Some(Who::Player));
             // Bound to player 12 again: an offer of player 12 itself is
             // the held anger, so the anger counter is not refreshed; an
@@ -1155,7 +1163,11 @@ mod tests {
             }])
             .unwrap();
             let recipient = game.mobs.iter().find(|m| m.id == 9001).unwrap();
-            assert_eq!(recipient.extra.anger, 123, "re-offering the held player starts no new anger");
+            assert_eq!(
+                recipient.extra.anger,
+                123,
+                "re-offering the held player starts no new anger"
+            );
             game.handle_mob_events(vec![MobEvent::PiglinAngerTarget {
                 mob: 9001,
                 target: Who::Player,
