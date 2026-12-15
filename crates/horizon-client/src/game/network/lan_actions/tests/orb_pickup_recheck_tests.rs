@@ -61,6 +61,7 @@ fn test_orb(id: u32, x: f64, value: i32, count: u32) -> ExperienceOrb {
         following: None,
         first_tick: false,
         fall_distance: 0.0,
+        size_answer: None,
     }
 }
 
