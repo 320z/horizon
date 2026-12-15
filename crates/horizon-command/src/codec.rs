@@ -294,7 +294,7 @@ pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
             element_or_list(t, &|x| {
                 dispatch(x, reg, "minecraft:loot_function_type", &|_, _, _| Ok(()))
             })?;
-            validate_modifier_patches(t)
+            validate_modifier_patches(t, reg)
         }
         "minecraft:slot_source" => slot_sources::decode(t, reg),
         // Dialog types: CommonDialogData's title, then each type's own.
@@ -328,9 +328,11 @@ pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
 
 /// Check inline component patches before the modifier can change any slots,
 /// including when it is part of a sequence.
-fn validate_modifier_patches(tag: &Tag) -> Result<(), String> {
+fn validate_modifier_patches(tag: &Tag, reg: &Registries) -> Result<(), String> {
     if let Tag::List(list) = tag {
-        return list.iter().try_for_each(validate_modifier_patches);
+        return list
+            .iter()
+            .try_for_each(|child| validate_modifier_patches(child, reg));
     }
     let ty = tag.get("type").and_then(as_string);
     match ty
@@ -342,15 +344,18 @@ fn validate_modifier_patches(tag: &Tag) -> Result<(), String> {
             // component-map codec, which reads a map.
             match tag.get("components") {
                 Some(Tag::Compound(patch)) => {
-                    horizon_items::item_data::component_values::validate_modifier_patch(patch)?;
+                    horizon_items::item_data::component_values::validate_modifier_patch(
+                        patch, reg,
+                    )?;
                 }
                 Some(other) => return Err(not_map(other)),
-                None => {}
+                // `SetComponentsFunction`'s patch field is required.
+                None => return Err(no_key("components", tag)),
             }
         }
         Some("sequence") => {
             if let Some(functions @ Tag::List(_)) = tag.get("functions") {
-                validate_modifier_patches(functions)?;
+                validate_modifier_patches(functions, reg)?;
             }
         }
         Some("filtered") => {
@@ -358,7 +363,7 @@ fn validate_modifier_patches(tag: &Tag) -> Result<(), String> {
                 .into_iter()
                 .filter_map(|key| tag.get(key))
             {
-                validate_modifier_patches(child)?;
+                validate_modifier_patches(child, reg)?;
             }
         }
         _ => {}
@@ -637,6 +642,39 @@ mod predicate_tests {
             decode_modifier(modifier),
             Err(r#"Not a list: {} missed input: {"minecraft:bundle_contents":{}}"#.into())
         );
+        // The patch field itself is required.
+        assert_eq!(
+            decode_modifier(r#"{type:"minecraft:set_components"}"#),
+            Err(r#"No key components in MapLike[{type:"minecraft:set_components"}]"#.into())
+        );
+        // `Removed.CODEC` (a unit map codec) still requires a map value; the
+        // map's contents are ignored.
+        let modifier =
+            r#"{type:"minecraft:set_components",components:{"!minecraft:custom_name":5}}"#;
+        assert_eq!(
+            decode_modifier(modifier),
+            Err(r#"Not a map: 5 missed input: {"!minecraft:custom_name":5}"#.into())
+        );
+        assert!(
+            decode_modifier(
+                r#"{type:"minecraft:set_components",components:{"!minecraft:custom_name":{anything:1}}}"#
+            )
+            .is_ok()
+        );
+        // `ItemStackTemplate.CODEC` is either its record or a bare item id.
+        for (value, rendered) in [(r#"5"#, "5"), (r#"[]"#, "[]")] {
+            let modifier = format!(
+                r#"{{type:"minecraft:set_components",components:{{"minecraft:use_remainder":{value}}}}}"#
+            );
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!(
+                    "Failed to parse either. First: Not a map: {rendered}; Second: Not a string \
+                     missed input: {{\"minecraft:use_remainder\":{rendered}}}"
+                )),
+                "{value}"
+            );
+        }
         // A valid patch still decodes.
         assert!(
             decode_modifier(
@@ -644,6 +682,66 @@ mod predicate_tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn inline_set_components_accepts_registered_and_empty_array_components() {
+        // A type the runtime registry holds (a mod's `component_types`
+        // registration lands in `persistent_components`) is registered even
+        // though the static vanilla table lacks it; an unregistered one is not.
+        let mut reg = Registries::default();
+        reg.persistent_components.push("sample:charge".into());
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        for patch in [
+            r#"{"sample:charge":{enabled:true}}"#,
+            r#"{"!sample:charge":{}}"#,
+            r#"{"minecraft:bundle_contents":[{id:"compass",components:{"sample:charge":1}}]}"#,
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(decode_modifier(&modifier), Ok(()), "{patch}");
+        }
+        assert!(
+            decode_modifier(r#"{type:"minecraft:set_components",components:{"sample:missing":1}}"#)
+                .is_err()
+        );
+        // NbtOps reads every CollectionTag as a list, so an empty primitive
+        // array is an empty list for the list-valued components; a non-empty
+        // one holds numbers and stays rejected.
+        for component in [
+            "minecraft:container",
+            "minecraft:bundle_contents",
+            "minecraft:charged_projectiles",
+        ] {
+            for empty in [
+                Tag::ByteArray(vec![]),
+                Tag::IntArray(vec![]),
+                Tag::LongArray(vec![]),
+            ] {
+                let tag = Tag::compound([
+                    ("type", Tag::String("minecraft:set_components".into())),
+                    ("components", Tag::compound([(component, empty)])),
+                ]);
+                assert_eq!(
+                    decode("minecraft:item_modifier", &tag, &reg),
+                    Ok(()),
+                    "{component}"
+                );
+            }
+            let tag = Tag::compound([
+                ("type", Tag::String("minecraft:set_components".into())),
+                (
+                    "components",
+                    Tag::compound([(component, Tag::IntArray(vec![1]))]),
+                ),
+            ]);
+            assert!(
+                decode("minecraft:item_modifier", &tag, &reg).is_err(),
+                "{component}"
+            );
+        }
     }
 
     #[test]

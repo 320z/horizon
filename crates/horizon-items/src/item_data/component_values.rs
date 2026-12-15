@@ -13,13 +13,13 @@ pub fn max_stack_size(value: &Tag) -> Result<i32, String> {
 }
 
 /// Check the persistent `DataComponentPatch.CODEC` used by inline modifiers.
-pub fn validate_modifier_patch(patch: &Compound) -> Result<(), String> {
-    decode_patch(patch, true).map(drop)
+pub fn validate_modifier_patch(patch: &Compound, reg: &Registries) -> Result<(), String> {
+    decode_patch(patch, true, reg).map(drop)
 }
 
 /// Normalize a live component patch, including patches inside stack templates.
-pub(super) fn decode_live_patch(patch: &Compound) -> Result<Compound, String> {
-    decode_patch(patch, false)
+pub(super) fn decode_live_patch(patch: &Compound, reg: &Registries) -> Result<Compound, String> {
+    decode_patch(patch, false, reg)
 }
 
 /// The registered types with no persistent codec (`DataComponentType` built
@@ -39,10 +39,10 @@ fn not_a_list(value: &Tag) -> String {
     format!("Not a list: {}", horizon_client_core::snbt::to_snbt(value))
 }
 
-fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> {
+fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<Compound, String> {
     use horizon_world::datafix::dynamic::namespaced;
 
-    let decode_item = |item: &Tag| decode_item_template(item, persistent);
+    let decode_item = |item: &Tag| decode_item_template(item, persistent, reg);
     patch
         .iter()
         .map(|(key, value)| {
@@ -53,8 +53,16 @@ fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> 
             // `DataComponentPatch.PatchKey.CODEC`: the key must name a
             // registered type (`Identifier.tryParse` failing reads as 'null'),
             // and a persistent patch must not name a transient one. The
-            // dispatched map reports a failed key twice.
-            let key_error = if !horizon_client_core::DATA_COMPONENT_TYPES.contains(&id.as_str()) {
+            // dispatched map reports a failed key twice. The runtime
+            // registry also holds the types mods register through the
+            // `component_types` hook, which the static vanilla table lacks.
+            let registered = horizon_client_core::DATA_COMPONENT_TYPES.contains(&id.as_str())
+                || reg
+                    .ids("minecraft:data_component_type")
+                    .iter()
+                    .any(|known| known == &id)
+                || reg.persistent_components.iter().any(|known| known == &id);
+            let key_error = if !registered {
                 let shown = match horizon_world::datafix::identifier(raw_id) {
                     Some((ns, path)) => format!("{ns}:{path}"),
                     None => "null".to_owned(),
@@ -69,7 +77,16 @@ fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> 
             };
             let decoded = match id.as_str() {
                 _ if key_error.is_some() => Err(key_error.unwrap()),
-                _ if removed.is_some() => Ok(value.clone()),
+                _ if removed.is_some() => {
+                    // `Removed.CODEC` is a unit map codec: the removed
+                    // entry's value must still be a map; its contents are
+                    // ignored.
+                    if matches!(value, Tag::Compound(_)) {
+                        Ok(value.clone())
+                    } else {
+                        Err(not_a_map(value))
+                    }
+                }
                 "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
                 "minecraft:container" => map_items(value, |slot| {
                     map_fields(slot, |key, field| {
@@ -117,12 +134,24 @@ fn decode_patch(patch: &Compound, persistent: bool) -> Result<Compound, String> 
         .collect()
 }
 
-fn decode_item_template(value: &Tag, persistent: bool) -> Result<Tag, String> {
+fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Result<Tag, String> {
+    // `ItemStackTemplate.CODEC` is the record codec with the item-id string
+    // codec as its alternative; anything else fails both.
+    match value {
+        Tag::Compound(_) => {}
+        Tag::String(_) => return Ok(value.clone()),
+        other => {
+            return Err(format!(
+                "Failed to parse either. First: {}; Second: Not a string",
+                not_a_map(other)
+            ));
+        }
+    }
     map_fields(value, |key, value| {
         if key == &JavaString::from("components") {
             // `ItemStackTemplate.CODEC`'s patch field is a dispatched map.
             match value {
-                Tag::Compound(patch) => decode_patch(patch, persistent).map(Tag::Compound),
+                Tag::Compound(patch) => decode_patch(patch, persistent, reg).map(Tag::Compound),
                 other => Err(not_a_map(other)),
             }
         } else {
@@ -132,8 +161,15 @@ fn decode_item_template(value: &Tag, persistent: bool) -> Result<Tag, String> {
 }
 
 fn map_items(value: &Tag, decode: impl FnMut(&Tag) -> Result<Tag, String>) -> Result<Tag, String> {
-    let Tag::List(items) = value else {
-        return Err(not_a_list(value));
+    // NbtOps exposes every CollectionTag as a list, including primitive
+    // arrays; an empty one reads as an empty list. Non-empty primitive
+    // arrays hold numbers, not items, and stay rejected.
+    let items: &[Tag] = match value {
+        Tag::List(items) => items.as_slice(),
+        Tag::ByteArray(items) if items.is_empty() => &[],
+        Tag::IntArray(items) if items.is_empty() => &[],
+        Tag::LongArray(items) if items.is_empty() => &[],
+        _ => return Err(not_a_list(value)),
     };
     items
         .iter()

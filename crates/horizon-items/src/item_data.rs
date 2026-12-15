@@ -2578,7 +2578,7 @@ pub fn apply_components_and_validate(
     patch: &horizon_core::nbt::Compound,
     items: &crate::items::Items,
 ) {
-    let Ok(patch) = component_values::decode_live_patch(patch) else {
+    let Ok(patch) = component_values::decode_live_patch(patch, &items.component_registry) else {
         return;
     };
     let prototype = items.component_defaults.get(&*stack.item);
@@ -2887,6 +2887,8 @@ mod tests {
             r#"{"minecraft:map_color":255}"#,
             r#"{"!minecraft:map_color":{}}"#,
             r#"{"minecraft:pot_decorations":["minecraft:brick"]}"#,
+            r#"{"!minecraft:custom_name":5}"#,
+            r#"{"minecraft:use_remainder":5}"#,
         ] {
             apply_components_and_validate(&mut stack, &patch(invalid), &items);
             assert_eq!(
@@ -2895,6 +2897,36 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn set_components_accepts_registered_and_empty_array_components() {
+        let mut items = crate::items::Items::empty();
+        std::sync::Arc::make_mut(&mut items.component_registry)
+            .persistent_components
+            .push("sample:charge".into());
+        let before = patch(r#"{"minecraft:custom_data":{kept:1}}"#);
+        let mut stack = ItemStack::new("minecraft:bundle", 1);
+        (stack.damage, stack.extra) = decode_components(Some(&Tag::Compound(before.clone())));
+        // A type the runtime registry holds applies on the live path too.
+        apply_components_and_validate(&mut stack, &patch(r#"{"sample:charge":1}"#), &items);
+        assert_eq!(
+            encode_components(&stack),
+            Some(Tag::Compound(patch(
+                r#"{"minecraft:custom_data":{kept:1},"sample:charge":1}"#
+            )))
+        );
+        // An empty primitive array reads as an empty list, clearing the bundle.
+        apply_components_and_validate(
+            &mut stack,
+            &patch(r#"{"minecraft:bundle_contents":[{id:"compass"}]}"#),
+            &items,
+        );
+        assert_eq!(stack.data().unwrap().bundle_contents.len(), 1);
+        let mut clear = horizon_core::nbt::Compound::new();
+        clear.insert("minecraft:bundle_contents".into(), Tag::IntArray(vec![]));
+        apply_components_and_validate(&mut stack, &clear, &items);
+        assert!(stack.data().unwrap().bundle_contents.is_empty());
     }
 
     #[test]
