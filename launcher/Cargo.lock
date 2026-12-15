@@ -3214,6 +3214,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winreg",
  "winresource",
+ "x11rb",
  "zip",
 ]
 
@@ -3411,6 +3412,7 @@ dependencies = [
  "idna_adapter",
  "ipconfig",
  "log",
+ "nix 0.31.4",
  "serde_json",
  "sha1",
  "sha2",
@@ -3538,6 +3540,7 @@ dependencies = [
  "libm",
  "log",
  "lz4_flex",
+ "nix 0.31.4",
  "postcard",
  "rustix",
  "serde",
@@ -4689,6 +4692,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
