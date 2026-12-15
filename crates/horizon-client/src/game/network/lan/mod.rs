@@ -3755,7 +3755,7 @@ impl Game<'_> {
                     Err(chunk) => {
                         self.spawn_wait.push((super::Dim::Overworld, chunk));
                         self.pending_spawns
-                            .push((conn, state, entities, spawn, renamed, None, false));
+                            .push((conn, state.take(), entities, spawn, renamed, None, false));
                         None
                     }
                 },
