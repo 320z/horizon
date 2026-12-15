@@ -262,6 +262,17 @@ fn run_once(level: &ParticleLevel, emitters: &[Emitter], ticks: u32) -> Run {
             }
         }
         feed(&[u8::from(p.on_ground)]);
+        // Roll is private on Particle; the snapshot reports it (and o_roll) for
+        // rendered quads, so a roll-only divergence (FallingDust) still hashes.
+        match engine.snapshot(p).quad {
+            Some(quad) => {
+                feed(&[1]);
+                for c in quad.roll {
+                    feed(&c.to_bits().to_le_bytes());
+                }
+            }
+            None => feed(&[0]),
+        }
     }
     let made_total: u64 = engine.made().values().sum();
     Run {
@@ -380,7 +391,7 @@ fn main() {
             );
         }
         println!(
-            "median: spawn {:.3} ms, tick {:.3} ms ({} ticks, {:.1} spawned/repeat)",
+            "median: spawn {:.3} ms, tick {:.3} ms ({} ticks, {:.1} spawned/tick)",
             median_ms(&runs, |r| r.spawn),
             median_ms(&runs, |r| r.tick),
             ticks,
