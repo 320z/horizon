@@ -205,13 +205,16 @@ fn run_phase(mode: Mode, cols: usize) -> (Phase, usize) {
             // The whole column result, bases included, against the placed
             // blocks in range: sections with no POIs are omitted, so a
             // section `column` dropped shows up as a missing entry here.
-            let (first, last) = (((y0 - MIN_Y) >> 4) as usize, ((y1 - MIN_Y) >> 4) as usize);
+            let first = ((y0 - MIN_Y) >> 4) as usize;
+            let last = ((y1 - MIN_Y) >> 4) as usize;
             let mut expected_in_range = (first..=last).filter(|&s| !owned[s].is_empty());
             for (base, pois) in &out {
-                match expected_in_range.next() {
-                    Some(s) if *base == MIN_Y + s as i32 * 16 && &**pois == owned[s].as_slice() => {
-                    }
-                    _ => mismatches += 1,
+                let Some(s) = expected_in_range.next() else {
+                    mismatches += 1;
+                    continue;
+                };
+                if *base != MIN_Y + s as i32 * 16 || &**pois != owned[s].as_slice() {
+                    mismatches += 1;
                 }
             }
             if expected_in_range.next().is_some() {
