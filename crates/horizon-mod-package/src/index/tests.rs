@@ -266,7 +266,7 @@ fn manifest_requirements_keep_the_declared_version_requirement() {
 #[test]
 fn a_mods_unpinned_requirement_needs_a_satisfying_version_in_the_index() {
     let mut index = sample();
-    index.projects[0].versions[0].requires = vec![Requirement {
+    index.projects[0].versions[0].dependencies = vec![Requirement {
         id: "glow".into(),
         version: "^1".into(),
         sha256: String::new(),
@@ -276,9 +276,15 @@ fn a_mods_unpinned_requirement_needs_a_satisfying_version_in_the_index() {
         kept.project("coords_hud").is_some(),
         "glow 1.0.0 satisfies ^1"
     );
+    assert!(
+        kept.project("coords_hud").unwrap().versions[0]
+            .requires
+            .is_empty(),
+        "mod dependencies stay out of `requires` so older launchers do not drop the mod"
+    );
     kept.check().unwrap();
 
-    index.projects[0].versions[0].requires[0].version = "^9".into();
+    index.projects[0].versions[0].dependencies[0].version = "^9".into();
     let gone = reread(&index);
     assert!(gone.project("coords_hud").is_none());
     assert!(
@@ -295,7 +301,7 @@ fn a_mods_unpinned_requirement_needs_a_satisfying_version_in_the_index() {
 #[test]
 fn a_mod_whose_unpinned_dependency_was_left_out_is_left_out_too() {
     let mut index = sample();
-    index.projects[0].versions[0].requires = vec![Requirement {
+    index.projects[0].versions[0].dependencies = vec![Requirement {
         id: "glow".into(),
         version: "^1".into(),
         sha256: String::new(),
@@ -316,6 +322,35 @@ fn a_mod_whose_unpinned_dependency_was_left_out_is_left_out_too() {
         index.left_out
     );
     index.check().unwrap();
+}
+
+#[test]
+fn mod_facts_tolerate_legacy_index_without_dependencies_and_verify_populated_dependencies() {
+    let mut index = sample();
+    let project = &mut index.projects[0];
+    let facts = Facts {
+        id: Some(project.id.clone()),
+        version: Some(project.versions[0].version.clone()),
+        api: project.versions[0].api.clone(),
+        side: project.versions[0].side,
+        capabilities: project.versions[0].capabilities.known().to_vec(),
+        dependencies: vec![Requirement {
+            id: "glow".into(),
+            version: "^1".into(),
+            sha256: String::new(),
+        }],
+        ..Facts::default()
+    };
+    // Legacy index entry (published before `dependencies` existed) leaves it empty: still accepted.
+    assert!(project.versions[0].dependencies.is_empty());
+    facts.matches(project, &project.versions[0]).unwrap();
+
+    // Populated matching `dependencies` passes; mismatched `dependencies` fails.
+    project.versions[0].dependencies = facts.dependencies.clone();
+    facts.matches(project, &project.versions[0]).unwrap();
+
+    project.versions[0].dependencies[0].id = "other_mod".into();
+    assert!(facts.matches(project, &project.versions[0]).is_err());
 }
 
 #[test]

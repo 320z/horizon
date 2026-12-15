@@ -211,9 +211,14 @@ pub struct Version {
     pub capabilities: Capabilities,
     /// The Minecraft version it is for.
     pub game: String,
-    /// A modpack's mods, as its manifest lists them.
+    /// A modpack's mods, as its manifest lists them (exact version and SHA-256 pins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<Requirement>,
+    /// A mod or native mod's required manifest dependencies (unpinned, carrying the manifest's
+    /// semver requirement). Stored separately from `requires` so older launchers that ignore
+    /// unknown fields do not reject mods whose dependencies are backfilled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<Requirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_binaries: Vec<NativeBinary>,
     pub file: File,
@@ -242,6 +247,16 @@ impl Version {
             .iter()
             .find(|b| b.build == build && b.target == target)
             .ok_or(NativeBinaryAbsent)
+    }
+
+    /// Required dependencies for this version: `dependencies` for mods/native mods when present,
+    /// otherwise `requires` (pinned modpack mods or legacy entries).
+    pub fn requirements(&self) -> &[Requirement] {
+        if !self.dependencies.is_empty() {
+            &self.dependencies
+        } else {
+            &self.requires
+        }
     }
 }
 
@@ -494,30 +509,6 @@ impl Index {
     fn check_requires(&self, p: &Project, v: &Version) -> Result<(), String> {
         let at = |e: String| format!("{} {}: {e}", p.id, v.version);
         for r in &v.requires {
-            if r.sha256.is_empty() && matches!(p.kind, Kind::Mod | Kind::NativeMod) {
-                // A mod's own requirement: the named project must be in the index with a
-                // version it can use, and when `version` carries a version requirement
-                // (see `Requirement`), some version must satisfy it.
-                let Some(q) = self.project(&r.id).filter(|q| !q.versions.is_empty()) else {
-                    return Err(at(format!("{}: not in the index", r.id)));
-                };
-                if !r.version.is_empty() {
-                    let req = semver::VersionReq::parse(&r.version).map_err(|_| {
-                        at(format!("{}: bad version requirement {:?}", r.id, r.version))
-                    })?;
-                    if req != semver::VersionReq::STAR
-                        && !q.versions.iter().any(|w| {
-                            semver::Version::parse(&w.version).is_ok_and(|ver| req.matches(&ver))
-                        })
-                    {
-                        return Err(at(format!(
-                            "needs {} {}, which no version in the index satisfies",
-                            r.id, r.version
-                        )));
-                    }
-                }
-                continue;
-            }
             let found = self
                 .project(&r.id)
                 .and_then(|q| q.versions.iter().find(|w| w.version == r.version));
@@ -532,6 +523,26 @@ impl Index {
                 None => {
                     return Err(at(format!(
                         "needs {} {}, which is not in the index",
+                        r.id, r.version
+                    )));
+                }
+            }
+        }
+        for r in &v.dependencies {
+            let Some(q) = self.project(&r.id).filter(|q| !q.versions.is_empty()) else {
+                return Err(at(format!("{}: not in the index", r.id)));
+            };
+            if !r.version.is_empty() {
+                let req = semver::VersionReq::parse(&r.version).map_err(|_| {
+                    at(format!("{}: bad version requirement {:?}", r.id, r.version))
+                })?;
+                if req != semver::VersionReq::STAR
+                    && !q.versions.iter().any(|w| {
+                        semver::Version::parse(&w.version).is_ok_and(|ver| req.matches(&ver))
+                    })
+                {
+                    return Err(at(format!(
+                        "needs {} {}, which no version in the index satisfies",
                         r.id, r.version
                     )));
                 }
@@ -869,6 +880,8 @@ pub struct Facts {
     /// The Minecraft version, when the file names one (a modpack does).
     pub game: Option<String>,
     pub requires: Vec<Requirement>,
+    /// Required (non-optional) dependencies from a mod's `horizon-mod.toml`.
+    pub dependencies: Vec<Requirement>,
     /// The licence the bundle's own manifest declares; empty when it declares none (a
     /// modpack or a zip pack declares none, so there the registry entry's licence is the
     /// declared one: [`license_notice_warning`] takes whichever the caller has).
@@ -884,12 +897,20 @@ impl Facts {
         );
         caps.sort();
         listed.sort();
-        let requires_differ = if matches!(project.kind, Kind::Mod | Kind::NativeMod) {
-            let mut manifest_ids: Vec<&str> = self.requires.iter().map(|r| r.id.as_str()).collect();
-            let mut index_ids: Vec<&str> = version.requires.iter().map(|r| r.id.as_str()).collect();
-            manifest_ids.sort_unstable();
-            index_ids.sort_unstable();
-            manifest_ids != index_ids
+        let deps_differ = if matches!(project.kind, Kind::Mod | Kind::NativeMod) {
+            // Legacy index entries published before `dependencies` existed leave it empty;
+            // tolerate those so already-published mods still pass `check_file`.
+            if version.dependencies.is_empty() {
+                false
+            } else {
+                let mut manifest_ids: Vec<&str> =
+                    self.dependencies.iter().map(|r| r.id.as_str()).collect();
+                let mut index_ids: Vec<&str> =
+                    version.dependencies.iter().map(|r| r.id.as_str()).collect();
+                manifest_ids.sort_unstable();
+                index_ids.sort_unstable();
+                manifest_ids != index_ids
+            }
         } else {
             self.requires != version.requires
         };
@@ -900,7 +921,7 @@ impl Facts {
             || caps != listed
             || !version.capabilities.unknown().is_empty()
             || self.game.as_ref().is_some_and(|g| *g != version.game)
-            || requires_differ;
+            || deps_differ;
         if !differs {
             return Ok(());
         }
@@ -961,7 +982,7 @@ pub fn inspect(kind: &Kind, path: &Path) -> Result<Facts, String> {
             }
             let m = package.manifest;
             crate::Content::read(path, &m)?;
-            let requires = manifest_requirements(&m);
+            let dependencies = manifest_requirements(&m);
             Ok(Facts {
                 capabilities: m.capabilities,
                 id: Some(m.id),
@@ -969,7 +990,7 @@ pub fn inspect(kind: &Kind, path: &Path) -> Result<Facts, String> {
                 api: m.api,
                 side: Some(m.side),
                 license: m.license,
-                requires,
+                dependencies,
                 ..Facts::default()
             })
         }
