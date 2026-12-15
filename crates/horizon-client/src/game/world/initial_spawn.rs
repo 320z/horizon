@@ -412,18 +412,23 @@ impl Game<'_> {
         self.search_spawn(suggestion, state)
             .map(|feet| [feet.x, feet.y, feet.z])
     }
-    /// The first chunk of the 7x7 around `feet`'s chunk that is not lit yet:
-    /// `PrepareSpawnTask.Preparing` loads that area
-    /// (`addTicketAndLoadWithRadius(PLAYER_SPAWN, spawnChunk, 3)`) and
+    /// The chunks of the 7x7 around `feet`'s chunk that are not there yet
+    /// (neither resident nor lit): `PrepareSpawnTask.Preparing` loads that
+    /// area (`addTicketAndLoadWithRadius(PLAYER_SPAWN, spawnChunk, 3)`) and
     /// `Ready.spawn` waits for its entities before placing the player, so
     /// quarters of it still loading hold the placement back.
-    pub(super) fn spawn_area_missing(&self, feet: [f64; 3]) -> Option<(i32, i32)> {
+    pub(super) fn spawn_area_missing(&self, feet: [f64; 3]) -> Vec<(i32, i32)> {
         let (cx, cz) = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
-        (-3..=3).find_map(|dz| {
-            (-3..=3).find_map(|dx| {
-                (!self.streaming.is_lit(cx + dx, cz + dz)).then_some((cx + dx, cz + dz))
-            })
-        })
+        let mut missing = Vec::new();
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                let key = (cx + dx, cz + dz);
+                if !self.streaming.is_lit(key.0, key.1) && !self.world.chunks.contains_key(&key) {
+                    missing.push(key);
+                }
+            }
+        }
+        missing
     }
     /// PlayerSpawnFinder.noCollisionNoLiquid: a player's box standing at the
     /// block's bottom centre touches no block or liquid.

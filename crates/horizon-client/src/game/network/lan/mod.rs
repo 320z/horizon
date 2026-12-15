@@ -3558,8 +3558,10 @@ impl Game<'_> {
                         // `PrepareSpawnTask` after the candidate: the 7x7
                         // around the spawn chunk loads and its entities are
                         // waited for before the placement.
-                        if let Some(chunk) = self.spawn_area_missing(feet) {
-                            self.spawn_wait.push((super::Dim::Overworld, chunk));
+                        let missing = self.spawn_area_missing(feet);
+                        if !missing.is_empty() {
+                            self.spawn_wait
+                                .extend(missing.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
                             self.pending_spawns.push((
                                 conn,
                                 state,
@@ -3603,9 +3605,13 @@ impl Game<'_> {
                 .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
                 .map(|g| g.position);
             if let Some(feet) = saved
-                && let Some(chunk) = self.spawn_area_missing(feet)
+                && !self.spawn_area_missing(feet).is_empty()
             {
-                self.spawn_wait.push((super::Dim::Overworld, chunk));
+                self.spawn_wait.extend(
+                    self.spawn_area_missing(feet)
+                        .into_iter()
+                        .map(|chunk| (super::Dim::Overworld, chunk)),
+                );
                 self.pending_spawns.push((
                     conn,
                     None,
@@ -3760,8 +3766,10 @@ impl Game<'_> {
                     }
                 },
             };
-            if let Some(chunk) = self.spawn_area_missing(feet) {
-                self.spawn_wait.push((super::Dim::Overworld, chunk));
+            let missing = self.spawn_area_missing(feet);
+            if !missing.is_empty() {
+                self.spawn_wait
+                    .extend(missing.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
                 self.pending_spawns
                     .push((conn, state, entities, spawn, renamed, Some(feet), returning));
                 continue;
