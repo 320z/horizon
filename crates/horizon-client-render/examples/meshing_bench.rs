@@ -25,7 +25,7 @@ use horizon_client_render::{
     assets::{Assets, RenderAssets},
     biome::Biomes,
     blocks::BlockFacts,
-    chunk::{Chunk, Light, MIN_Y},
+    chunk::{Chunk, Light},
     graphics::LeafCullingMode,
     mesher::{MeshScratch, MeshTables, Mesher, SectionMesh},
     models,
@@ -38,7 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SEED: u64 = 0x4d45_5348_2826_03;
+const SEED: u64 = 0x004d_4553_4828_2603;
 const SY: i32 = 4;
 
 struct Opts {
@@ -188,7 +188,8 @@ fn block(seed: u64, scenario: &str, p: Palette, x: i32, y: i32, z: i32) -> u32 {
             }
         }
         "surface" => {
-            let top = 6 + (cell_hash(seed ^ 0x51f7, x >> 2, 0, z >> 2) % 5) as i32
+            let top = 6
+                + (cell_hash(seed ^ 0x51f7, x >> 2, 0, z >> 2) % 5) as i32
                 + (cell_hash(seed ^ 0x9a3, x, 0, z) % 2) as i32;
             if y < top - 3 {
                 p.stone
@@ -202,7 +203,7 @@ fn block(seed: u64, scenario: &str, p: Palette, x: i32, y: i32, z: i32) -> u32 {
         }
         "caves_corners" => {
             if y >= 13 {
-                return if h % 11 == 0 { p.dirt } else { p.air };
+                return if h.is_multiple_of(11) { p.dirt } else { p.air };
             }
             // A horizontal tunnel along x at z in -1..=1, y 5..=6, crossing
             // both vertical borders, plus spherical pockets (two of them
@@ -215,7 +216,7 @@ fn block(seed: u64, scenario: &str, p: Palette, x: i32, y: i32, z: i32) -> u32 {
                 || pocket(-16, 8, -16, 20)
                 || pocket(16, 4, 16, 14)
                 || pocket(4, 9, -3, 9)
-                || (cell_hash(seed ^ 0xc0a7, x >> 3, y >> 2, z >> 3) % 6 == 0 && y < 10);
+                || (cell_hash(seed ^ 0xc0a7, x >> 3, y >> 2, z >> 3).is_multiple_of(6) && y < 10);
             if carved {
                 p.air
             } else if y == 12 {
@@ -231,7 +232,7 @@ fn block(seed: u64, scenario: &str, p: Palette, x: i32, y: i32, z: i32) -> u32 {
                 p.sand
             } else if (5..=8).contains(&y) && x < 0 && z < 8 {
                 // Water pool against the west/north borders.
-                if y == 8 && h % 7 == 0 {
+                if y == 8 && h.is_multiple_of(7) {
                     p.air
                 } else {
                     p.water
@@ -243,12 +244,12 @@ fn block(seed: u64, scenario: &str, p: Palette, x: i32, y: i32, z: i32) -> u32 {
             } else if (10..=13).contains(&y)
                 && (x + 16).rem_euclid(9) < 5
                 && (z + 16).rem_euclid(9) < 5
-                && h % 5 != 0
+                && !h.is_multiple_of(5)
             {
                 p.leaves
             } else if y == 9 && x.rem_euclid(8) == 0 && z.rem_euclid(8) == 0 {
                 p.ice
-            } else if y >= 5 && y <= 7 && x == 8 && (2..6).contains(&z) {
+            } else if (5..=7).contains(&y) && x == 8 && (2..6).contains(&z) {
                 p.glass
             } else {
                 p.air
@@ -306,11 +307,7 @@ fn block(seed: u64, scenario: &str, p: Palette, x: i32, y: i32, z: i32) -> u32 {
     }
 }
 
-fn build_region(
-    seed: u64,
-    scenario: &str,
-    p: Palette,
-) -> [[Chunk; 3]; 3] {
+fn build_region(seed: u64, scenario: &str, p: Palette) -> [[Chunk; 3]; 3] {
     std::array::from_fn(|dzi| {
         std::array::from_fn(|dxi| {
             let (cx, cz) = (dxi as i32 - 1, dzi as i32 - 1);
@@ -360,9 +357,15 @@ fn hash_mesh(mesh: &SectionMesh) -> u64 {
     fnv(&mut h, bytemuck::cast_slice::<_, u8>(&mesh.packed));
     mix(&mut h, mesh.solid_sources.len() as u64);
     fnv(&mut h, bytemuck::cast_slice::<_, u8>(&mesh.solid_sources));
-    fnv(&mut h, bytemuck::cast_slice::<_, u8>(&mesh.translucent_sources));
+    fnv(
+        &mut h,
+        bytemuck::cast_slice::<_, u8>(&mesh.translucent_sources),
+    );
     fnv(&mut h, bytemuck::cast_slice::<_, u8>(&mesh.solid_looks));
-    fnv(&mut h, bytemuck::cast_slice::<_, u8>(&mesh.translucent_looks));
+    fnv(
+        &mut h,
+        bytemuck::cast_slice::<_, u8>(&mesh.translucent_looks),
+    );
     mix(&mut h, mesh.visibility);
     for (pos, id) in &mesh.block_entities {
         for c in pos {
@@ -446,26 +449,23 @@ fn run(opts: &Opts) -> Result<(u64, Vec<Row>), String> {
         hidden_states: &[],
         part_tables: Default::default(),
     };
-    let _ = MIN_Y; // sy is absolute (section 4 above MIN_Y == world y 0)
     let mut scratch = MeshScratch::default();
     let mut overall = 0xcbf2_9ce4_8422_2325u64;
     let mut rows = Vec::new();
     for &name in SCENARIOS {
-        if let Some(only) = &opts.only {
-            if only != name {
-                continue;
-            }
+        if opts.only.as_deref().is_some_and(|only| only != name) {
+            continue;
         }
         let chunks = build_region(opts.seed, name, palette);
-        let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
-            std::array::from_fn(|dx| Some(&chunks[dz][dx]))
-        });
+        let region: [[Option<&Chunk>; 3]; 3] =
+            std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz][dx])));
         let mut mesh = SectionMesh::default();
         // Warmup repeat: establishes the expected hash, untimed.
         mesh = mesher.mesh_reusing(&region, SY, mesh, &mut scratch);
         mesh.sort_solid();
         let expected = hash_mesh(&mesh);
-        let (mut solid, mut translucent, mut packed) = (mesh.solid.len(), mesh.translucent.len(), mesh.packed.len());
+        let (mut solid, mut translucent, mut packed) =
+            (mesh.solid.len(), mesh.translucent.len(), mesh.packed.len());
         let mut mesh_times = Vec::new();
         let mut sort_times = Vec::new();
         for rep in 0..opts.repeats {
@@ -484,7 +484,6 @@ fn run(opts: &Opts) -> Result<(u64, Vec<Row>), String> {
                     "scenario {name} repeat {rep}: output hash {got:#018x} != warmup {expected:#018x}"
                 ));
             }
-            let _ = rep;
         }
         fnv(&mut overall, &expected.to_le_bytes());
         rows.push(Row {
@@ -549,8 +548,13 @@ fn main() -> ExitCode {
             })
         );
     } else {
-        println!("meshing_bench seed={:016x} small={} repeats={}", opts.seed, opts.small, opts.repeats);
-        println!("| scenario | mesh us | sort us | total us | solid vtx | trans vtx | packed | hash |");
+        println!(
+            "meshing_bench seed={:016x} small={} repeats={}",
+            opts.seed, opts.small, opts.repeats
+        );
+        println!(
+            "| scenario | mesh us | sort us | total us | solid vtx | trans vtx | packed | hash |"
+        );
         println!("|---|---:|---:|---:|---:|---:|---:|---|");
         for r in &rows {
             println!(
