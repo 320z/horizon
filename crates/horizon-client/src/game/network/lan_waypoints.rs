@@ -98,16 +98,7 @@ impl Game<'_> {
                             team.color.as_deref().and_then(waypoints::team_rgb),
                         )
                     }),
-                    // `/waypoint modify` and a mod's writes, kept by connection.
-                    icon: if self.cmds.waypoint_icons.is_empty() {
-                        waypoints::Icon::default()
-                    } else {
-                        self.cmds
-                            .waypoint_icons
-                            .get(&Target::Guest(g.conn))
-                            .cloned()
-                            .unwrap_or_default()
-                    },
+                    icon: g.waypoint_icon.clone(),
                 },
             ));
         }
@@ -202,8 +193,7 @@ impl Game<'_> {
             }
         }
         levels.sort();
-        // One level (the usual): every player is in it, so they are handed over as they are, not
-        // copied (each copy is an allocation for the icon, for every player, every tick).
+        // One level (the usual): hand over the players without cloning them.
         let only_level = levels.len() == 1;
         let mut out = Vec::new();
         for level in levels {
