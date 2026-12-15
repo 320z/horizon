@@ -16,11 +16,13 @@
 //! re-encoded bytes must equal the first encoding byte for byte ("identical
 //! reloaded state"), or the bench exits non-zero. `--json` prints one JSON
 //! document whose top-level `ns_per_entity` (encode + decode) is the primary
-//! metric, alongside per-phase medians and the output hash. `--small` (96
+//! metric, alongside per-phase medians and the output hash. `--small` (80
 //! entities, 1 round) is sized for valgrind/callgrind: set
 //! `HORIZON_BENCH_WALLCLOCK=1` there so `thread_cpu` is never called (its
 //! vDSO clock segfaults under valgrind 3.22); under callgrind the timed
-//! phases still run, but instruction counts are the evidence.
+//! phases still run, but instruction counts are the evidence. Where
+//! `thread_cpu` returns `None` (Windows ARM64) the bench falls back to wall
+//! time automatically instead of reporting zero.
 extern crate horizon_client_lib as horizon_client;
 
 use horizon_client::{
@@ -379,22 +381,23 @@ fn item_projectile_fixtures(rng: &mut Lcg, items: usize, projectiles: usize) -> 
     out
 }
 
-/// This thread's CPU (or wall, under `HORIZON_BENCH_WALLCLOCK=1`) ns per item.
+/// This thread's CPU (or wall, under `HORIZON_BENCH_WALLCLOCK=1`, or where
+/// `thread_cpu` is unavailable — Windows ARM64, where it always returns
+/// `None`) ns per item.
 fn cpu_ns_per<T, U>(items: &[T], mut f: impl FnMut(&T) -> U) -> f64 {
     static WALLCLOCK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let wallclock =
         *WALLCLOCK.get_or_init(|| std::env::var_os("HORIZON_BENCH_WALLCLOCK").is_some());
-    let start = if wallclock {
-        std::time::Duration::ZERO
-    } else {
-        thread_cpu().unwrap_or_default()
-    };
     let wall_start = Instant::now();
+    let start = if wallclock { None } else { thread_cpu() };
     items.iter().for_each(|i| drop(black_box(f(i))));
     let elapsed = if wallclock {
         wall_start.elapsed()
     } else {
-        thread_cpu().unwrap_or_default() - start
+        match (start, thread_cpu()) {
+            (Some(a), Some(b)) => b.saturating_sub(a),
+            _ => wall_start.elapsed(),
+        }
     };
     elapsed.as_secs_f64() * 1e9 / items.len().max(1) as f64
 }
