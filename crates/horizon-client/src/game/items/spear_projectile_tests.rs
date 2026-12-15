@@ -140,9 +140,9 @@ fn a_jab_deflects_a_wind_charge() {
 /// A jab at a wind charge still in its first five ticks: it refuses the
 /// turn. The stab falls through to `causeExtraKnockback`'s pushes, but a
 /// wind charge's `push` does nothing, so its motion is unchanged — while
-/// the attacker's own slowdown and the tail's exhaustion still land
-/// (`stabAttack`'s `causeFoodExhaustion` on the `dealsKnockback` path,
-/// where a successful deflect returns before it).
+/// the attacker's own slowdown and the tail's `setLastHurtMob` clear and
+/// exhaustion still land (`stabAttack` on the `dealsKnockback` path,
+/// where a successful deflect returns before them).
 #[test]
 #[ignore = "daily"]
 fn a_jab_at_a_fresh_wind_charge_keeps_its_motion_and_costs_exhaustion() {
@@ -161,6 +161,7 @@ fn a_jab_at_a_fresh_wind_charge_keeps_its_motion_and_costs_exhaustion() {
     let area = game.creatures.projectiles[0].bounds();
     aim_at_box(&mut game, area);
     game.player.as_mut().unwrap().velocity = Vec3::new(0.2, 0.0, 0.1);
+    game.combat.last_hurt_mob = Some((12345, 0));
     assert!(game.jab().is_some(), "the jab happened");
     let p = &game.creatures.projectiles[0];
     assert_eq!(
@@ -172,6 +173,10 @@ fn a_jab_at_a_fresh_wind_charge_keeps_its_motion_and_costs_exhaustion() {
         p.velocity,
         Vec3::new(0.0, 0.0, -1.5),
         "a wind charge's push does nothing: its motion is unchanged"
+    );
+    assert!(
+        game.combat.last_hurt_mob.is_none(),
+        "setLastHurtMob cleared the last hurt mob for a non-living target"
     );
     let player = game.player.as_ref().unwrap();
     assert!(

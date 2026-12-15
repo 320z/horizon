@@ -341,7 +341,8 @@ impl Game<'_> {
     /// slowdown with each push still runs), and the stab's tail still
     /// runs: with no living target there is no wear, stats or damage
     /// indicator (`itemAttackInteraction`/`damageStatsAndHearts` are
-    /// living-gated), but the exhaustion does. True when it was affected.
+    /// living-gated), but `setLastHurtMob`'s clear and the exhaustion
+    /// land. True when it was affected.
     pub(super) fn stab_projectile(&mut self, index: usize, deals_knockback: bool) -> bool {
         if !deals_knockback {
             return false;
@@ -358,16 +359,7 @@ impl Game<'_> {
                 .play("minecraft:entity.player.attack.nodamage", from, 1.0, 1.0);
             return true;
         }
-        let kind = match self.creatures.projectiles[index].kind {
-            horizon_client::projectiles::ProjectileKind::LargeFireball { .. } => {
-                "minecraft:fireball"
-            }
-            horizon_client::projectiles::ProjectileKind::WindCharge => "minecraft:wind_charge",
-            horizon_client::projectiles::ProjectileKind::BreezeWindCharge => {
-                "minecraft:breeze_wind_charge"
-            }
-            _ => "minecraft:projectile",
-        };
+        let kind = self.creatures.projectiles[index].entity_type();
         // causeExtraKnockback twice, as stabAttack calls it: 0.4, then the
         // weapon's Knockback. A non-living target is pushed, not knocked
         // back — except a wind charge, whose `push` does nothing.
@@ -391,7 +383,10 @@ impl Game<'_> {
                 self.special_attack_slowdown(amount);
             }
         }
-        // The stabAttack tail on the dealsKnockback path: the exhaustion.
+        // The stabAttack tail on the dealsKnockback path: `setLastHurtMob`
+        // nulls the last hurt mob for a non-living target, then the
+        // exhaustion.
+        self.combat.last_hurt_mob = None;
         if let Some(p) = self.player.as_mut()
             && !self.creative
         {
