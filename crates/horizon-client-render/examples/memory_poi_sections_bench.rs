@@ -191,9 +191,32 @@ fn run_phase(mode: Mode, cols: usize) -> (Phase, usize) {
         (top - 47, top),
     ];
     for (ci, chunk) in chunks.iter().enumerate() {
+        // Expected POIs per section, from the blocks placed.
+        let mut owned: Vec<Vec<(u16, u8)>> = vec![Vec::new(); sections];
+        for &(s, idx, k) in &expected[ci] {
+            owned[s].push((idx, k));
+        }
+        for exp in &mut owned {
+            exp.sort_unstable();
+        }
         for &(y0, y1) in &ranges {
             index.column(chunk, MIN_Y, (y0, y1), kind, &mut out);
             hash.feed((ci as u64) << 8 | (y0 as u64 & 0xff));
+            // The whole column result, bases included, against the placed
+            // blocks in range: sections with no POIs are omitted, so a
+            // section `column` dropped shows up as a missing entry here.
+            let (first, last) = (((y0 - MIN_Y) >> 4) as usize, ((y1 - MIN_Y) >> 4) as usize);
+            let mut expected_in_range = (first..=last).filter(|&s| !owned[s].is_empty());
+            for (base, pois) in &out {
+                match expected_in_range.next() {
+                    Some(s) if *base == MIN_Y + s as i32 * 16 && &**pois == owned[s].as_slice() => {
+                    }
+                    _ => mismatches += 1,
+                }
+            }
+            if expected_in_range.next().is_some() {
+                mismatches += 1;
+            }
             for (base, pois) in &out {
                 hash.feed((*base as i64 as u64) << 16 | pois.len() as u64);
                 for &(idx, k) in pois.iter() {
@@ -207,13 +230,6 @@ fn run_phase(mode: Mode, cols: usize) -> (Phase, usize) {
             }
         }
         // Every section through `get`, checked against the placed blocks.
-        let mut owned: Vec<Vec<(u16, u8)>> = vec![Vec::new(); sections];
-        for &(s, idx, k) in &expected[ci] {
-            owned[s].push((idx, k));
-        }
-        for exp in &mut owned {
-            exp.sort_unstable();
-        }
         for (s, exp) in owned.iter().enumerate() {
             let got = index.get((chunk.x, s as i32, chunk.z), &chunk.sections[s], kind);
             hash.feed((s as u64) << 40 | got.len() as u64);
@@ -277,7 +293,7 @@ fn main() {
             .iter()
             .map(|p| {
                 format!(
-                    "{{\"phase\":\"{}\",\"cols\":{},\"retained_bytes\":{},\"retained_per_column\":{:.1},\"peak_bytes\":{},\"allocs\":{},\"alloc_bytes\":{},\"live_after_index_drop\":{},\"rss_before_kib\":{},\"rss_after_kib\":{},\"hash\":{:#x}}}",
+                    "{{\"phase\":\"{}\",\"cols\":{},\"retained_bytes\":{},\"retained_per_column\":{:.1},\"peak_bytes\":{},\"allocs\":{},\"alloc_bytes\":{},\"live_after_index_drop\":{},\"rss_before_kib\":{},\"rss_after_kib\":{},\"hash\":\"{:#x}\"}}}",
                     p.name,
                     p.cols,
                     p.retained,
@@ -293,7 +309,7 @@ fn main() {
             })
             .collect();
         println!(
-            "{{\"small\":{},\"hash\":{:#x},\"mismatches\":{},\"phases\":[{}]}}",
+            "{{\"small\":{},\"hash\":\"{:#x}\",\"mismatches\":{},\"phases\":[{}]}}",
             small,
             overall.0,
             mismatches,
