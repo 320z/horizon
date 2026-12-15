@@ -1027,6 +1027,9 @@ impl PalettedContainer {
                 data: None,
             };
         }
+        if let Palette::List(list) = &self.palette {
+            return self.pack_list(list);
+        }
         let mut values = vec![0u32; entries];
         self.unpack(&mut values);
         let (palette, ids) = palette_ids(&values);
@@ -1040,6 +1043,101 @@ impl PalettedContainer {
             palette,
             bits,
             data,
+        }
+    }
+
+    /// [`Self::pack`] for a list palette: the canonical palette is the
+    /// resident entries in first-use order, found by scanning the stored ids
+    /// once (a remap table of at most 256 entries, `list.len()` by
+    /// construction). A second scan re-packs the remapped ids at the saved
+    /// width, or clones the resident words outright when they already are
+    /// the saved form — no 4,096-value unpack or per-entry id vector.
+    fn pack_list(&self, list: &[u32]) -> Packed {
+        let entries = self.strategy.entries();
+        let in_bits = usize::from(self.bits);
+        debug_assert!(in_bits > 0 && in_bits < 64);
+        let in_per = 64 / in_bits;
+        let in_mask = (1u64 << in_bits) - 1;
+        let mut remap = vec![u32::MAX; list.len()];
+        let mut palette: Vec<u32> = Vec::with_capacity(list.len());
+        let mut remaining = entries;
+        for &word in &self.words {
+            let count = remaining.min(in_per);
+            let mut w = word;
+            for _ in 0..count {
+                let id = (w & in_mask) as usize;
+                w >>= in_bits;
+                if remap[id] == u32::MAX {
+                    remap[id] = palette.len() as u32;
+                    palette.push(list[id]);
+                }
+            }
+            remaining -= count;
+            if remaining == 0 {
+                break;
+            }
+        }
+        debug_assert_eq!(remaining, 0);
+        if palette.len() == 1 {
+            return Packed {
+                palette,
+                bits: 0,
+                data: None,
+            };
+        }
+        let bits = match self.strategy.config(ceil_log2(palette.len())) {
+            Config::Single => 0,
+            Config::List(bits) => bits,
+            Config::Global => ceil_log2(palette.len()),
+        };
+        let tail = entries % in_per;
+        let padding_zero =
+            tail == 0 || self.words.last().is_none_or(|&w| w >> (tail * in_bits) == 0);
+        if bits == self.bits
+            && palette.len() == list.len()
+            && self.words.len() == storage_len(self.bits, entries)
+            && padding_zero
+            && remap
+                .iter()
+                .enumerate()
+                .all(|(id, &canon)| canon == id as u32)
+        {
+            return Packed {
+                palette,
+                bits,
+                data: Some(self.words.clone()),
+            };
+        }
+        let out_bits = usize::from(bits);
+        let out_per = 64 / out_bits;
+        let mut words: Vec<u64> = Vec::with_capacity(storage_len(bits, entries));
+        let mut src_word = 0usize;
+        let mut src_shift = 0u32;
+        let mut src_left = in_per;
+        let mut produced = 0usize;
+        while produced < entries {
+            let count = (entries - produced).min(out_per);
+            let mut word = 0u64;
+            let mut shift = 0u32;
+            for _ in 0..count {
+                if src_left == 0 {
+                    src_word += 1;
+                    src_shift = 0;
+                    src_left = in_per;
+                }
+                let id = ((self.words[src_word] >> src_shift) & in_mask) as usize;
+                src_shift += in_bits as u32;
+                src_left -= 1;
+                word |= u64::from(remap[id]) << shift;
+                shift += bits as u32;
+            }
+            words.push(word);
+            produced += count;
+        }
+        Packed {
+            palette,
+            bits,
+            data: Some(words),
         }
     }
 
