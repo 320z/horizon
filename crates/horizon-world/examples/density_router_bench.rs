@@ -11,9 +11,11 @@
 //! ```
 //!
 //! Setup (registry decode + sampler compilation per seed) is outside the
-//! timed regions. Sample values are hashed (FNV-1a over f32 bits) in
-//! deterministic order; the hash is printed in both modes and the process
-//! exits non-zero if any repeat's hash differs.
+//! timed regions. Repeatability is checked by two untimed verification
+//! passes that hash every sample (FNV-1a over f32 bits, deterministic
+//! order): the process exits non-zero if the two hashes differ, and the
+//! agreed hash is printed in both modes. The timed repeats themselves are
+//! not hashed, so hashing cannot dilute the measured cost.
 use horizon_core::{density::SamplerContext, noise::DensityVolume};
 use horizon_world::worldgen::{
     density::DensityRegistry,
@@ -54,8 +56,11 @@ fn dimension(name: &str) -> Result<Dimension, Error> {
             min_y: 0,
             height: 128,
         }),
+        // The the_end dimension's noise settings are keyed `minecraft:end`
+        // in the prepared bundle (its preset's generator settings), unlike
+        // the dimension id itself.
         "the_end" | "end" => Ok(Dimension {
-            name: "minecraft:the_end",
+            name: "minecraft:end",
             min_y: 0,
             height: 256,
         }),

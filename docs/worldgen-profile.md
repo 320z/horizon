@@ -57,16 +57,18 @@ game resources loaded. Two stages had no isolated bench:
    `generate_carving_mask` for the vanilla cave, cave_extra, canyon and
    nether_cave definitions (provider shapes/values embedded, decoded via
    `WorldCarver::from_json`) plus the combined cave+canyon biome case —
-   no game resources needed. It hashes each mask's columns (FNV-1a) and
-   exits non-zero if repeats disagree.
+   no game resources needed. Each timed repeat hashes its mask columns
+   (FNV-1a); the repeats must all agree or the process exits non-zero.
 2. **Noise / density router** (35%): `perlin_volume_bench` covers the
    Perlin primitive, not the density graph. `density_router_bench`
    compiles a dimension's real router from the prepared
    `worldgen/{noises,densities,settings}.json` and times the production
    whole-chunk `sample_terrain` volume, the interpolated cell-lattice
-   volume, and pointwise climate-field sampling. Sample bits are hashed;
-   repeats must agree or the process exits non-zero. Hashing runs in
-   untimed verification passes so it does not dilute the timed cost.
+   volume, and pointwise climate-field sampling. Repeatability is checked
+   by hashing two untimed verification passes (FNV-1a over sample bits; the
+   process exits non-zero if they differ, and the agreed hash is printed).
+   The timed repeats themselves are not hashed — hashing stays outside the
+   timed regions so it cannot dilute the measured cost.
 
 Surface (19%) already has an exact-column path benched by
 `lod_grid_bench`; structures (5%) and biomes (5%) are covered by
