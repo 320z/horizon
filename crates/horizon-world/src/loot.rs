@@ -2011,7 +2011,13 @@ impl<R: RandomSource> Context<'_, R> {
         }
     }
     /// An item modifier (typed object, inline list or registry reference).
+    /// Once the roll has thrown (`Context::thrown`), no further modifier
+    /// in the chain draws: vanilla's exception unwinds straight out, so
+    /// the random stays exactly where the throw left it.
     fn modify(&mut self, m: &Value, stack: LootStack) -> LootStack {
+        if self.thrown {
+            return stack;
+        }
         let data = self.data;
         match m {
             Value::Null => stack,
@@ -2034,6 +2040,9 @@ impl<R: RandomSource> Context<'_, R> {
         match f["type"].as_str().unwrap_or("") {
             "minecraft:sequence" => {
                 for function in f["functions"].as_array().into_iter().flatten() {
+                    if self.thrown {
+                        break;
+                    }
                     stack = self.modify(function, stack);
                 }
             }
@@ -4066,6 +4075,71 @@ mod native_kinds_tests {
         // Every rolls provider here is constant and no pick drew: the
         // stream is exactly where the throw left it, at the seed.
         assert_eq!(random.next_long(), LegacyRandom::new(3).next_long());
+    }
+
+    /// Once a modifier throws (here `enchant_with_levels` over
+    /// i32::MAX-weight enchantments), the rest of the modifier chain --
+    /// the rest of the sequence, the next pool-modifier function, and
+    /// the table modifier -- draws nothing, and the stack is not
+    /// emitted. The stream ends where the throw left it: two bound(3)
+    /// cost draws and two span floats from `select_enchantments`.
+    #[test]
+    fn thrown_modifier_stops_the_chain_without_drawing() {
+        let drawing = serde_json::json!({
+            "type": "minecraft:set_count",
+            "count": {"type": "minecraft:uniform", "min": 1, "max": 100}
+        });
+        let mut data = table(
+            "thrown_modifier_chain",
+            &serde_json::json!({"pools": [{
+                "rolls": 1,
+                "entries": [{"type": "minecraft:item", "name": "minecraft:stone"}],
+                "modifier": [
+                    {"type": "minecraft:sequence", "functions": [
+                        {"type": "minecraft:enchant_with_levels", "levels": 30},
+                        drawing.clone(),
+                    ]},
+                    drawing.clone(),
+                ],
+            }], "modifier": [drawing]})
+            .to_string(),
+        );
+        data.enchantments = (0..3)
+            .map(|i| Enchantment {
+                name: format!("test:{i}"),
+                supported: serde_json::json!(["minecraft:stone"]),
+                primary: None,
+                exclusive: Value::Null,
+                max_level: 1,
+                weight: i32::MAX,
+                min_cost: (0, 0),
+                max_cost: (100, 0),
+                slots: vec![],
+                effects: Value::Null,
+            })
+            .collect();
+        data.items.insert(
+            "minecraft:stone".into(),
+            ItemFacts {
+                max_stack: 64,
+                max_damage: 0,
+                enchantable: Some(8),
+            },
+        );
+        for seed in 0..8 {
+            let mut expected = LegacyRandom::new(seed);
+            expected.next_int_bound(3).unwrap();
+            expected.next_int_bound(3).unwrap();
+            expected.next_float();
+            expected.next_float();
+            let mut random = LegacyRandom::new(seed);
+            let drops = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert!(
+                drops.is_empty(),
+                "seed {seed}: the throwing stack is not emitted"
+            );
+            assert_eq!(random.next_long(), expected.next_long(), "seed {seed}");
+        }
     }
 
     fn table(name: &str, json: &str) -> LootData {

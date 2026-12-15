@@ -2354,10 +2354,10 @@ impl<R: RandomSource> LootContext<'_, R> {
     }
     /// [`Self::evaluate`] plus the vanilla-throw signal: true when a pick
     /// would have thrown out of the roll (see `choose`). On a throw the
-    /// stacks already emitted stay, the in-flight roll's stacks are
-    /// dropped without their pool/table modifiers, and no later pool or
-    /// roll draws -- the partial result stands in for the exception,
-    /// which `evaluate`'s callers cannot receive.
+    /// stacks already emitted stay (including a nested table's pre-throw
+    /// stacks, with their modifiers applied), and no later pool or roll
+    /// draws -- the partial result stands in for the exception, which
+    /// `evaluate`'s callers cannot receive.
     fn evaluate_inner(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
         let ctx = self;
         let mut out = Vec::new();
@@ -2375,13 +2375,15 @@ impl<R: RandomSource> LootContext<'_, R> {
             let rolls = (base + (bonus * ctx.luck).floor() as i32).max(0) as u32;
             for _ in 0..rolls {
                 let mut produced = Vec::new();
-                if ctx.choose(
+                let aborted = ctx.choose(
                     pool["entries"].as_array().map_or(&[][..], Vec::as_slice),
                     random,
                     &mut produced,
-                ) {
-                    return (out, true);
-                }
+                );
+                // Stacks produced before a throw (only a nested table
+                // throwing mid-roll produces any) still take this pool's
+                // and table's modifiers and stay emitted, as in vanilla;
+                // the roll then stops without further rolls or pools.
                 for (mut stack, emitted) in produced {
                     ctx.modifiers(&pool["modifier"], &mut stack, random);
                     ctx.modifiers(&table["modifier"], &mut stack, random);
@@ -2391,6 +2393,9 @@ impl<R: RandomSource> LootContext<'_, R> {
                     if stack.count > 0 || (ctx.keep_empty && emitted) {
                         out.push(stack);
                     }
+                }
+                if aborted {
+                    return (out, true);
                 }
             }
         }
@@ -3038,16 +3043,15 @@ impl<R: RandomSource> LootContext<'_, R> {
         }
         let (stacks, aborted) = self.evaluate_inner(table, random);
         NESTED_ROLLS.with(|v| v.borrow_mut().pop());
-        if aborted {
-            // The nested roll threw: its in-flight stacks are discarded
-            // (no entry-modifier draws) and the outer roll aborts too.
-            return true;
-        }
+        // Stacks the nested roll emitted before throwing stay emitted
+        // (their entry modifiers were drawn for them as each was created,
+        // as in vanilla and the world engine); the outer roll then aborts
+        // without rolling further.
         for mut stack in stacks {
             self.modifiers(&entry["modifier"], &mut stack, random);
             produced.push((stack, true));
         }
-        false
+        aborted
     }
     /// An enchantment function's `options` (`HolderSet`): a tag, a list or
     /// one id; every enchantment when absent (`registryAccess().listElements`).

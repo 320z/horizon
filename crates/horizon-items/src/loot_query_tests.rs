@@ -602,3 +602,31 @@ fn pool_total_wraps_and_negative_aborts() {
         assert_eq!(rng.next_long(), expected.next_long(), "seed {seed}");
     }
 }
+
+/// A nested table that throws mid-roll keeps the stacks it already
+/// emitted (with their modifiers), the outer roll aborts without rolling
+/// later pools, and nothing draws for the throwing pick. Every rolls
+/// provider here is constant, so the stream ends exactly at the seed.
+#[test]
+fn nested_table_abort_keeps_pre_throw_stacks() {
+    let big = |name: &str| json!({"type": "minecraft:item", "name": name, "weight": i32::MAX});
+    let plain = |name: &str| json!({"type": "minecraft:item", "name": name});
+    let inner = json!({"pools": [
+        {"rolls": 1, "entries": [plain("minecraft:stone")]},
+        {"rolls": 1, "entries": [big("minecraft:a"), big("minecraft:b")]},
+    ]});
+    let items = data(vec![("minecraft:inner", inner)]);
+    let props = horizon_world::chunk::BlockProperties::new();
+    let ctx = luck_context(&items, &props, 0.0);
+    let outer = json!({"pools": [
+        {"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": "minecraft:inner"}]},
+        {"rolls": 1, "entries": [plain("minecraft:diamond")]},
+    ]});
+    let mut rng = LegacyRandom::new(3);
+    let drops = ctx.evaluate(&outer, &mut rng);
+    assert_eq!(
+        drops.iter().map(|d| &*d.item).collect::<Vec<_>>(),
+        ["minecraft:stone"]
+    );
+    assert_eq!(rng.next_long(), LegacyRandom::new(3).next_long());
+}
