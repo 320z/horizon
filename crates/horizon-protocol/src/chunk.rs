@@ -155,7 +155,7 @@ impl Paletted {
         let palette = if self.palette.is_empty() {
             0
         } else {
-            1 + usize::from(self.bits != 0) * crate::buf::varint_size(self.palette.len() as i32)
+            usize::from(self.bits != 0) * crate::buf::varint_size(self.palette.len() as i32)
                 + self
                     .palette
                     .iter()
