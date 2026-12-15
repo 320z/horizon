@@ -72,6 +72,8 @@ def cases(cmd, setup):
         modify('{"!minecraft:custom_name":5}', expect_result=None),
         modify('{"minecraft:use_remainder":5}', expect_result=None),
         modify('{"minecraft:container":[5]}', expect_result=None),
+        modify('{bundle_contents:[{id:"compass",components:{"minecraft:map_color":1}}]}',
+               expect_result=None),
         cmd(f'{selected}.components', expect_result=1),
         *setup('/clear @s'),
     ]

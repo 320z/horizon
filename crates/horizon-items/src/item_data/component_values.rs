@@ -75,48 +75,51 @@ fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<
             } else {
                 None
             };
-            let decoded = match id.as_str() {
-                _ if key_error.is_some() => Err(key_error.unwrap()),
-                _ if removed.is_some() => {
-                    // `Removed.CODEC` is a unit map codec: the removed
-                    // entry's value must still be a map; its contents are
-                    // ignored.
-                    if matches!(value, Tag::Compound(_)) {
-                        Ok(value.clone())
-                    } else {
-                        Err(not_a_map(value))
-                    }
-                }
-                "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
-                "minecraft:container" => map_items(value, |slot| {
-                    // `ItemContainerContents.Slot.CODEC` is a record codec.
-                    if !matches!(slot, Tag::Compound(_)) {
-                        return Err(not_a_map(slot));
-                    }
-                    map_fields(slot, |key, field| {
-                        if key == &JavaString::from("item") {
-                            decode_item(field)
+            let decoded = if let Some(error) = key_error {
+                Err(error)
+            } else {
+                match id.as_str() {
+                    _ if removed.is_some() => {
+                        // `Removed.CODEC` is a unit map codec: the removed
+                        // entry's value must still be a map; its contents are
+                        // ignored.
+                        if matches!(value, Tag::Compound(_)) {
+                            Ok(value.clone())
                         } else {
-                            Ok(field.clone())
+                            Err(not_a_map(value))
                         }
-                    })
-                }),
-                "minecraft:bundle_contents" | "minecraft:charged_projectiles" => {
-                    map_items(value, decode_item)
-                }
-                "minecraft:use_remainder" => decode_item(value),
-                "minecraft:pot_decorations" => {
-                    // `PotDecorations.CODEC` is a record codec over the four sides.
-                    if !matches!(value, Tag::Compound(_)) {
-                        Err(not_a_map(value))
-                    } else {
-                        map_fields(value, |key, field| match key.to_string_lossy().as_str() {
-                            "back" | "left" | "right" | "front" => decode_item(field),
-                            _ => Ok(field.clone()),
-                        })
                     }
+                    "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
+                    "minecraft:container" => map_items(value, |slot| {
+                        // `ItemContainerContents.Slot.CODEC` is a record codec.
+                        if !matches!(slot, Tag::Compound(_)) {
+                            return Err(not_a_map(slot));
+                        }
+                        map_fields(slot, |key, field| {
+                            if key == &JavaString::from("item") {
+                                decode_item(field)
+                            } else {
+                                Ok(field.clone())
+                            }
+                        })
+                    }),
+                    "minecraft:bundle_contents" | "minecraft:charged_projectiles" => {
+                        map_items(value, decode_item)
+                    }
+                    "minecraft:use_remainder" => decode_item(value),
+                    "minecraft:pot_decorations" => {
+                        // `PotDecorations.CODEC` is a record codec over the four sides.
+                        if !matches!(value, Tag::Compound(_)) {
+                            Err(not_a_map(value))
+                        } else {
+                            map_fields(value, |key, field| match key.to_string_lossy().as_str() {
+                                "back" | "left" | "right" | "front" => decode_item(field),
+                                _ => Ok(field.clone()),
+                            })
+                        }
+                    }
+                    _ => Ok(value.clone()),
                 }
-                _ => Ok(value.clone()),
             };
             decoded
                 .map(|value| {
