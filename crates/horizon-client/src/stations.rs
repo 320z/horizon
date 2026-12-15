@@ -766,7 +766,9 @@ impl ParsedStationRecipe {
             "minecraft:brewing" => Some(Self::Brewing {
                 input: potion_ingredient(&v["input"], items)?,
                 reagent: potion_ingredient(&v["reagent"], items)?,
-                result: crate::crafting::Template::parse(&v["output"])?.create(),
+                // `recipe_result` requires the template's item; an empty
+                // `output` fails the file instead of publishing an air result.
+                result: crate::crafting::recipe_result(&v["output"])?,
             }),
             _ => None,
         }
@@ -2230,6 +2232,23 @@ mod tests {
         assert_eq!(result.item.as_ref(), "minecraft:diamond");
         assert_eq!(result.count, 2);
         assert_eq!(result.damage, 7);
+    }
+
+    #[test]
+    fn brewing_empty_output_fails_the_parse() {
+        let items = Items::for_tests(Default::default());
+        let json = serde_json::json!({"type":"minecraft:brewing","input":{"item":"minecraft:potion"},"reagent":{"item":"minecraft:nether_wart"},"output":{}});
+        assert!(ParsedStationRecipe::parse("test:brew".into(), &json, &items).is_none());
+        let json = serde_json::json!({"type":"minecraft:brewing","input":{"item":"minecraft:potion"},"reagent":{"item":"minecraft:nether_wart"},"output":{"id":"minecraft:potion","count":2,"components":{"minecraft:potion_contents":{"potion":"minecraft:awkward"}}}});
+        let rule = ParsedStationRecipe::parse("test:brew".into(), &json, &items)
+            .unwrap()
+            .rule();
+        let crate::crafting::RecipeRule::Brewing { result, .. } = rule else {
+            panic!("wrong rule")
+        };
+        assert_eq!(result.item.as_ref(), "minecraft:potion");
+        assert_eq!(result.count, 2);
+        assert_eq!(result.potion(), Some("minecraft:awkward"));
     }
 
     #[test]

@@ -220,37 +220,46 @@ pub struct PotionIngredient {
 }
 impl PotionIngredient {
     fn parse(v: &Value, items: &Items) -> Self {
-        let mut set = HashSet::new();
-        // `Ingredient.CODEC` reads each id through `HolderSetCodec` (`TagKey.hashedCodec`
-        // for tags, `Item.CODEC` for items): a bare id or `#tag` names `minecraft`'s.
-        let add = |s: &str, set: &mut HashSet<String>| match s.strip_prefix('#') {
-            Some(tag) => {
-                set.extend(
-                    items
-                        .item_tags
-                        .get(&parse_or_keep(tag))
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-            }
-            None => {
-                set.insert(parse_or_keep(s));
-            }
-        };
-        match &v["item"] {
-            Value::String(s) => add(s, &mut set),
-            Value::Array(a) => a
-                .iter()
-                .filter_map(Value::as_str)
-                .for_each(|s| add(s, &mut set)),
-            _ => {}
-        }
+        // The same walk the typed snapshot uses (`Ingredient::parse` over
+        // `WalkedIngredient`): strings, lists, tags and the NeoForge shapes,
+        // so a snapshot's nonempty ingredient is one the stand can match.
+        // No hook answers a custom kind here, and component or display
+        // payloads do not affect the id set, so an empty compound stands in
+        // for them. A walk that fails (an unresolved tag or custom kind)
+        // leaves an empty set, matching the snapshot parse failing the file.
+        let set = mod_api::__private::WalkedIngredient::walk_resolved(
+            &v["item"],
+            &items.item_tag_order,
+            &|tag| {
+                items.block_tag_order.get(tag).map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|block| {
+                            let item = items
+                                .block_items
+                                .get(block)
+                                .map(String::as_str)
+                                .unwrap_or(block);
+                            (item != "minecraft:air" && items.get(item).is_some())
+                                .then(|| item.to_owned())
+                        })
+                        .collect()
+                })
+            },
+            &|_| None,
+            &|_| Some(horizon_core::nbt::Compound::default()),
+            &|id| Some(parse_or_keep(id)),
+        )
+        .map(|walked| walked.set)
+        .unwrap_or_default();
+        // A bare potion id names `minecraft`'s (`Item.CODEC`'s reader, as the
+        // typed parser qualifies it), so it compares with the stack's
+        // qualified potion id.
         let potions = match &v["potion_contents"]["potions"] {
-            Value::String(s) => Some([s.clone()].into_iter().collect()),
+            Value::String(s) => Some([parse_or_keep(s)].into_iter().collect()),
             Value::Array(a) => Some(
                 a.iter()
-                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .filter_map(|x| x.as_str().map(parse_or_keep))
                     .collect(),
             ),
             _ => None,
@@ -655,6 +664,41 @@ mod tests {
             .expect("the flat recipe brews");
         assert_eq!(found.id, "example:flat");
         assert!(recipes.is_reagent(&ItemStack::new("minecraft:sugar", 1)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The live matcher walks the same ingredient shapes as the typed
+    /// snapshot (an intersection of two potion items) and qualifies a bare
+    /// potion id, so the recipe the snapshot describes is the one that brews.
+    #[test]
+    fn brewing_bare_potion_and_intersection_ingredient_match() {
+        let root = content_brewing_root("bare", "");
+        std::fs::write(
+            root.join("data/example/recipe/brewing/bare.json"),
+            br#"{"type":"minecraft:brewing","input":{"item":{"type":"neoforge:intersection","children":["minecraft:potion","minecraft:potion"]},"potion_contents":{"potions":"water"}},"reagent":{"item":"minecraft:nether_wart"},"output":{"id":"minecraft:potion","components":{"minecraft:potion_contents":{"potion":"minecraft:awkward"}}}}"#,
+        )
+        .unwrap();
+        let items = Items::for_tests(Default::default());
+        let recipes = Brewing::load(&root, &items, &PackOverlay::NONE);
+        let water = ItemStack::new("minecraft:potion", 1).with_potion("minecraft:water");
+        let wart = ItemStack::new("minecraft:nether_wart", 1);
+        let found = recipes
+            .find(&water, &wart)
+            .expect("the bare-potion intersection recipe brews");
+        assert_eq!(found.id, "example:brewing/bare");
+        assert_eq!(
+            found
+                .input
+                .potions
+                .as_ref()
+                .map(|p| p.contains("minecraft:water")),
+            Some(true)
+        );
+        let poison = ItemStack::new("minecraft:potion", 1).with_potion("minecraft:poison");
+        assert_ne!(
+            recipes.find(&poison, &wart).map(|r| r.id.as_str()),
+            Some("example:brewing/bare")
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
