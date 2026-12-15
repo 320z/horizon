@@ -599,3 +599,60 @@ fn refused_overlay_click_is_not_redispatched_to_the_button_underneath() {
         );
     });
 }
+
+/// A server's furnace menu has a furnace book: `remote_open_screen_body`
+/// gives it a furnace container, so `active_book` is the furnace book while
+/// `remote` is set. The book must count the furnace input (slot 300), not a
+/// crafting grid the server never sent, or a craftable smelting recipe looks
+/// uncraftable and the repeat-click guard refuses it.
+#[test]
+#[ignore = "daily"]
+fn remote_furnace_book_counts_the_furnace_input() {
+    use horizon_client::containers::{BlockEntity, Furnace, FurnaceKind};
+    with_client_game(|game| {
+        let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(pipe, "RecipeFurnace").unwrap();
+        game.screen = Screen::Inventory;
+        game.station = None;
+        game.craft_size = 2;
+        game.remote
+            .as_mut()
+            .unwrap()
+            .menu
+            .set(Some((7, "minecraft:furnace".into())));
+        let pos = (0, 64, 0);
+        game.world.block_entities.insert(
+            pos,
+            BlockEntity::Furnace(Furnace {
+                kind: FurnaceKind::Furnace,
+                items: [None, None, None],
+                lit_remaining: 0,
+                lit_total: 0,
+                cooking_timer: 0,
+                cooking_total: 0,
+                speed: 1.0,
+                recipes_used: std::collections::HashMap::new(),
+            }),
+        );
+        game.container = Some(pos);
+        assert_eq!(game.active_book(), Some(BookType::Furnace));
+        game.inventory.fill(None);
+        *game.slot_mut(300) = Some(ItemStack::new("minecraft:cobblestone", 1));
+        assert!(
+            game.book_available(BookType::Furnace)
+                .keys()
+                .iter()
+                .any(|key| &**key == "minecraft:cobblestone"),
+            "the furnace input is counted"
+        );
+        *game.slot_mut(300) = None;
+        assert!(
+            !game
+                .book_available(BookType::Furnace)
+                .keys()
+                .iter()
+                .any(|key| &**key == "minecraft:cobblestone"),
+            "an empty furnace input counts nothing"
+        );
+    });
+}

@@ -435,9 +435,12 @@ impl Game<'_> {
     }
     /// The items the book counts (`RecipeBookComponent.updateStackedContents`):
     /// the inventory and the menu's crafting slots, as the menu engine counts them.
-    fn book_available(&mut self, _book: BookType) -> Stacked {
-        if self.remote.is_some() {
-            // A server's menu: the slots it last sent, counted the same way.
+    fn book_available(&mut self, book: BookType) -> Stacked {
+        if self.remote.is_some() && book == BookType::Crafting {
+            // A server's crafting or inventory menu: the slots it last sent,
+            // counted the same way. A server's furnace menu has a furnace
+            // container (and so a furnace book), so it falls through to
+            // `menu_session`, which counts its 300+ slots instead.
             use horizon_client::menu::{Env, Kind, Menu};
             let table = self.craft_size == 3;
             let grid: Vec<_> = (0..self.craft_size * self.craft_size)
