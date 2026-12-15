@@ -696,6 +696,7 @@ impl Launcher {
                                     .unwrap_or_default();
                                 let has_report = report.is_some();
                                 self.crash = Some(Crash {
+                                    home,
                                     report,
                                     summary,
                                     copied: false,
