@@ -58,15 +58,14 @@ struct Emitter {
 }
 
 fn emitters() -> Vec<Emitter> {
-    let simple = |ty: ParticleType, per_tick: u32, centre: [f64; 3], spread: [f64; 3], speed: f64| {
-        Emitter {
+    let simple =
+        |ty: ParticleType, per_tick: u32, centre: [f64; 3], spread: [f64; 3], speed: f64| Emitter {
             options: ParticleOptions::simple(ty),
             per_tick,
             centre,
             spread,
             speed,
-        }
-    };
+        };
     let c = [0.5, 64.5, 0.5];
     vec![
         simple(ParticleType::Flame, 24, c, [6.0, 2.0, 6.0], 0.02),
