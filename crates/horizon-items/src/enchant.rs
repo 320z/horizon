@@ -1084,6 +1084,26 @@ impl Enchantments {
             self.enchantable_of(stack),
         )
     }
+    /// [`Self::select`] keeping the vanilla `WeightedRandom` throw: `Err`
+    /// with zero draws consumed by the throwing pick, for loot modifier
+    /// chains that abort the roll on it (see items `modifiers`).
+    pub fn select_aborting<R: RandomSource>(
+        &self,
+        items: &Items,
+        random: &mut R,
+        stack: &ItemStack,
+        cost: i32,
+        pool: &[Arc<str>],
+    ) -> Result<Levels, InvalidBound> {
+        self.select_with_value_aborting(
+            items,
+            random,
+            &stack.item,
+            cost,
+            pool,
+            self.enchantable_of(stack),
+        )
+    }
     /// Select with the enchantability of the stack after its component patch.
     pub fn select_with_value<R: RandomSource>(
         &self,
@@ -1094,12 +1114,25 @@ impl Enchantments {
         pool: &[Arc<str>],
         value: u32,
     ) -> Levels {
+        self.select_with_value_aborting(items, random, item, cost, pool, value)
+            .unwrap_or_default()
+    }
+    /// [`Self::select_with_value`] keeping the `WeightedRandom` throw.
+    pub fn select_with_value_aborting<R: RandomSource>(
+        &self,
+        items: &Items,
+        random: &mut R,
+        item: &str,
+        cost: i32,
+        pool: &[Arc<str>],
+        value: u32,
+    ) -> Result<Levels, InvalidBound> {
         let mut results = Vec::new();
         let Ok(value) = i32::try_from(value) else {
-            return results;
+            return Ok(results);
         };
         if value == 0 {
-            return results;
+            return Ok(results);
         }
         let bound = value / 4 + 1;
         let mut cost = cost
@@ -1110,12 +1143,10 @@ impl Enchantments {
         cost = ((cost as f32 + cost as f32 * span).round() as i32).max(1);
         let mut available = self.available_results(items, cost, item, pool);
         if !available.is_empty() {
-            // A `WeightedRandom` throw discards the picks made so far and
-            // stops the selection with no further draws.
-            match self.weighted(random, &available) {
-                Ok(Some(first)) => results.push(first),
-                Ok(None) => {}
-                Err(_) => return Vec::new(),
+            // A `WeightedRandom` throw propagates: the picks made so far
+            // are discarded and no further draws happen.
+            if let Some(first) = self.weighted(random, &available)? {
+                results.push(first);
             }
             while next_int(random, 50) <= cost {
                 if let Some((last, _)) = results.last() {
@@ -1125,15 +1156,13 @@ impl Enchantments {
                 if available.is_empty() {
                     break;
                 }
-                match self.weighted(random, &available) {
-                    Ok(Some(next)) => results.push(next),
-                    Ok(None) => {}
-                    Err(_) => return Vec::new(),
+                if let Some(next) = self.weighted(random, &available)? {
+                    results.push(next);
                 }
                 cost /= 2;
             }
         }
-        results
+        Ok(results)
     }
 
     // ---- Effect components ----

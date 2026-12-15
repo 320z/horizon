@@ -2385,8 +2385,14 @@ impl<R: RandomSource> LootContext<'_, R> {
                 // and table's modifiers and stay emitted, as in vanilla;
                 // the roll then stops without further rolls or pools.
                 for (mut stack, emitted) in produced {
-                    ctx.modifiers(&pool["modifier"], &mut stack, random);
-                    ctx.modifiers(&table["modifier"], &mut stack, random);
+                    // A throw in this pool's or the table's functions
+                    // unwinds before the stack is accepted: discard it,
+                    // keep only stacks already emitted, and roll no more.
+                    if ctx.modifiers(&pool["modifier"], &mut stack, random)
+                        || ctx.modifiers(&table["modifier"], &mut stack, random)
+                    {
+                        return (out, true);
+                    }
                     if &*stack.item == "minecraft:air" {
                         stack.count = 0;
                     }
@@ -3009,12 +3015,16 @@ impl<R: RandomSource> LootContext<'_, R> {
                     damage: 0,
                     extra: None,
                 };
-                self.modifiers(&modifiers["modifier"], &mut stack, random);
+                if self.modifiers(&modifiers["modifier"], &mut stack, random) {
+                    return true;
+                }
                 produced.push((stack, true));
             }
             return false;
         }
-        self.modifiers(&modifiers, &mut stack, random);
+        if self.modifiers(&modifiers, &mut stack, random) {
+            return true;
+        }
         produced.push((stack, emitted));
         false
     }
@@ -3048,7 +3058,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         // as in vanilla and the world engine); the outer roll then aborts
         // without rolling further.
         for mut stack in stacks {
-            self.modifiers(&entry["modifier"], &mut stack, random);
+            if self.modifiers(&entry["modifier"], &mut stack, random) {
+                return true;
+            }
             produced.push((stack, true));
         }
         aborted
@@ -3063,11 +3075,17 @@ impl<R: RandomSource> LootContext<'_, R> {
             _ => e.list.iter().map(|x| Arc::clone(&x.id)).collect(),
         }
     }
-    fn modifiers(&self, m: &Value, stack: &mut ItemStack, random: &mut R) {
+    /// Apply a modifier chain to `stack`. Returns true when vanilla would
+    /// have thrown out of the roll mid-chain (an enchantment selection's
+    /// `WeightedRandom` throw): the chain stops immediately with no
+    /// further draws, the throwing stack is discarded by the caller (it
+    /// was never accepted), and the roll aborts. A legitimately empty
+    /// selection (`Ok(None)` from `weighted`) does not abort.
+    fn modifiers(&self, m: &Value, stack: &mut ItemStack, random: &mut R) -> bool {
         let list: Vec<&Value> = match m {
             Value::Array(a) => a.iter().collect(),
             Value::Object(_) => vec![m],
-            _ => return,
+            _ => return false,
         };
         for f in list {
             if !self.conditions(f, random) {
@@ -3209,7 +3227,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let cost = Self::int_number(&f["levels"], random);
                     let e = &self.items.enchantments;
                     let pool = Self::enchant_pool(e, &f["options"]);
-                    let chosen = e.select(self.items, random, stack, cost, &pool);
+                    let chosen = match e.select_aborting(self.items, random, stack, cost, &pool) {
+                        Ok(chosen) => chosen,
+                        Err(_) => return true,
+                    };
                     // EnchantmentHelper.enchantItem: a book becomes one
                     // enchanted book (the fresh stack's count).
                     if &*stack.item == "minecraft:book" {
@@ -3283,6 +3304,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 _ => {}
             }
         }
+        false
     }
 }
 
