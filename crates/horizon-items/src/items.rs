@@ -596,6 +596,9 @@ pub struct Items {
     pub songs: HashMap<String, Song>,
     /// The `instrument` registry (goat horns).
     pub instruments: HashMap<String, Instrument>,
+    /// Instrument tags in `TagLoader` order (`regular_goat_horns` and friends):
+    /// what `Goat.createHorn` picks a dropped horn's instrument from.
+    pub instrument_tag_order: HashMap<String, Vec<String>>,
     /// The enchantment registry: loot functions enchant the items they roll
     /// (`EnchantWithLevelsFunction`, `EnchantRandomlyFunction`), and the
     /// station menus share this copy.
@@ -706,7 +709,7 @@ pub fn inline_instrument(stack: &ItemStack) -> Option<&horizon_core::nbt::Tag> {
 /// `use_duration`, `range` and `durability_damage`, clamped to 0 when negative
 /// and 0 when the instrument leaves it out, as the built-in goat horn
 /// instruments do.
-fn parse_instrument(v: &Value) -> Instrument {
+pub fn parse_instrument(v: &Value) -> Instrument {
     let sound = match &v["sound_event"] {
         Value::String(s) => s.clone(),
         other => other["sound_id"].as_str().unwrap_or("").to_owned(),
@@ -761,6 +764,16 @@ pub fn load_tags(
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect())
 }
+/// The vanilla-backed `c:` item conventions NeoForge supplies to recipe
+/// ingredients. These are seeded below content mods, which can extend or
+/// replace them with their own `data/c/tags/item` files.
+const VANILLA_CONVENTION_ITEM_TAGS: &[(&str, &[&str])] = &[
+    ("c:ingots/iron", &["minecraft:iron_ingot"]),
+    ("c:ingots/copper", &["minecraft:copper_ingot"]),
+    ("c:nuggets/iron", &["minecraft:iron_nugget"]),
+    ("c:dusts/redstone", &["minecraft:redstone"]),
+    ("c:glass_blocks/colorless", &["minecraft:glass"]),
+];
 /// The fluid tags of `root` and `overlay` (`data/<ns>/tags/fluid`): each tag
 /// id to the fluids it names, in the sources' order. What a recipe load puts
 /// into its context, for the fluid ingredients' `#tags`.
@@ -820,12 +833,29 @@ pub(crate) fn load_tag_lists(
                     continue;
                 }
             };
-            raw.insert(tag, TagLayers::from_file(&v));
+            if namespace == "c" && kind == "item" {
+                raw.entry(tag).or_default().push(&v);
+            } else {
+                raw.insert(tag, TagLayers::from_file(&v));
+            }
         }
         Ok(())
     }
     // Vanilla's tags; with content mods also the convention (`c`) tags and the mods' own.
-    for namespace in crate::content_namespaces::tag_namespaces(root) {
+    let namespaces = crate::content_namespaces::tag_namespaces(root);
+    if kind == "item" && namespaces.iter().any(|namespace| namespace == "c") {
+        for (id, values) in VANILLA_CONVENTION_ITEM_TAGS {
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            if overlay.hides(namespace, &format!("tags/{kind}/{path}.json")) {
+                continue;
+            }
+            let file = serde_json::json!({"values": values});
+            raw.insert((*id).to_owned(), TagLayers::from_file(&file));
+        }
+    }
+    for namespace in namespaces {
         let dir = root.join(format!("data/{namespace}/tags/{kind}"));
         if dir.exists() {
             walk(&dir, &namespace, kind, overlay, &mut raw)?;
@@ -851,7 +881,18 @@ pub(crate) fn load_tag_lists(
             }
         }
     }
-    let known = frozen_registry_ids(root, kind);
+    // The instrument registry is data-driven, so its members are the
+    // instruments the packs define (`load_instruments`), not a frozen
+    // export's: a tag element naming no loaded instrument is missing like
+    // any other registry's (`ElementLookup.fromFrozenRegistry` over the
+    // registry being built). A root carrying no instrument files at all
+    // keeps every element, as a root without the export does above.
+    let known = if kind == "instrument" {
+        let ids: HashSet<String> = load_instruments(root, overlay).into_keys().collect();
+        (!ids.is_empty()).then_some(ids)
+    } else {
+        frozen_registry_ids(root, kind)
+    };
     Ok(TagLayers::resolve_all(raw, |id| {
         known.as_ref().is_none_or(|ids| ids.contains(id))
     }))
@@ -1355,6 +1396,7 @@ impl Items {
             predicates: Arc::new(predicates),
             songs: load_songs(root, overlay),
             instruments: load_instruments(root, overlay),
+            instrument_tag_order: load_tag_lists(root, "instrument", overlay)?,
             enchantments,
         })
     }
@@ -1424,6 +1466,7 @@ impl Items {
             predicates: Default::default(),
             songs: HashMap::new(),
             instruments: HashMap::new(),
+            instrument_tag_order: HashMap::new(),
             enchantments: Arc::new(crate::enchant::Enchantments::default()),
         }
     }
