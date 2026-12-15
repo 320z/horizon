@@ -412,6 +412,18 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Zero-fill `remaining` bytes (a chunk record's sector padding) from a
+/// fixed stack buffer, so a write never holds a whole padded copy.
+fn write_zero_pad(file: &mut (impl Write + ?Sized), mut remaining: usize) -> io::Result<()> {
+    const ZEROS: [u8; SECTOR] = [0; SECTOR];
+    while remaining > 0 {
+        let n = remaining.min(SECTOR);
+        file.write_all(&ZEROS[..n])?;
+        remaining -= n;
+    }
+    Ok(())
+}
+
 impl RegionFile {
     pub fn position(&self) -> ChunkPos {
         self.position
@@ -604,48 +616,62 @@ impl RegionFile {
             self.free(start, sectors);
             return Err(invalid("region sector address limit exceeded"));
         }
-        let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
-        let external_file = external_path(&directory, chunk);
-        let temporary = directory.join(format!(".c.{}.{}.mcc.tmp", chunk.x, chunk.z));
-        let mut data = Vec::with_capacity(sectors * SECTOR);
+        // Only an external chunk needs paths; an inline write streams the
+        // record straight to its sectors (header, payload, zero padding)
+        // instead of holding a whole padded copy of it.
+        let mut temporary: Option<PathBuf> = None;
         if external {
             // A link at the temporary's name is replaced, never written through; the rename
             // then replaces a link at the `.mcc`'s own name.
             // The region's sync only covers the stub, not this external payload: synced here.
-            let written = horizon_core::no_follow::write(&temporary, &record.compressed, true);
-            if let Err(e) = written {
-                let _ = fs::remove_file(&temporary);
+            let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
+            let path = directory.join(format!(".c.{}.{}.mcc.tmp", chunk.x, chunk.z));
+            if let Err(e) = horizon_core::no_follow::write(&path, &record.compressed, true) {
+                let _ = fs::remove_file(&path);
                 self.free(start, sectors);
                 return Err(e);
             }
-            data.extend_from_slice(&1u32.to_be_bytes());
-            data.push(record.compression as u8 | 128);
-        } else {
-            data.extend_from_slice(&(record.compressed.len() as u32 + 1).to_be_bytes());
-            data.push(record.compression as u8);
-            data.extend_from_slice(&record.compressed);
+            temporary = Some(path);
         }
-        data.resize(sectors * SECTOR, 0);
+        let mut header = [0; 5];
+        let len = if external {
+            1
+        } else {
+            record.compressed.len() as u32 + 1
+        };
+        header[..4].copy_from_slice(&len.to_be_bytes());
+        header[4] = record.compression as u8 | if external { 128 } else { 0 };
+        let padding = sectors * SECTOR - 5 - if external { 0 } else { record.compressed.len() };
         // The sectors first, then the `.mcc`: until the rename the chunk's
         // stub in memory still names the `.mcc` it had, so a step that fails
         // leaves the two matched.
         let written = self
             .file
             .seek(SeekFrom::Start((start * SECTOR) as u64))
-            .and_then(|_| self.file.write_all(&data))
+            .and_then(|_| self.file.write_all(&header))
             .and_then(|_| {
                 if external {
-                    fs::rename(&temporary, &external_file)
-                } else {
                     Ok(())
+                } else {
+                    self.file.write_all(&record.compressed)
                 }
-            });
+            })
+            .and_then(|_| write_zero_pad(&mut self.file, padding));
         if let Err(e) = written {
-            if external {
-                let _ = fs::remove_file(&temporary);
+            if let Some(path) = &temporary {
+                let _ = fs::remove_file(path);
             }
             self.free(start, sectors);
             return Err(e);
+        }
+        if let Some(path) = &temporary {
+            let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
+            let external_file = external_path(&directory, chunk);
+            if let Err(e) = fs::rename(path, &external_file) {
+                let _ = fs::remove_file(path);
+                self.free(start, sectors);
+                return Err(e);
+            }
         }
         self.sectors_written = true;
         if external {
