@@ -3,15 +3,23 @@
 //!
 //! - `validation`: `is_spawn_position_ok` then `check_spawn_rules` (the
 //!   order `spawn_selection::valid_position_for_type` uses) over a rotating
-//!   set of species/positions on a synthetic level, one RNG stream. Prints
-//!   the state-read count and a checksum that includes the next RNG draw,
-//!   so a branch must answer and draw exactly as the base did.
+//!   set of species/positions on a synthetic level, plus targeted probes
+//!   that put each species on terrain entering its predicate arm (bat in a
+//!   cave pocket below the surface, tropical fish in a water stack,
+//!   strider at a lava pocket, hoglin over nether wart, monster on bright
+//!   surface ground for `is_dark_enough`; the water kinds probe their
+//!   predicates directly because the fallback placement data admits no
+//!   species past the position gate in water). One RNG stream throughout.
+//!   Prints the state-read count, per-kind predicate-entry counts
+//!   (`predicate_entered`: `check_spawn_rules` ran), and a checksum
+//!   that includes the next RNG draw, so a branch must answer and draw
+//!   exactly as the base did.
 //! - `surface`: every column of freshly built chunks through
 //!   `Chunk::world_surface` and `Chunk::motion_blocking`, whose first read
 //!   primes the chunk's heightmap (the explore/spread case: new chunks
 //!   constantly primed). Prints a height checksum.
 //!
-//!     cargo run --release -p horizon-client --example spawning_bench -- [validation_iters] [chunks]
+//!     cargo run --release -p horizon-client-lib --example spawning_bench -- [validation_iters] [chunks]
 extern crate horizon_client_lib as horizon_client;
 
 use horizon_client::{
@@ -97,7 +105,7 @@ impl Level {
     fn at(&self, x: i32, y: i32, z: i32) -> BlockStateId {
         let h = self.surface(x, z);
         let column = ((x as u32) ^ (z as u32).rotate_left(8)) % 64;
-        if column == 3 && y == h {
+        if column == 3 && (h - 1..=h + 1).contains(&y) {
             return WATER;
         }
         if column == 9 && (h..h + 3).contains(&y) {
@@ -109,14 +117,20 @@ impl Level {
         if column == 23 && y == h {
             return WART;
         }
+        // A cave pocket under a leaves roof: air at h-1/h-2 below the
+        // surface, stone below that (the bat probe's home).
+        if column == 31 && y == h {
+            return LEAVES;
+        }
+        if column == 31 && (y == h - 1 || y == h - 2) {
+            return AIR;
+        }
         if y < h - 1 {
             STONE
         } else if y == h - 1 {
             GRASS
         } else if y == h && column % 5 == 0 {
             LEAVES
-        } else if y == h && column == 40 {
-            WATER
         } else {
             AIR
         }
@@ -223,13 +237,19 @@ fn validation(iters: u32) -> (u64, u64, u64) {
     ];
     let mut random = LegacyRandom::new(0x5eed);
     let mut checksum: u64 = 0;
-    let start = Instant::now();
-    for i in 0..iters {
-        let (entity, species) = kinds[(i as usize) % kinds.len()];
-        let x = (i.wrapping_mul(37) % 128) as i32 - 64;
-        let z = (i.wrapping_mul(91) % 128) as i32 - 64;
-        let y = 60 + (i % 13) as i32;
-        let ok = spawn_rules::is_spawn_position_ok(entity, species, &level, x, y, z)
+    let mut predicate_entered = [0u64; 12];
+    let mut rules_passed = [0u64; 12];
+    // `direct`: skip the position gate (the fallback data gives every
+    // species an OnGround placement, so water kinds would never be admitted
+    // to their predicates through it; their probes call the predicate
+    // directly, as a spawner or trial spawner does in the game).
+    let mut check = |k: usize, x: i32, y: i32, z: i32, direct: bool, checksum: &mut u64| {
+        let (entity, species) = kinds[k];
+        let pos_ok = direct || spawn_rules::is_spawn_position_ok(entity, species, &level, x, y, z);
+        if pos_ok {
+            predicate_entered[k] += 1;
+        }
+        let ok = pos_ok
             && spawn_rules::check_spawn_rules(
                 entity,
                 species,
@@ -238,10 +258,62 @@ fn validation(iters: u32) -> (u64, u64, u64) {
                 &mut random,
                 [x, y, z],
             );
-        checksum = checksum.wrapping_add(ok as u64);
-        checksum = checksum.wrapping_mul(1_000_003).wrapping_add(u64::from(ok));
+        if ok {
+            rules_passed[k] += 1;
+        }
+        *checksum = checksum.wrapping_add(ok as u64);
+        *checksum = checksum.wrapping_mul(1_000_003).wrapping_add(u64::from(ok));
+    };
+    let start = Instant::now();
+    for i in 0..iters {
+        let k = (i as usize) % kinds.len();
+        let x = (i.wrapping_mul(37) % 128) as i32 - 64;
+        let z = (i.wrapping_mul(91) % 128) as i32 - 64;
+        let y = 60 + (i % 13) as i32;
+        check(k, x, y, z, false, &mut checksum);
     }
     let elapsed = start.elapsed();
+    // Targeted probes (outside the timed loop): each kind on terrain that
+    // enters its predicate arm, so coverage does not depend on the rotating
+    // positions happening to reach it.
+    let column = |x: i32, z: i32| ((x as u32) ^ (z as u32).rotate_left(8)) % 64;
+    let find = |want: u32, shallow: bool| {
+        for x in -64..64 {
+            for z in -64..64 {
+                if column(x, z) == want && (!shallow || level.surface(x, z) <= 63) {
+                    return (x, z);
+                }
+            }
+        }
+        unreachable!("fixture column {want}");
+    };
+    let plain = find(1, false);
+    let water = find(3, true);
+    let lava = find(9, false);
+    let wart = find(23, false);
+    let cave = find(31, false);
+    let probes: [(usize, i32, i32, i32); 12] = [
+        (0, plain.0, level.surface(plain.0, plain.1), plain.1),
+        (1, plain.0, level.surface(plain.0, plain.1), plain.1),
+        (2, cave.0, level.surface(cave.0, cave.1) - 2, cave.1),
+        (3, water.0, level.surface(water.0, water.1), water.1),
+        (4, lava.0, level.surface(lava.0, lava.1), lava.1),
+        (5, wart.0, level.surface(wart.0, wart.1) + 1, wart.1),
+        (6, wart.0, level.surface(wart.0, wart.1) + 1, wart.1),
+        (7, plain.0, level.surface(plain.0, plain.1), plain.1),
+        (8, water.0, level.surface(water.0, water.1), water.1),
+        (9, water.0, level.surface(water.0, water.1), water.1),
+        (10, water.0, level.surface(water.0, water.1), water.1),
+        (11, plain.0, level.surface(plain.0, plain.1), plain.1),
+    ];
+    for _ in 0..400 {
+        for &(k, x, y, z) in &probes {
+            // Water kinds (tropical fish, cod, guardian, drowned) probe
+            // their predicates directly; see `check` above.
+            let direct = matches!(k, 3 | 8 | 9 | 10);
+            check(k, x, y, z, direct, &mut checksum);
+        }
+    }
     // The next draw is part of the checksum: the branch must draw exactly
     // as many times, in the same order, as the base.
     checksum = checksum.wrapping_add(random.next_int() as u64);
@@ -251,6 +323,12 @@ fn validation(iters: u32) -> (u64, u64, u64) {
         elapsed.as_nanos() as f64 / f64::from(iters.max(1)),
         level.reads.get(),
     );
+    for (k, (entity, _)) in kinds.iter().enumerate() {
+        println!(
+            "kind={entity} predicate_entered={} rules_passed={}",
+            predicate_entered[k], rules_passed[k]
+        );
+    }
     (checksum, level.reads.get(), elapsed.as_nanos() as u64)
 }
 
