@@ -59,6 +59,7 @@ fn parse_opts() -> Result<Opts, String> {
         small: false,
         only: None,
     };
+    let mut repeats_explicit = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -71,6 +72,7 @@ fn parse_opts() -> Result<Opts, String> {
                     "--seed" => o.seed = v.parse().map_err(|e| format!("--seed: {e}"))?,
                     "--repeats" => {
                         o.repeats = v.parse().map_err(|e| format!("--repeats: {e}"))?;
+                        repeats_explicit = true;
                     }
                     _ => o.only = Some(v),
                 }
@@ -78,7 +80,9 @@ fn parse_opts() -> Result<Opts, String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    if o.small && o.repeats == 5 {
+    // `--small` defaults to one timed repeat, but an explicit `--repeats`
+    // (even `--repeats 5`) is the caller's choice and stays.
+    if o.small && !repeats_explicit {
         o.repeats = 1;
     }
     if o.repeats == 0 {
@@ -137,33 +141,34 @@ struct Palette {
     beacon: u32,
 }
 
-fn palette(assets: &Assets) -> Palette {
+fn palette(assets: &Assets) -> Result<Palette, String> {
     let reg = assets.registry;
-    let state = |name: &str| match reg.default_state(name) {
-        Some(id) => id.0,
-        None => {
-            eprintln!("meshing_bench: no default state for {name}, using air");
-            0
-        }
+    // Every palette state is load-bearing for the fixtures: a missing one
+    // (say `minecraft:glass`) must fail the bench loudly, never silently
+    // bench air under its name and report success.
+    let state = |name: &str| -> Result<u32, String> {
+        reg.default_state(name)
+            .map(|id| id.0)
+            .ok_or_else(|| format!("no default state for {name} in the resources"))
     };
-    Palette {
-        air: state("minecraft:air"),
-        stone: state("minecraft:stone"),
-        dirt: state("minecraft:dirt"),
-        grass: state("minecraft:grass_block"),
-        sand: state("minecraft:sand"),
-        cobble: state("minecraft:cobblestone"),
-        planks: state("minecraft:oak_planks"),
-        leaves: state("minecraft:oak_leaves"),
-        glass: state("minecraft:glass"),
-        ice: state("minecraft:ice"),
-        water: state("minecraft:water"),
-        lava: state("minecraft:lava"),
-        chest: state("minecraft:chest"),
-        furnace: state("minecraft:furnace"),
-        lantern: state("minecraft:sea_lantern"),
-        beacon: state("minecraft:beacon"),
-    }
+    Ok(Palette {
+        air: state("minecraft:air")?,
+        stone: state("minecraft:stone")?,
+        dirt: state("minecraft:dirt")?,
+        grass: state("minecraft:grass_block")?,
+        sand: state("minecraft:sand")?,
+        cobble: state("minecraft:cobblestone")?,
+        planks: state("minecraft:oak_planks")?,
+        leaves: state("minecraft:oak_leaves")?,
+        glass: state("minecraft:glass")?,
+        ice: state("minecraft:ice")?,
+        water: state("minecraft:water")?,
+        lava: state("minecraft:lava")?,
+        chest: state("minecraft:chest")?,
+        furnace: state("minecraft:furnace")?,
+        lantern: state("minecraft:sea_lantern")?,
+        beacon: state("minecraft:beacon")?,
+    })
 }
 
 const SCENARIOS: &[&str] = &[
@@ -427,7 +432,7 @@ fn run(opts: &Opts) -> Result<(u64, Vec<Row>), String> {
     // The renderer reads the compact layout in the game, so `sort_solid`
     // builds it on the workers: match that here.
     horizon_client_render::mesher::packed::pack_quads(true);
-    let palette = palette(&assets);
+    let palette = palette(&assets)?;
     let mut mesher = Mesher {
         nether_shading: false,
         shader_pack_lighting: false,
@@ -517,7 +522,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let total: u64 = rows.iter().map(|r| r.mesh_ns + r.sort_ns).sum();
+    // A sum of per-phase/scenario medians, not a median of per-repeat totals:
+    // labelled as such everywhere it is printed.
+    let sum_of_medians: u64 = rows.iter().map(|r| r.mesh_ns + r.sort_ns).sum();
     if opts.json {
         let scenarios: Vec<serde_json::Value> = rows
             .iter()
@@ -526,7 +533,7 @@ fn main() -> ExitCode {
                     "name": r.name,
                     "mesh_ns_median": r.mesh_ns,
                     "sort_ns_median": r.sort_ns,
-                    "total_ns_median": r.mesh_ns + r.sort_ns,
+                    "sum_of_medians_ns": r.mesh_ns + r.sort_ns,
                     "solid_vertices": r.solid,
                     "translucent_vertices": r.translucent,
                     "packed_records": r.packed,
@@ -543,7 +550,7 @@ fn main() -> ExitCode {
                 "repeats": opts.repeats,
                 "sy": SY,
                 "hash": format!("{:016x}", overall),
-                "total_ns_median": total,
+                "sum_of_medians_ns": sum_of_medians,
                 "scenarios": scenarios,
             })
         );
@@ -553,7 +560,7 @@ fn main() -> ExitCode {
             opts.seed, opts.small, opts.repeats
         );
         println!(
-            "| scenario | mesh us | sort us | total us | solid vtx | trans vtx | packed | hash |"
+            "| scenario | mesh us | sort us | sum of medians us | solid vtx | trans vtx | packed | hash |"
         );
         println!("|---|---:|---:|---:|---:|---:|---:|---|");
         for r in &rows {
@@ -570,8 +577,8 @@ fn main() -> ExitCode {
             );
         }
         println!(
-            "total {:.1} us, overall hash {:016x}",
-            total as f64 / 1e3,
+            "sum of medians {:.1} us, overall hash {:016x}",
+            sum_of_medians as f64 / 1e3,
             overall
         );
     }
