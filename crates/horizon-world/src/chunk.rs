@@ -556,7 +556,9 @@ impl<'r> BlockSection<'r> {
                 + self
                     .free
                     .as_ref()
-                    .map_or(0, |f| f.capacity() * std::mem::size_of::<u32>()),
+                    .map_or(0, |f| {
+                        f.capacity() * std::mem::size_of::<u32>() + std::mem::size_of::<Vec<u32>>()
+                    }),
         ]
     }
     /// Bits per block of its packed storage, 0 for a single-state section.
