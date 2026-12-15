@@ -145,20 +145,14 @@ fn main() {
     let median_ms = times[times.len() / 2];
     if json {
         println!(
-            "{{\"mode\":\"{}\",\"tiles\":{},\"reps\":{},\"calls_per_rep\":{},\"output_spans_per_rep\":{},\"hash\":\"{hash:016x}\",\"median_ms\":{median_ms:.3}}}",
+            "{{\"mode\":\"{}\",\"tiles\":{},\"reps\":{reps},\"calls_per_rep\":{calls},\"output_spans_per_rep\":{spans},\"hash\":\"{hash:016x}\",\"median_ms\":{median_ms:.3}}}",
             if small { "small" } else { "full" },
             tiles.len(),
-            reps,
-            calls,
-            spans,
         );
     } else {
         println!(
-            "lod_cpu_bench tiles={} reps={} calls/rep={} spans/rep={} hash={hash:016x} median_ms={median_ms:.3}",
+            "lod_cpu_bench tiles={} reps={reps} calls/rep={calls} spans/rep={spans} hash={hash:016x} median_ms={median_ms:.3}",
             tiles.len(),
-            reps,
-            calls,
-            spans,
         );
     }
 }
