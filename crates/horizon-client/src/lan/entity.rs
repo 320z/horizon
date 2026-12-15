@@ -353,11 +353,14 @@ struct ServerEntity {
     /// lastSentMovement.
     velocity: [f64; 3],
     /// NewMinecartBehavior.lerpSteps accumulated across tracking intervals.
-    minecart_steps: Vec<play::MinecartStep>,
+    /// Boxed: only a minecart ever holds steps, so every other entity pays a
+    /// pointer in its slot instead of a vec's three words.
+    minecart_steps: Option<Box<Vec<play::MinecartStep>>>,
     /// SteppedInterpolationTracker: the positions where it bounced since the
     /// last move sent, with the ticks between them, and the ticks since the
-    /// last one (-1 before the first update).
-    tracked_steps: Vec<([f64; 3], i32)>,
+    /// last one (-1 before the first update). Boxed for the same reason:
+    /// most entities never bounce.
+    tracked_steps: Option<Box<Vec<([f64; 3], i32)>>>,
     ticks_since_step: i32,
     /// trackedDataValues: the entity data the clients hold.
     meta: Vec<(u8, i32, Value)>,
@@ -369,7 +372,8 @@ struct ServerEntity {
     teleport_delay: u32,
     /// lastPassengers, and wasRiding: a passenger's position isn't synced,
     /// and the first update after it dismounts is a full position sync.
-    passengers: Vec<i32>,
+    /// Boxed: only a vehicle ever holds passengers.
+    passengers: Option<Box<Vec<i32>>>,
     was_riding: bool,
     /// The lead's holder the clients were told of.
     leash: Option<i32>,
@@ -462,6 +466,24 @@ fn override_blocks(blocks: Option<f64>) -> Option<i32> {
         .map(|b| b.min(1_000_000.0).ceil() as i32)
 }
 
+/// The shared `kind` string of a `Tracked`: kinds repeat for nearly every
+/// entity (thousands of items, hundreds of zombies), so each distinct kind
+/// keeps one allocation for the process instead of one per entity.
+fn intern_kind(kind: &str) -> Arc<str> {
+    use std::sync::{Mutex, OnceLock};
+    static KINDS: OnceLock<Mutex<std::collections::HashMap<Arc<str>, Arc<str>>>> = OnceLock::new();
+    let mut kinds = KINDS
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(kind) = kinds.get(kind) {
+        return Arc::clone(kind);
+    }
+    let kind = Arc::from(kind);
+    kinds.insert(Arc::clone(&kind), Arc::clone(&kind));
+    kind
+}
+
 impl ServerEntity {
     /// The tracking range in blocks: a mod's, or the type's chunks.
     fn range_blocks(&self) -> i32 {
@@ -473,7 +495,7 @@ impl ServerEntity {
         Self {
             tracked: Arc::new(Tracked {
                 uuid: e.uuid,
-                kind: Arc::from(e.kind.as_str()),
+                kind: intern_kind(&e.kind),
             }),
             kind,
             range: i32::from(range),
@@ -486,8 +508,8 @@ impl ServerEntity {
             rotation: (pack_degrees(e.pitch), pack_degrees(e.yaw)),
             head: pack_degrees(e.head_yaw),
             velocity: e.velocity,
-            minecart_steps: e.minecart_steps.clone().unwrap_or_default(),
-            tracked_steps: Vec::new(),
+            minecart_steps: e.minecart_steps.clone().map(Box::new),
+            tracked_steps: None,
             ticks_since_step: -1,
             meta: e.meta.clone(),
             equipment: e.equipment.clone(),
@@ -495,7 +517,8 @@ impl ServerEntity {
             was_on_ground: e.on_ground,
             tick: 0,
             teleport_delay: 0,
-            passengers: riding.passengers(e.id).to_vec(),
+            passengers: (!riding.passengers(e.id).is_empty())
+                .then(|| Box::new(riding.passengers(e.id).to_vec())),
             was_riding: false,
             leash: e.leash,
             seen: 0,
@@ -566,7 +589,9 @@ impl ServerEntity {
     /// ticks since the last one, if any passed.
     fn add_step(&mut self, position: [f64; 3]) {
         if self.ticks_since_step > 0 {
-            self.tracked_steps.push((position, self.ticks_since_step));
+            self.tracked_steps
+                .get_or_insert_with(|| Box::new(Vec::new()))
+                .push((position, self.ticks_since_step));
             self.ticks_since_step = 0;
         }
     }
@@ -577,15 +602,23 @@ impl ServerEntity {
     /// ground), velocity for types that track it, changed data at once.
     fn send_changes(&mut self, e: &EntityState, riding: &Riding, out: &mut Vec<play::Clientbound>) {
         if let Some(steps) = &e.minecart_steps {
-            self.minecart_steps.extend_from_slice(steps);
-        } else {
-            self.minecart_steps.clear();
+            self.minecart_steps
+                .get_or_insert_with(|| Box::new(Vec::new()))
+                .extend_from_slice(steps);
+        } else if let Some(steps) = &mut self.minecart_steps {
+            steps.clear();
         }
         let passengers = riding.passengers(e.id);
-        if passengers != self.passengers.as_slice() {
+        let held: &[i32] = self.passengers.as_ref().map_or(&[], |p| p.as_slice());
+        if passengers != held {
             out.push(riding.set_passengers(e.id));
-            self.passengers.clear();
-            self.passengers.extend_from_slice(passengers);
+            self.passengers
+                .get_or_insert_with(|| Box::new(Vec::new()))
+                .clear();
+            self.passengers
+                .as_mut()
+                .expect("just inserted")
+                .extend_from_slice(passengers);
         }
         self.send_leash(e, out);
         // SteppedInterpolationTracker.updateTracking: a tick more since the
@@ -628,7 +661,9 @@ impl ServerEntity {
                     self.rotation = rotation;
                 }
                 // interpolationTracker.clear: a passenger's steps are never sent.
-                self.tracked_steps.clear();
+                if let Some(steps) = &mut self.tracked_steps {
+                    steps.clear();
+                }
                 self.ticks_since_step = 0;
                 self.base = e.position;
                 self.was_riding = true;
@@ -654,10 +689,16 @@ impl ServerEntity {
             if e.stepped {
                 self.add_step(e.position);
             }
-            let path = if self.tracked_steps.is_empty() {
+            let path = if self
+                .tracked_steps
+                .as_ref()
+                .is_none_or(|steps| steps.is_empty())
+            {
                 PositionPath::Linear(e.position)
             } else {
-                PositionPath::Stepped(std::mem::take(&mut self.tracked_steps))
+                PositionPath::Stepped(
+                    std::mem::take(&mut self.tracked_steps).map_or(Vec::new(), |steps| *steps),
+                )
             };
             self.ticks_since_step = 0;
             let sync = EntityPositionSync {
@@ -778,7 +819,11 @@ impl ServerEntity {
         rotate: bool,
         out: &mut Vec<play::Clientbound>,
     ) {
-        if self.minecart_steps.is_empty() {
+        if self
+            .minecart_steps
+            .as_ref()
+            .is_none_or(|steps| steps.is_empty())
+        {
             let distance: f64 = (0..3).map(|k| (e.position[k] - self.base[k]).powi(2)).sum();
             let motion: f64 = (0..3)
                 .map(|k| (e.velocity[k] - self.velocity[k]).powi(2))
@@ -788,20 +833,27 @@ impl ServerEntity {
                 || rotate
                 || motion > 1.0e-7
             {
-                self.minecart_steps.push(play::MinecartStep {
-                    position: e.position,
-                    movement: e.velocity,
-                    yaw: rotation.1,
-                    pitch: rotation.0,
-                    weight: 1.0,
-                });
+                self.minecart_steps
+                    .get_or_insert_with(|| Box::new(Vec::new()))
+                    .push(play::MinecartStep {
+                        position: e.position,
+                        movement: e.velocity,
+                        yaw: rotation.1,
+                        pitch: rotation.0,
+                        weight: 1.0,
+                    });
             }
         }
-        if !self.minecart_steps.is_empty() {
+        if self
+            .minecart_steps
+            .as_ref()
+            .is_some_and(|steps| !steps.is_empty())
+        {
             out.push(play::Clientbound::MoveMinecartAlongTrack(
                 play::MoveMinecartAlongTrack {
                     id: e.id,
-                    steps: std::mem::take(&mut self.minecart_steps),
+                    steps: std::mem::take(&mut self.minecart_steps)
+                        .map_or(Vec::new(), |steps| *steps),
                 },
             ));
         }
