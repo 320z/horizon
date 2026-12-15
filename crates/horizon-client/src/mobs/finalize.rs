@@ -1195,7 +1195,11 @@ pub fn spawn_egg_offspring(
 ) {
     set_baby(child, true);
     child.extra.variant = variant;
-    if matches!(species, Species::Villager | Species::ZombieVillager) {
+    // Only a villager breeds its type into the egg's offspring
+    // (`Villager.getBreedOffspring`): a zombie villager is no `AgeableMob`,
+    // so its egg offspring is fresh-created (`initializeZombieVillagerData`)
+    // and never takes the parent's custom type.
+    if species == Species::Villager {
         child.extra.villager_type_id = villager_type_id;
     }
     if species == Species::Sheep {
@@ -3012,6 +3016,26 @@ mod tests {
             custom_type(&saved),
             Some(horizon_core::nbt::Tag::String("minecraft:plains".into()))
         );
+
+        // A zombie villager's egg offspring is fresh-created in vanilla
+        // (no `AgeableMob.getBreedOffspring`): the parent's custom id is
+        // not copied, whatever the variant slot does.
+        let zombie_kind =
+            std::sync::Arc::new(data.types.get("minecraft:zombie_villager").unwrap().clone());
+        let mut zombie_child = crate::mobs::Mob::new(
+            4,
+            zombie_kind,
+            horizon_core::geometry::Vec3::new(0.0, 4.0, 0.0),
+            0.0,
+        );
+        spawn_egg_offspring(
+            &mut zombie_child,
+            Species::ZombieVillager,
+            0,
+            0,
+            Some("example:mars".into()),
+        );
+        assert_eq!(zombie_child.extra.villager_type_id, None);
     }
     /// #7877: `/attribute <mob> <attr> modifier add` hands `add_modifier` an
     /// id typed at run time; it lands in the value, reads back, and goes.
