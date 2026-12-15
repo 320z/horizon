@@ -368,17 +368,15 @@ pub fn main() -> horizon_client::Result<()> {
                 let back = entity_nbt::mob_to_nbt(&mob, [0; 4], None, None, |_| None);
                 writeln!(out, "{name} snbt {text}")?;
                 let mut kept = horizon_core::nbt::Compound::new();
-                let mut keys = vec![
-                    "Offers",
-                    "Xp",
-                    "LastRestock",
-                    "RestocksToday",
-                    "VillagerData",
+                let keys = [
+                    Some("Offers"),
+                    Some("Xp"),
+                    Some("LastRestock"),
+                    Some("RestocksToday"),
+                    Some("VillagerData"),
+                    crafted.map(|_| "VillagerDataFinalized"),
                 ];
-                if crafted.is_some() {
-                    keys.push("VillagerDataFinalized");
-                }
-                for key in keys {
+                for key in keys.into_iter().flatten() {
                     if let Some(v) = back.get(key) {
                         kept.insert(key.into(), v.clone());
                     }

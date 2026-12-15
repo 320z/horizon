@@ -35,7 +35,7 @@ fn identifier_field(data: &Tag, key: &str) -> Option<String> {
         return None;
     };
     let id = Identifier::parse(&s.to_string_lossy()).ok()?;
-    (!id.path().is_empty()).then(|| id.to_string())
+    (!id.path().is_empty()).then_some(id.to_string())
 }
 
 /// `VillagerData.CODEC` over a tag. The record fails as a whole only when
