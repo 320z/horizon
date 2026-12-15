@@ -5074,11 +5074,14 @@ fn virtual_operator_is_hidden_from_players_list_tracking_and_chunks() {
         "no packets should be sent to real players"
     );
 
-    // General broadcasts do not pollute the virtual operator's capture sink.
+    // General broadcasts (and public system_message broadcasts) do not pollute the virtual
+    // operator's capture sink, while direct system_message_to_player DOES reach it.
     hub.broadcast(&C::SystemChat(play::SystemChat {
         content: horizon_protocol::text::literal("public broadcast"),
         overlay: false,
     }));
+    hub.system_message(horizon_protocol::text::literal("someone died"));
+    hub.system_message_to(horizon_protocol::text::literal("team notice"), |_| true);
     assert!(sink.is_empty());
 
     // Direct sends and native menus DO reach the virtual operator's sink.
@@ -5094,10 +5097,15 @@ fn virtual_operator_is_hidden_from_players_list_tracking_and_chunks() {
             overlay: false,
         }),
     );
-    assert_eq!(sink.len(), 1);
+    hub.system_message_to_player(vop_uuid, horizon_protocol::text::literal("direct system"));
+    assert_eq!(sink.len(), 2);
     assert_eq!(
-        sink.recent(1)[0].kind,
+        sink.recent(2)[0].kind,
         crate::lan::virtual_op::VirtualEventKind::Chat("direct reply".into())
+    );
+    assert_eq!(
+        sink.recent(2)[1].kind,
+        crate::lan::virtual_op::VirtualEventKind::Chat("direct system".into())
     );
 }
 
@@ -5169,4 +5177,303 @@ fn virtual_operator_opens_clicks_and_closes_native_menus() {
         e.kind,
         crate::lan::virtual_op::VirtualEventKind::MenuClosed { window: w } if w == window
     )));
+}
+
+#[test]
+fn virtual_operator_kick_finishes_on_poll() {
+    let mut sync = SyncData::empty();
+    sync.builtin.registries.insert(
+        "minecraft:menu".to_string(),
+        horizon_protocol::registry::Ids::from_names(vec!["minecraft:generic_9x1".to_string()]),
+    );
+    let (mut hub, rx) = hub_with_sync(sync);
+    while rx.try_recv().is_ok() {}
+    let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+    let vop_uuid = 0xDEAD_BEEF_CAFE_0010u128;
+    let vop_conn = 9010;
+    hub.guests.push(Guest::virtual_operator(
+        vop_conn,
+        vop_uuid,
+        "VirtualOp".into(),
+        9011,
+        [0.5, 64.0, 0.5],
+        "minecraft:overworld".into(),
+        None,
+        Arc::clone(&sink),
+    ));
+    let window = hub
+        .open_native_menu(
+            vop_conn,
+            1,
+            horizon_protocol::text::literal("Admin"),
+            vec![],
+        )
+        .expect("menu opens");
+
+    hub.kick(vop_conn, horizon_protocol::text::literal("Kicked for test"));
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let mut next_entity = 100;
+    let border = crate::worldborder::WorldBorder::default();
+    let mut ctx = TickCtx {
+        sea_level: 63,
+        world: &mut world,
+        entities: &[],
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        spawn_dimension: "minecraft:overworld",
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &border,
+        streaming: None,
+    };
+    let events = hub.poll(&mut ctx);
+
+    let kicked = events
+        .iter()
+        .position(|e| matches!(e, HostEvent::Kicked { conn, .. } if *conn == vop_conn));
+    let left = events
+        .iter()
+        .position(|e| matches!(e, HostEvent::Left(g) if g.conn == vop_conn));
+    assert!(
+        kicked.is_some() && left.is_some() && kicked < left,
+        "kicked virtual operator must finish cleanly on poll: {kicked:?} {left:?}"
+    );
+    assert!(
+        hub.virtual_operator().is_none(),
+        "kicked virtual operator must not linger as a zombie"
+    );
+    assert!(hub.native_menu_events.iter().any(|ev| matches!(
+        ev,
+        crate::lan::menu::NativeMenuEvent::Closed { uuid, window: w }
+            if *uuid == vop_uuid && *w == window
+    )));
+    assert!(sink.recent(10).iter().any(|e| matches!(
+        &e.kind,
+        crate::lan::virtual_op::VirtualEventKind::Disconnected(msg) if msg.contains("Kicked for test")
+    )));
+    // Real player unaffected.
+    assert_eq!(hub.online_count(), 1);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn virtual_operator_stays_pinned_during_region_handoff() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    let real_conn = hub.guests[0].conn;
+    let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+    let vop_conn = 9020;
+    hub.guests.push(Guest::virtual_operator(
+        vop_conn,
+        0xDEAD_BEEF_CAFE_0020u128,
+        "VirtualOp".into(),
+        9021,
+        [0.5, 64.0, 0.5],
+        "minecraft:overworld".into(),
+        None,
+        sink,
+    ));
+
+    // hand_guests must never extract the virtual operator.
+    let handed = hub.hand_guests(&[real_conn, vop_conn]);
+    assert_eq!(handed.len(), 1);
+    assert_eq!(handed[0].conn, real_conn);
+    assert_eq!(hub.virtual_operator().map(|g| g.conn), Some(vop_conn));
+
+    // split_guests must also leave the virtual operator pinned to the server hub.
+    let split = hub.split_guests(1, |_| Some(0));
+    assert!(split[0].is_empty());
+    assert_eq!(hub.virtual_operator().map(|g| g.conn), Some(vop_conn));
+}
+
+#[test]
+fn virtual_operator_displaced_when_real_player_joins_with_same_uuid_or_name() {
+    fn make_ctx<'a>(
+        world: &'a mut World,
+        next_entity: &'a mut u32,
+        border: &'a crate::worldborder::WorldBorder,
+    ) -> TickCtx<'a> {
+        TickCtx {
+            sea_level: 63,
+            world,
+            entities: &[],
+            next_entity,
+            spawn: [0.5, 64.0, 0.5],
+            spawn_angle: [0.0; 2],
+            spawn_dimension: "minecraft:overworld",
+            difficulty: 2,
+            difficulty_locked: false,
+            clock_rate: 1.0,
+            tick_rate: 20.0,
+            tick_frozen: false,
+            tick_steps: Default::default(),
+            collision: None,
+            border,
+            streaming: None,
+        }
+    }
+
+    // Case 1: Real player joins with matching UUID -> vop cleanly displaced, real player admitted.
+    {
+        let (mut hub, rx) = hub_with_a_guest();
+        while rx.try_recv().is_ok() {}
+        let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+        let vop_uuid = 0xDEAD_BEEF_CAFE_0030u128;
+        let vop_conn = 9030;
+        hub.guests.push(Guest::virtual_operator(
+            vop_conn,
+            vop_uuid,
+            "VirtualOp".into(),
+            9031,
+            [0.5, 64.0, 0.5],
+            "minecraft:overworld".into(),
+            None,
+            sink,
+        ));
+        let (tx, _rx2) = std::sync::mpsc::channel();
+        hub.lan
+            .shared
+            .events
+            .send_over_budget(crate::lan::NetEvent::Joined(Box::new(Joined {
+                conn: 50,
+                uuid: vop_uuid,
+                name: "RealOwner".into(),
+                properties: Vec::new(),
+                info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "vanilla".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::default(),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+            })))
+            .unwrap();
+        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut next_entity = 100;
+        let border = crate::worldborder::WorldBorder::default();
+        let mut ctx = make_ctx(&mut world, &mut next_entity, &border);
+        let events = hub.poll(&mut ctx);
+
+        assert!(hub.virtual_operator().is_none());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            HostEvent::Left(g) if g.conn == vop_conn && g.left_reason.contains("displaced")
+        )));
+        assert!(events.iter().any(|e| matches!(e, HostEvent::Joined(50))));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, HostEvent::Kicked { conn: 50, .. })),
+            "joining real player must never be kicked"
+        );
+        assert!(hub.guest(50).is_some_and(|g| g.participates_online()));
+        assert!(
+            rx.try_recv().is_err(),
+            "displacing vop must not broadcast leave packets to real players"
+        );
+    }
+
+    // Case 2: Real player joins with case-insensitively matching username (different UUID)
+    // -> vop cleanly displaced, real player admitted without duplicate name rows.
+    {
+        let (mut hub, rx) = hub_with_a_guest();
+        while rx.try_recv().is_ok() {}
+        let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+        let vop_conn = 9032;
+        hub.guests.push(Guest::virtual_operator(
+            vop_conn,
+            0xDEAD_BEEF_CAFE_0032u128,
+            "AdminBot".into(),
+            9033,
+            [0.5, 64.0, 0.5],
+            "minecraft:overworld".into(),
+            None,
+            sink,
+        ));
+        let (tx, _rx2) = std::sync::mpsc::channel();
+        hub.lan
+            .shared
+            .events
+            .send_over_budget(crate::lan::NetEvent::Joined(Box::new(Joined {
+                conn: 51,
+                uuid: 0x0000_0000_0000_9999u128,
+                name: "adminbot".into(),
+                properties: Vec::new(),
+                info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "vanilla".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::default(),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+            })))
+            .unwrap();
+        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut next_entity = 100;
+        let border = crate::worldborder::WorldBorder::default();
+        let mut ctx = make_ctx(&mut world, &mut next_entity, &border);
+        let events = hub.poll(&mut ctx);
+
+        assert!(hub.virtual_operator().is_none());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            HostEvent::Left(g) if g.conn == vop_conn && g.left_reason.contains("displaced")
+        )));
+        assert!(events.iter().any(|e| matches!(e, HostEvent::Joined(51))));
+        let matching_names = hub
+            .guests
+            .iter()
+            .filter(|g| g.name.eq_ignore_ascii_case("AdminBot"))
+            .count();
+        assert_eq!(matching_names, 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "displacing vop by name must not broadcast leave packets to real players"
+        );
+    }
+
+    // Case 3: Unplaced connecting real guest with same UUID must never cause packet_recipient
+    // to fall back to a virtual operator.
+    {
+        let (mut hub, _rx) = hub_with_a_guest();
+        let shared_uuid = 0xDEAD_BEEF_CAFE_0034u128;
+        let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+        hub.guests.push(Guest::virtual_operator(
+            9034,
+            shared_uuid,
+            "VirtualOp".into(),
+            9035,
+            [0.5, 64.0, 0.5],
+            "minecraft:overworld".into(),
+            None,
+            sink,
+        ));
+        let (tx, _rx2) = std::sync::mpsc::channel();
+        let mut connecting = Guest::new(
+            Joined {
+                conn: 52,
+                uuid: shared_uuid,
+                name: "JoiningPlayer".into(),
+                properties: Vec::new(),
+                info: horizon_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "vanilla".into(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::default(),
+                address: "127.0.0.1:25565".parse().unwrap(),
+                expected: false,
+            },
+            9036,
+            [0.5, 64.0, 0.5],
+            8,
+        );
+        connecting.placed = false;
+        hub.guests.push(connecting);
+        assert!(
+            hub.packet_recipient(shared_uuid).is_none(),
+            "packet_recipient must never misroute an unplaced real player's packets to a vop"
+        );
+    }
 }

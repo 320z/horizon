@@ -68,22 +68,23 @@ impl VirtualEventKind {
 /// Maximum UTF-8 bytes retained per captured line so a hostile or buggy mod cannot bloat memory.
 const MAX_EVENT_TEXT_BYTES: usize = 4096;
 
-/// Replaces control characters (except newlines, which become spaces) and truncates safely.
+/// Replaces control characters with spaces and truncates to at most `MAX_EVENT_TEXT_BYTES`
+/// UTF-8 bytes (plus `"..."` when truncated) without allocating past the bound.
 fn sanitize_line(text: &str) -> String {
-    let cleaned: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if cleaned.len() <= MAX_EVENT_TEXT_BYTES {
-        return cleaned;
+    let mut out = String::with_capacity(text.len().min(MAX_EVENT_TEXT_BYTES));
+    let mut truncated = false;
+    for ch in text.chars() {
+        let mapped = if ch.is_control() { ' ' } else { ch };
+        if out.len() + mapped.len_utf8() > MAX_EVENT_TEXT_BYTES {
+            truncated = true;
+            break;
+        }
+        out.push(mapped);
     }
-    let mut end = MAX_EVENT_TEXT_BYTES;
-    while !cleaned.is_char_boundary(end) {
-        end -= 1;
+    if truncated {
+        out.push_str("...");
     }
-    let mut truncated = cleaned[..end].to_owned();
-    truncated.push_str("...");
-    truncated
+    out
 }
 
 struct State {
@@ -226,10 +227,11 @@ impl CaptureSink {
     }
 
     fn plain_text(&self, tag: &Tag) -> String {
-        match &self.lang {
+        let raw = match &self.lang {
             Some(lang) => plain(tag, lang),
             None => plain(tag, &Language::default()),
-        }
+        };
+        sanitize_line(&raw)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -344,5 +346,29 @@ mod tests {
         sink.clear();
         assert!(sink.is_empty());
         assert_eq!(sink.next_seq(), 6);
+    }
+
+    #[test]
+    fn oversized_and_control_char_packets_are_bounded_on_ingest() {
+        let sink = CaptureSink::new(8, None);
+        let huge = format!(
+            "line\nwith\r\x1bctrl:{}",
+            "a".repeat(MAX_EVENT_TEXT_BYTES * 2)
+        );
+        sink.record_packet(
+            &C::SystemChat(play::SystemChat {
+                content: literal(&huge),
+                overlay: false,
+            })
+            .encode(),
+        );
+        let events = sink.recent(1);
+        assert_eq!(events.len(), 1);
+        let VirtualEventKind::Chat(stored) = &events[0].kind else {
+            panic!("expected chat event");
+        };
+        assert!(stored.len() <= MAX_EVENT_TEXT_BYTES + 3);
+        assert!(stored.ends_with("..."));
+        assert!(!stored.chars().any(char::is_control));
     }
 }

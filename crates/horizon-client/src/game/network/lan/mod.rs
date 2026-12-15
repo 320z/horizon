@@ -213,6 +213,10 @@ impl LanHost {
     /// teleport into another region): the other half of [`LanHost::give_player_kit`]. None when no such player
     /// is here.
     pub(super) fn take_player_kit(&mut self, conn: u32, dim: super::Dim) -> Option<PlayerKit> {
+        // Hidden virtual operators stay pinned to the server-thread hub and never hand off.
+        if self.hub.guest(conn).is_some_and(|g| g.is_virtual_operator()) {
+            return None;
+        }
         let guest = self.hub.hand_guests(&[conn]).pop()?;
         self.hub.keep_scoreboard_away(&guest);
         let id = guest.entity_id as u32;
@@ -2837,6 +2841,15 @@ impl Game<'_> {
                 HostEvent::Left(mut guest) => {
                     if !guest.participates_online() {
                         self.with_lan_lifted(|game, host| game.cleanup_fake_player(host, &guest))?;
+                        if guest.is_virtual_operator() {
+                            self.forget_node_answers(Some(guest.uuid));
+                            if !guest.left_reason.is_empty() {
+                                crate::game::dedicated::log(
+                                    "WARN",
+                                    &format!("[vop] despawned: {}", guest.left_reason),
+                                );
+                            }
+                        }
                         self.native_guest_left(&guest);
                         continue;
                     }

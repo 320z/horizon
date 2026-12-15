@@ -242,6 +242,73 @@ fn normalize_dimension(raw: &str) -> String {
     }
 }
 
+/// Human-readable vanilla game-mode label for `vop status`.
+fn game_mode_name(mode: i32) -> &'static str {
+    match mode {
+        0 => "survival",
+        1 => "creative",
+        2 => "adventure",
+        3 => "spectator",
+        _ => "unknown",
+    }
+}
+
+/// Checks whether spawning a virtual operator with `(uuid, name)` would collide with any
+/// existing guest row (placed, connecting/unplaced, held, or fake) or any player held by
+/// another region hub in the shared roster.
+fn find_vop_collision<'a>(
+    guests: impl IntoIterator<Item = (u128, &'a str)>,
+    roster_others: impl IntoIterator<Item = (u128, Option<&'a str>)>,
+    uuid: u128,
+    name: &str,
+) -> Option<String> {
+    for (peer_uuid, peer_name) in guests {
+        if peer_uuid == uuid || peer_name.eq_ignore_ascii_case(name) {
+            return Some(format!("{peer_name} ({})", uuid_string(peer_uuid)));
+        }
+    }
+    for (peer_uuid, peer_name) in roster_others {
+        if peer_uuid == uuid || peer_name.is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+            let label = peer_name.unwrap_or("<unknown>");
+            return Some(format!("{label} ({})", uuid_string(peer_uuid)));
+        }
+    }
+    None
+}
+
+fn format_vop_status(
+    vop: &Guest,
+    log_capacity: usize,
+    retained: usize,
+    dropped: u64,
+) -> String {
+    let menu = match &vop.menu {
+        Some(m) => format!(
+            "open(window={}, type={}, slots={})",
+            m.window, m.registry_id, m.size
+        ),
+        None => "none".into(),
+    };
+    format!(
+        "[vop] active name={} uuid={} dim={} pos=({:.2}, {:.2}, {:.2}) perm={} mode={} health={:.1} dead={} kicked={} menu={} log={}/{} (dropped={})",
+        vop.name,
+        uuid_string(vop.uuid),
+        vop.dimension.as_str(),
+        vop.position[0],
+        vop.position[1],
+        vop.position[2],
+        vop.permission,
+        game_mode_name(vop.game_mode),
+        vop.health,
+        vop.dead,
+        vop.disconnect_pending,
+        menu,
+        retained,
+        log_capacity,
+        dropped
+    )
+}
+
 impl Game<'_> {
     /// Handles the console-only `vop` command. Never exposed in the Brigadier tree or to players.
     pub(super) fn console_vop(&mut self, state: &ServerState, raw_line: &str) {
@@ -329,18 +396,25 @@ impl Game<'_> {
         if !self.lan_guest_swaps.is_empty() {
             return Err("cannot spawn virtual operator inside an active player turn".into());
         }
-        if let Some(existing) = self
+        let existing_state = self
             .lan
             .as_ref()
             .and_then(|host| host.hub.virtual_operator())
-        {
-            let conn = existing.conn;
-            let sink = existing
-                .sender
-                .virtual_sink()
-                .cloned()
-                .ok_or_else(|| "virtual operator is missing its capture sink".to_owned())?;
-            return Ok((conn, sink, false));
+            .map(|g| (g.conn, g.dead, g.disconnect_pending, g.sender.virtual_sink().cloned()));
+        if let Some((conn, dead, kicked, sink)) = existing_state {
+            if !dead && !kicked {
+                let sink =
+                    sink.ok_or_else(|| "virtual operator is missing its capture sink".to_owned())?;
+                return Ok((conn, sink, false));
+            }
+            // Never keep running commands on a dead or kicked virtual operator: replace it
+            // cleanly with a fresh healthy actor.
+            let reason = if kicked { "kicked" } else { "dead" };
+            let _ = self.despawn_virtual_operator();
+            log(
+                "INFO",
+                &format!("[vop] replacing {reason} virtual operator with a fresh actor"),
+            );
         }
 
         let dim_id = dimension
@@ -363,10 +437,20 @@ impl Game<'_> {
             let Some(host) = self.lan.as_ref() else {
                 return Err("network hub is not running".into());
             };
-            let collision = host.hub.online_players().find(|g| {
-                g.uuid == cfg.uuid || g.name.eq_ignore_ascii_case(&cfg.name)
-            });
-            let collision = collision.map(|g| format!("{} ({})", g.name, uuid_string(g.uuid)));
+            let away = host
+                .hub
+                .lan
+                .shared
+                .roster_others(|c| host.hub.guest(c).is_some());
+            let collision = find_vop_collision(
+                host.hub
+                    .guests
+                    .iter()
+                    .map(|g| (g.uuid, g.name.as_str())),
+                away.iter().map(|e| (e.uuid, e.info.name.as_deref())),
+                cfg.uuid,
+                &cfg.name,
+            );
             let lang = host
                 .hub
                 .lan
@@ -379,7 +463,7 @@ impl Game<'_> {
         };
         if let Some(peer) = collision {
             return Err(format!(
-                "cannot spawn virtual operator: collides with online player {peer}"
+                "cannot spawn virtual operator: collides with active player {peer}"
             ));
         }
 
@@ -417,6 +501,27 @@ impl Game<'_> {
         Ok((conn, sink, true))
     }
 
+    /// Immediately despawns the virtual operator if a command or menu hook kicked or killed it,
+    /// so it never lingers as a zombie (even while the server is paused when empty).
+    fn cleanup_vop_if_terminated(&mut self, conn: u32) {
+        let state = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(conn))
+            .filter(|g| g.is_virtual_operator())
+            .map(|g| (g.disconnect_pending, g.dead));
+        let reason = match state {
+            Some((true, _)) => Some("kicked"),
+            Some((_, true)) => Some("died"),
+            _ => None,
+        };
+        if let Some(reason) = reason
+            && self.despawn_virtual_operator()
+        {
+            log("INFO", &format!("[vop] despawned ({reason})"));
+        }
+    }
+
     fn vop_status(&self, cfg: &VirtualOperatorSettings) {
         let Some(vop) = self
             .lan
@@ -433,30 +538,13 @@ impl Game<'_> {
             );
             return;
         };
-        let menu = match &vop.menu {
-            Some(m) => format!("open(window={}, type={}, slots={})", m.window, m.registry_id, m.size),
-            None => "none".into(),
-        };
         let (retained, dropped) = vop
             .sender
             .virtual_sink()
             .map_or((0, 0), |s| (s.len(), s.dropped()));
         log(
             "INFO",
-            &format!(
-                "[vop] active name={} uuid={} dim={} pos=({:.2}, {:.2}, {:.2}) perm={} menu={} log={}/{} (dropped={})",
-                vop.name,
-                uuid_string(vop.uuid),
-                vop.dimension.as_str(),
-                vop.position[0],
-                vop.position[1],
-                vop.position[2],
-                vop.permission,
-                menu,
-                retained,
-                cfg.log_capacity,
-                dropped
-            ),
+            &format_vop_status(vop, cfg.log_capacity, retained, dropped),
         );
     }
 
@@ -601,6 +689,7 @@ impl Game<'_> {
                 log("INFO", &event.kind.format_line());
             }
         }
+        self.cleanup_vop_if_terminated(conn);
     }
 
     fn vop_menu(&self) {
@@ -644,19 +733,56 @@ impl Game<'_> {
     }
 
     fn vop_click(&mut self, slot: i16, button: i8, mode: i32) {
-        let Some((conn, window, sink)) = self
+        let Some((conn, dead, kicked, spectator, menu_window, is_native, sink)) = self
             .lan
             .as_ref()
             .and_then(|host| host.hub.virtual_operator())
             .and_then(|g| {
-                let menu = g.menu.as_ref()?;
                 let sink = g.sender.virtual_sink()?.clone();
-                Some((g.conn, menu.window, sink))
+                let (window, is_native) = match g.menu.as_ref() {
+                    Some(m) => (Some(m.window), m.slots == Slots::Native),
+                    None => (None, false),
+                };
+                Some((
+                    g.conn,
+                    g.dead,
+                    g.disconnect_pending,
+                    g.spectator(),
+                    window,
+                    is_native,
+                    sink,
+                ))
             })
         else {
             log("INFO", "[vop:menu] no open menu to click");
             return;
         };
+        if dead || kicked {
+            let why = if kicked { "kicked" } else { "dead" };
+            log(
+                "WARN",
+                &format!("[vop:menu] virtual operator is {why}; run 'vop despawn' or 'vop spawn'"),
+            );
+            return;
+        }
+        let Some(window) = menu_window else {
+            log("INFO", "[vop:menu] no open menu to click");
+            return;
+        };
+        if spectator {
+            log(
+                "WARN",
+                "[vop:menu] cannot click while in spectator mode (run 'vop run gamemode creative @s')",
+            );
+            return;
+        }
+        if !is_native {
+            log(
+                "WARN",
+                "[vop:menu] click is only supported for native mod menus",
+            );
+            return;
+        }
         let seq_before = sink.next_seq();
         let click = play::ContainerClick {
             container: window,
@@ -675,13 +801,16 @@ impl Game<'_> {
         if captured.is_empty() {
             log(
                 "INFO",
-                &format!("[vop:menu] clicked window={window} slot={slot} button={button} mode={mode}"),
+                &format!(
+                    "[vop:menu] clicked window={window} slot={slot} button={button} mode={mode}"
+                ),
             );
         } else {
             for event in captured {
                 log("INFO", &event.kind.format_line());
             }
         }
+        self.cleanup_vop_if_terminated(conn);
     }
 
     fn vop_close(&mut self) {
@@ -825,6 +954,69 @@ mod tests {
         assert!(parse_command("pos NaN 0 0").is_err());
         assert!(parse_command("log 0").is_err());
         assert!(parse_command("unknown").is_err());
+    }
+
+    #[test]
+    fn find_vop_collision_checks_all_guests_and_away_roster_case_insensitively() {
+        let vop_uuid = 0xAAAA_BBBBu128;
+        // Exact UUID match on local guest (e.g. unplaced/connecting or fake row).
+        assert!(
+            find_vop_collision([(vop_uuid, "Other")], [], vop_uuid, "VirtualOp").is_some()
+        );
+        // Case-insensitive name match on local guest.
+        assert!(
+            find_vop_collision([(0x1111, "virtualop")], [], vop_uuid, "VirtualOp").is_some()
+        );
+        // UUID match on away/region-held roster entry.
+        assert!(
+            find_vop_collision([], [(vop_uuid, Some("FarPlayer"))], vop_uuid, "VirtualOp")
+                .is_some()
+        );
+        // Case-insensitive name match on away/region-held roster entry.
+        assert!(
+            find_vop_collision([], [(0x2222, Some("VIRTUALOP"))], vop_uuid, "VirtualOp")
+                .is_some()
+        );
+        // Distinct guest & away player: no collision.
+        assert!(
+            find_vop_collision(
+                [(0x1111, "Alice")],
+                [(0x2222, Some("Bob"))],
+                vop_uuid,
+                "VirtualOp"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn format_vop_status_surfaces_gamemode_health_death_and_kick_state() {
+        let sink = Arc::new(CaptureSink::new(32, None));
+        let mut vop = Guest::virtual_operator(
+            9001,
+            0xDEAD_BEEFu128,
+            "VirtualOp".into(),
+            9002,
+            [1.0, 64.0, -2.0],
+            "minecraft:overworld".into(),
+            None,
+            sink,
+        );
+        let healthy = format_vop_status(&vop, 32, 0, 0);
+        assert!(healthy.contains("mode=creative"));
+        assert!(healthy.contains("health=20.0"));
+        assert!(healthy.contains("dead=false"));
+        assert!(healthy.contains("kicked=false"));
+
+        vop.game_mode = 3;
+        vop.health = 0.0;
+        vop.dead = true;
+        vop.disconnect_pending = true;
+        let degraded = format_vop_status(&vop, 32, 1, 2);
+        assert!(degraded.contains("mode=spectator"));
+        assert!(degraded.contains("health=0.0"));
+        assert!(degraded.contains("dead=true"));
+        assert!(degraded.contains("kicked=true"));
     }
 
     #[test]
@@ -1089,7 +1281,84 @@ mod tests {
                     assert!(close_out.iter().any(|l| l.contains("[vop:menu] closed")));
                     assert_eq!(closed.lock().unwrap().len(), 1);
 
-                    // Despawn cleanly.
+                    // P1-4: gamemode surfaces in `vop status`, spectator refuses clicks cleanly.
+                    let _ = capture_log(|| game.console_vop(&state, "vop run gamemode spectator @s"));
+                    let status_out = capture_log(|| game.console_vop(&state, "vop status"));
+                    assert!(
+                        status_out
+                            .iter()
+                            .any(|l| l.contains("mode=spectator") && l.contains("dead=false")),
+                        "status missing gamemode/dead: {status_out:?}"
+                    );
+                    let _ = capture_log(|| game.console_vop(&state, "vop run vopmenu"));
+                    let spec_click = capture_log(|| game.console_vop(&state, "vop click 0"));
+                    assert!(
+                        spec_click.iter().any(|l| l.contains("spectator mode")),
+                        "spectator click should be refused clearly: {spec_click:?}"
+                    );
+                    let _ = capture_log(|| game.console_vop(&state, "vop close"));
+
+                    // P1-2: advancement grants while vop is acting never queue public announcements.
+                    let adv_out = capture_log(|| {
+                        game.console_vop(
+                            &state,
+                            "vop run advancement grant @s only minecraft:story/mine_stone",
+                        )
+                    });
+                    assert!(
+                        !adv_out.iter().any(|l| l.contains("System chat:")),
+                        "vop advancement leaked into System chat: {adv_out:?}"
+                    );
+                    assert!(game.adv.announced.is_empty());
+
+                    // P1-1 & P1-4: killing the vop suppresses death broadcast/logs and cleanly
+                    // despawns it so it never lingers as a corpse.
+                    let kill_out = capture_log(|| game.console_vop(&state, "vop run kill @s"));
+                    assert!(
+                        !kill_out.iter().any(|l| l.contains("System chat:")),
+                        "vop death leaked into System chat: {kill_out:?}"
+                    );
+                    assert!(
+                        kill_out.iter().any(|l| l.contains("despawned (died)")),
+                        "vop death should auto-despawn cleanly: {kill_out:?}"
+                    );
+                    assert!(game.lan.as_ref().unwrap().hub.virtual_operator().is_none());
+
+                    // P1-3: kicking the vop captures the disconnect reason and despawns cleanly.
+                    let kick_out = capture_log(|| game.console_vop(&state, "vop run kick @s"));
+                    assert!(
+                        kick_out.iter().any(|l| l.contains("[vop:disconnect]")),
+                        "missing disconnect capture: {kick_out:?}"
+                    );
+                    assert!(
+                        kick_out.iter().any(|l| l.contains("despawned (kicked)")),
+                        "kicked vop should auto-despawn cleanly: {kick_out:?}"
+                    );
+                    assert!(game.lan.as_ref().unwrap().hub.virtual_operator().is_none());
+
+                    // P1-6: spawn refuses collision with an existing real guest's name.
+                    let real_name = game
+                        .lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .online_players()
+                        .next()
+                        .map(|g| g.name.clone());
+                    if let Some(real_name) = real_name {
+                        let orig_name =
+                            std::mem::replace(&mut state.virtual_operator.name, real_name);
+                        let col_out = capture_log(|| game.console_vop(&state, "vop spawn"));
+                        state.virtual_operator.name = orig_name;
+                        assert!(
+                            col_out.iter().any(|l| l.contains("collides with active player")),
+                            "expected spawn collision refusal: {col_out:?}"
+                        );
+                        assert!(game.lan.as_ref().unwrap().hub.virtual_operator().is_none());
+                    }
+
+                    // Respawn and despawn cleanly.
+                    let _ = capture_log(|| game.console_vop(&state, "vop spawn"));
                     let despawn_out = capture_log(|| game.console_vop(&state, "vop despawn"));
                     assert!(despawn_out.iter().any(|l| l.contains("despawned")));
                     assert!(game.lan.as_ref().unwrap().hub.virtual_operator().is_none());

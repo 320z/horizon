@@ -2197,8 +2197,28 @@ impl Game<'_> {
             };
             // A region's game holds one level: its player goes where the teleport puts them by the same hand-off
             // as a command's teleport (`teleport_player_task`), to the region that owns the place or the server
-            // thread, with no region brought home.
+            // thread, with no region brought home. Hidden virtual operators never hand off to regions; update
+            // their position/dimension locally on the server hub instead.
             if self.regions.link.is_some() {
+                if host.hub.guests[i].is_virtual_operator() {
+                    let dim_changed = host.hub.guests[i].dimension.as_str() != t.dim.id();
+                    host.hub.guests.update(i, |g| {
+                        g.position = t.at;
+                        g.last_reported.0 = t.at;
+                        if let Some([yaw, pitch]) = t.rotation {
+                            g.yaw = yaw;
+                            g.pitch = pitch;
+                        }
+                        if let Some(motion) = g.motion.as_deref_mut() {
+                            motion.position = Vec3::new(t.at[0], t.at[1], t.at[2]);
+                        }
+                        g.dimension = t.dim.id().into();
+                    });
+                    if dim_changed {
+                        host.hub.close_container(t.conn);
+                    }
+                    continue;
+                }
                 let uuid = host.hub.guests[i].uuid;
                 self.teleport_player_task(
                     uuid,
