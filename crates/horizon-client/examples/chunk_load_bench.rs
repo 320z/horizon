@@ -341,8 +341,11 @@ fn decode_phase(
         }))
     };
     let mut seen: HashSet<usize> = HashSet::new();
-    let mut shapes: Vec<(&str, Vec<WireSection>)> =
-        vec![("asis", Vec::new()), ("global16", Vec::new()), ("global15", Vec::new())];
+    let mut shapes: Vec<(&str, Vec<WireSection>)> = vec![
+        ("asis", Vec::new()),
+        ("global16", Vec::new()),
+        ("global15", Vec::new()),
+    ];
     let mut section_index = 0usize;
     for x in center.0 - inner..=center.0 + inner {
         for z in center.1 - inner..=center.1 + inner {
@@ -370,7 +373,7 @@ fn decode_phase(
                 // Every third section carries ids past our registry, so the
                 // unknown-id path is part of the oracle, not just timing.
                 let mut injected = values;
-                if section_index % 3 == 0 {
+                if section_index.is_multiple_of(3) {
                     for v in injected.iter_mut().skip(997).step_by(997) {
                         *v = u32::try_from(registry_len).unwrap_or(u32::MAX) + 5;
                     }

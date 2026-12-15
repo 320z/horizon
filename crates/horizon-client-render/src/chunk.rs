@@ -1734,6 +1734,56 @@ mod tests {
         }
     }
     #[test]
+    fn the_global_unknown_scan_reaches_the_last_entry() {
+        // Every entry known (1), with `bad_at` entries at `limit` and the
+        // padding fields of the last word at the width's maximum: only the
+        // entries may trip the scan, and the very last entry must be reached
+        // (at 16 bits it ends a full word, at 17/20 it is the tail field).
+        let set_field = |words: &mut [u64], bits: u8, i: usize, v: u64| {
+            let per = 64 / usize::from(bits);
+            let shift = (i % per) * usize::from(bits);
+            let mask = ((1u64 << bits) - 1) << shift;
+            words[i / per] = (words[i / per] & !mask) | ((v << shift) & mask);
+        };
+        for bits in [16u8, 17, 20] {
+            let limit = if bits == 16 { 60_000u64 } else { 100_000 };
+            let per = 64 / usize::from(bits);
+            let total_fields = horizon_core::paletted::storage_len(bits, 4096) * per;
+            for bad_at in [0usize, 4094, 4095] {
+                let mut words = vec![0u64; horizon_core::paletted::storage_len(bits, 4096)];
+                for i in 0..4096 {
+                    set_field(&mut words, bits, i, 1);
+                }
+                for i in 4096..total_fields {
+                    set_field(&mut words, bits, i, (1u64 << bits) - 1);
+                }
+                set_field(&mut words, bits, bad_at, limit);
+                let container =
+                    PalettedContainer::from_wire(Strategy::blocks(bits), bits, Vec::new(), words)
+                        .unwrap();
+                assert!(
+                    global_any_at_least(&container, limit),
+                    "bits {bits} bad entry {bad_at}"
+                );
+            }
+            // No bad entry: the padding alone must not trip the scan.
+            let mut words = vec![0u64; horizon_core::paletted::storage_len(bits, 4096)];
+            for i in 0..4096 {
+                set_field(&mut words, bits, i, 1);
+            }
+            for i in 4096..total_fields {
+                set_field(&mut words, bits, i, (1u64 << bits) - 1);
+            }
+            let container =
+                PalettedContainer::from_wire(Strategy::blocks(bits), bits, Vec::new(), words)
+                    .unwrap();
+            assert!(
+                !global_any_at_least(&container, limit),
+                "bits {bits} padding only"
+            );
+        }
+    }
+    #[test]
     fn extreme_y_queries_are_air_and_writes_leave_the_column_unchanged() {
         for layout in [ColumnLayout::VANILLA, ColumnLayout::new(0, 256).unwrap()] {
             let mut chunk = Chunk::with_layout(0, 0, layout);
