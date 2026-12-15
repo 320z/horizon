@@ -69,16 +69,58 @@ fn emitters() -> Vec<Emitter> {
     let c = [0.5, 64.5, 0.5];
     vec![
         simple(ParticleType::Flame, 24, c, [6.0, 2.0, 6.0], 0.02),
-        simple(ParticleType::Lava, 3, [2.5, 64.5, 2.5], [2.0, 1.0, 2.0], 0.05),
+        simple(
+            ParticleType::Lava,
+            3,
+            [2.5, 64.5, 2.5],
+            [2.0, 1.0, 2.0],
+            0.05,
+        ),
         simple(ParticleType::Smoke, 16, c, [5.0, 2.0, 5.0], 0.05),
         simple(ParticleType::LargeSmoke, 6, c, [5.0, 2.0, 5.0], 0.03),
-        simple(ParticleType::Poof, 10, [-3.5, 66.5, -3.5], [3.0, 2.0, 3.0], 0.3),
-        simple(ParticleType::CampfireCosySmoke, 2, [4.5, 63.5, 4.5], [1.0, 0.5, 1.0], 0.01),
+        simple(
+            ParticleType::Poof,
+            10,
+            [-3.5, 66.5, -3.5],
+            [3.0, 2.0, 3.0],
+            0.3,
+        ),
+        simple(
+            ParticleType::CampfireCosySmoke,
+            2,
+            [4.5, 63.5, 4.5],
+            [1.0, 0.5, 1.0],
+            0.01,
+        ),
         simple(ParticleType::EndRod, 6, c, [6.0, 2.0, 6.0], 0.02),
-        simple(ParticleType::Crit, 6, [0.5, 65.5, 0.5], [1.0, 1.0, 1.0], 0.25),
-        simple(ParticleType::Portal, 8, [0.5, 65.5, 0.5], [2.0, 2.0, 2.0], 0.1),
-        simple(ParticleType::Bubble, 6, [0.5, 63.5, 0.5], [2.0, 1.0, 2.0], 0.05),
-        simple(ParticleType::Splash, 4, [0.5, 64.5, 0.5], [2.0, 1.0, 2.0], 0.2),
+        simple(
+            ParticleType::Crit,
+            6,
+            [0.5, 65.5, 0.5],
+            [1.0, 1.0, 1.0],
+            0.25,
+        ),
+        simple(
+            ParticleType::Portal,
+            8,
+            [0.5, 65.5, 0.5],
+            [2.0, 2.0, 2.0],
+            0.1,
+        ),
+        simple(
+            ParticleType::Bubble,
+            6,
+            [0.5, 63.5, 0.5],
+            [2.0, 1.0, 2.0],
+            0.05,
+        ),
+        simple(
+            ParticleType::Splash,
+            4,
+            [0.5, 64.5, 0.5],
+            [2.0, 1.0, 2.0],
+            0.2,
+        ),
         Emitter {
             options: ParticleOptions::dust([0.9, 0.3, 0.2], 1.0),
             per_tick: 6,
@@ -268,7 +310,9 @@ fn main() {
                 }
             }
             other => {
-                eprintln!("unknown argument: {other} (usage: [--json] [--repeats N] [--ticks N] [--small])");
+                eprintln!(
+                    "unknown argument: {other} (usage: [--json] [--repeats N] [--ticks N] [--small])"
+                );
                 std::process::exit(2);
             }
         }
