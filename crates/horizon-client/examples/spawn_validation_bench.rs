@@ -220,11 +220,7 @@ fn validation(iters: u32) -> (u64, u64, u64) {
         experience: Default::default(),
     };
     let data = MobData::fallback(&facts);
-    let level = Level {
-        facts,
-        data,
-        reads: Cell::new(0),
-    };
+    let level = Level { facts, data, reads: Cell::new(0) };
     let kinds: [(&str, Species); 12] = [
         ("minecraft:zombie", Species::Zombie),
         ("minecraft:pig", Species::Pig),
@@ -367,12 +363,7 @@ fn surface(chunks: u32) -> u64 {
             section.blocks = Section::from_blocks(&values);
             sections.push(section);
         }
-        built.push(Chunk::from_sections(
-            c as i32,
-            (c as i32) * 3,
-            layout,
-            &mut sections,
-        ));
+        built.push(Chunk::from_sections(c as i32, (c as i32) * 3, layout, &mut sections));
     }
     let mut checksum: u64 = 0;
     let start = Instant::now();
