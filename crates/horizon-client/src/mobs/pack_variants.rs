@@ -284,8 +284,19 @@ impl VariantLook {
 /// pool slots, not memory: the same names can be leaked again afterwards.
 /// Retained memory therefore grows by at most one pool's worth per reset,
 /// and a reset happens only when a session's own new names don't fit;
-/// while a name is in the pool it is never re-leaked.
+/// while a name is in the pool it is never re-leaked. Resets are capped
+/// ([`MAX_INTERN_RESETS`]) so repeated sessions to servers supplying fresh
+/// names cannot leak a pool's worth per session without bound: past the
+/// cap a session whose names don't fit gets no look for them and draws
+/// the built-in tables instead.
 const MAX_INTERNED: usize = 8192;
+
+/// How many times the intern pool may reset over the process's life. Each
+/// reset can leak up to another pool's worth of copies, so the cap bounds
+/// the total retained memory at the first pool plus this many more.
+const MAX_INTERN_RESETS: usize = 4;
+
+static INTERN_RESETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// One copy of each tracked name; None when the pool is full. The copies are
 /// leaked, so a reference a look handed out stays valid after the pool is
@@ -441,7 +452,10 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
     // this session's new names don't all fit under the cap alongside the
     // pooled ones: then it resets before anything is interned, so the new
     // session gets room for its own looks (up to the cap) instead of only
-    // the names that happen to fit.
+    // the names that happen to fit. Resets are capped ([`MAX_INTERN_RESETS`]):
+    // a session past the cap keeps only the names that fit the pooled
+    // copies, so servers supplying fresh names every session cannot grow
+    // the leaked copies without bound.
     let pooled = INTERNED.read().unwrap_or_else(PoisonError::into_inner);
     let new_names = needed
         .iter()
@@ -449,7 +463,9 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
         .count();
     let reset = pooled.len() + new_names > MAX_INTERNED;
     drop(pooled);
-    if reset {
+    if reset
+        && INTERN_RESETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_INTERN_RESETS
+    {
         clear_interned();
     }
     for (dir, entries) in session {
@@ -598,6 +614,7 @@ mod tests {
     #[test]
     fn a_new_session_reclaims_the_intern_pool() {
         let _guard = looks_test_guard();
+        INTERN_RESETS.store(0, std::sync::atomic::Ordering::Relaxed);
         for i in 0..MAX_INTERNED {
             intern(&format!("looks:entity/frog/filler{i}"));
         }
@@ -628,6 +645,7 @@ mod tests {
     #[test]
     fn a_session_with_several_new_names_reclaims_a_nearly_full_pool() {
         let _guard = looks_test_guard();
+        INTERN_RESETS.store(0, std::sync::atomic::Ordering::Relaxed);
         clear_interned();
         for i in 0..MAX_INTERNED - 1 {
             intern(&format!("looks:entity/frog/filler{i}"));
@@ -656,6 +674,40 @@ mod tests {
                 .expect("every new name of the session keeps its look");
             assert_eq!(got.texture(false, 0), expected);
         }
+        install_synced_looks(&horizon_protocol::registry::Dynamic::default());
+    }
+
+    /// Past the reset cap, a session whose names don't fit the full pool
+    /// gets no look instead of leaking another pool's worth of copies: the
+    /// bounded-memory trade is falling back to the built-in tables.
+    #[test]
+    fn a_session_past_the_intern_reset_cap_gets_no_look() {
+        let _guard = looks_test_guard();
+        INTERN_RESETS.store(MAX_INTERN_RESETS, std::sync::atomic::Ordering::Relaxed);
+        clear_interned();
+        for i in 0..MAX_INTERNED {
+            intern(&format!("looks:entity/frog/filler{i}"));
+        }
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        registries.registries.insert(
+            "minecraft:frog_variant".to_owned(),
+            vec![(
+                "looks:replacement".to_owned(),
+                Some(
+                    horizon_core::json_nbt::json_to_tag(
+                        &json!({"asset_id": "looks:entity/frog/replacement"}),
+                    )
+                    .unwrap(),
+                ),
+            )],
+        );
+        install_synced_looks(&registries);
+        assert!(
+            look("frog_variant", "looks:replacement").is_none(),
+            "past the reset cap the entry draws the built-in table instead"
+        );
+        INTERN_RESETS.store(0, std::sync::atomic::Ordering::Relaxed);
+        clear_interned();
         install_synced_looks(&horizon_protocol::registry::Dynamic::default());
     }
 

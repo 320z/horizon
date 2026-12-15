@@ -5889,6 +5889,8 @@ mod texture_table_tests {
         };
         let mut wolf = of(Species::Wolf, "looks:ghost");
         assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost");
+        wolf.extra.anger = 1;
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_angry");
         wolf.extra.tame = true;
         assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_tame");
         wolf.extra.age = -24_000;
@@ -5903,13 +5905,20 @@ mod texture_table_tests {
             body(&pig),
             ("pig_baby#main".into(), "looks:entity/pig/frost_baby".into())
         );
-        let cow = of(Species::Cow, "looks:sand");
+        let mut cow = of(Species::Cow, "looks:sand");
         assert_eq!(
             body(&cow),
             ("warm_cow#main".into(), "entity/cow/sand".into())
         );
-        let cat = of(Species::Cat, "looks:void");
+        cow.extra.age = -24_000;
+        assert_eq!(
+            body(&cow),
+            ("warm_cow_baby#main".into(), "entity/cow/sand_baby".into())
+        );
+        let mut cat = of(Species::Cat, "looks:void");
         assert_eq!(body(&cat).1, "looks:entity/cat/void");
+        cat.extra.age = -24_000;
+        assert_eq!(body(&cat).1, "looks:entity/cat/void_baby");
         let reef = of(Species::ZombieNautilus, "looks:reef");
         assert_eq!(
             body(&reef),
