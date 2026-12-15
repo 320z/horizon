@@ -19,6 +19,8 @@ use {
 };
 
 const SECTOR: usize = 4096;
+/// Zero padding for a chunk's last sector: streamed from this instead of a resized Vec.
+const ZERO_PAD: [u8; SECTOR] = [0; SECTOR];
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
 
@@ -455,18 +457,6 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Zero-fill `remaining` bytes (a chunk record's sector padding) from a
-/// fixed stack buffer, so a write never holds a whole padded copy.
-fn write_zero_pad(file: &mut (impl Write + ?Sized), mut remaining: usize) -> io::Result<()> {
-    const ZEROS: [u8; SECTOR] = [0; SECTOR];
-    while remaining > 0 {
-        let n = remaining.min(SECTOR);
-        file.write_all(&ZEROS[..n])?;
-        remaining -= n;
-    }
-    Ok(())
-}
-
 impl RegionFile {
     /// Forget pending headers for a closed dimension whose region directories have been replaced.
     /// The caller must hold the world's session lock and exclude in-process opens.
@@ -702,8 +692,8 @@ impl RegionFile {
             return Err(invalid("region sector address limit exceeded"));
         }
         // Only an external chunk needs paths; an inline write streams the
-        // record straight to its sectors (header, payload, zero padding)
-        // instead of holding a whole padded copy of it.
+        // record straight to its sectors instead of holding a whole padded
+        // copy of it.
         let mut temporary: Option<PathBuf> = None;
         if external {
             // A link at the temporary's name is replaced, never written through; the rename
@@ -718,45 +708,41 @@ impl RegionFile {
             }
             temporary = Some(path);
         }
-        let mut header = [0; 5];
-        let len = if external {
-            1
-        } else {
-            record.compressed.len() as u32 + 1
-        };
-        header[..4].copy_from_slice(&len.to_be_bytes());
-        header[4] = record.compression as u8 | if external { 128 } else { 0 };
-        let padding = sectors * SECTOR - 5 - if external { 0 } else { record.compressed.len() };
         // The sectors first, then the `.mcc`: until the rename the chunk's
         // stub in memory still names the `.mcc` it had, so a step that fails
-        // leaves the two matched.
-        let written = self
-            .file
-            .seek(SeekFrom::Start((start * SECTOR) as u64))
-            .and_then(|_| self.file.write_all(&header))
-            .and_then(|_| {
-                if external {
-                    Ok(())
-                } else {
-                    self.file.write_all(&record.compressed)
-                }
-            })
-            .and_then(|_| write_zero_pad(&mut self.file, padding));
+        // leaves the two matched. Payload streams to the file in fixed pieces
+        // (length+codec head, the compressed bytes, zero pad under one sector)
+        // instead of one sectors-sized Vec copy.
+        let written = (|| {
+            self.file.seek(SeekFrom::Start((start * SECTOR) as u64))?;
+            let mut head = [0u8; 5];
+            if external {
+                head[..4].copy_from_slice(&1u32.to_be_bytes());
+                head[4] = record.compression as u8 | 128;
+                self.file.write_all(&head)?;
+                self.file.write_all(&ZERO_PAD[..SECTOR - 5])?;
+            } else {
+                head[..4].copy_from_slice(&(record.compressed.len() as u32 + 1).to_be_bytes());
+                head[4] = record.compression as u8;
+                self.file.write_all(&head)?;
+                self.file.write_all(&record.compressed)?;
+                let pad = sectors * SECTOR - (5 + record.compressed.len());
+                self.file.write_all(&ZERO_PAD[..pad])?;
+            }
+            if let Some(path) = &temporary {
+                let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
+                let external_file = external_path(&directory, chunk);
+                fs::rename(path, &external_file)
+            } else {
+                Ok(())
+            }
+        })();
         if let Err(e) = written {
             if let Some(path) = &temporary {
                 let _ = fs::remove_file(path);
             }
             self.free(start, sectors);
             return Err(e);
-        }
-        if let Some(path) = &temporary {
-            let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
-            let external_file = external_path(&directory, chunk);
-            if let Err(e) = fs::rename(path, &external_file) {
-                let _ = fs::remove_file(path);
-                self.free(start, sectors);
-                return Err(e);
-            }
         }
         self.sectors_written = true;
         if external {
