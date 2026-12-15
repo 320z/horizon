@@ -493,7 +493,7 @@ impl Game<'_> {
         if let Some(p) = self.player.as_mut() {
             p.spawn_protection = spawn_protection_area;
         }
-        let acting_fake = std::mem::replace(&mut self.lan_acting_fake, !g.participates_online());
+        let acting_fake = std::mem::replace(&mut self.lan_acting_fake, g.is_fake());
         g.residency.put_back();
         self.hook.finish_loan();
         self.bind_current_hook_residency();
@@ -879,7 +879,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             unreachable!("LanHost dropped inside a guest turn; closes are deferred");
         };
-        if host.hub.guests[i].participates_online() {
+        if host.hub.guests[i].receives_packets() {
             for packet in outgoing {
                 host.hub.send_to(conn, &packet);
             }
@@ -887,7 +887,7 @@ impl Game<'_> {
         // ServerPlayer.connection.send: the guest's own entity events.
         let entity_id = host.hub.guests[i].entity_id;
         let outgoing_events = std::mem::replace(&mut self.guest_entity_events, entity_events);
-        if host.hub.guests[i].participates_online() {
+        if host.hub.guests[i].receives_packets() {
             for event in outgoing_events {
                 host.hub.send_to(
                     conn,
@@ -904,7 +904,7 @@ impl Game<'_> {
         }
         // ServerItemCooldowns.onCooldownStarted: the guest's own cooldown.
         let outgoing_cooldowns = std::mem::replace(&mut self.guest_cooldowns, cooldown_events);
-        if host.hub.guests[i].participates_online() {
+        if host.hub.guests[i].receives_packets() {
             for (group, duration) in outgoing_cooldowns {
                 host.hub.send_to(
                     conn,

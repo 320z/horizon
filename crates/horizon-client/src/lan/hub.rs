@@ -1756,6 +1756,22 @@ impl Hub {
             .simulation_iter()
             .filter(|g| g.placed && g.participates_online())
     }
+    /// The active dedicated-server virtual operator guest, if spawned.
+    pub fn virtual_operator(&self) -> Option<&Guest> {
+        self.guests
+            .iter()
+            .find(|g| g.placed && g.is_virtual_operator())
+    }
+    /// A placed guest eligible to receive direct packets (online network player or active virtual
+    /// operator), matched by UUID.
+    pub fn packet_recipient(&self, uuid: u128) -> Option<&Guest> {
+        self.guests
+            .find_by_uuid(uuid, |g| g.placed && g.participates_online())
+            .or_else(|| {
+                self.guests
+                    .find_by_uuid(uuid, |g| g.placed && g.is_virtual_operator())
+            })
+    }
     /// [`Self::online_players`] whose name is `name` in any ASCII case, in the same order, from the guests' name
     /// index: a lookup by name (`PlayerList.getPlayerByName`) no longer visits every player.
     pub fn online_players_named(&self, name: &str) -> impl Iterator<Item = &Guest> {
@@ -3591,7 +3607,7 @@ impl Hub {
                     .guests
                     .find_index_by_uuid(j.uuid, |g| !g.participates_online())
                 {
-                    let guest = self.guests.remove(i);
+                    let guest = self.remove_guest(i, "");
                     events.push(self.leave_event(guest));
                 }
                 // An older participating guest with this profile does not

@@ -49,6 +49,7 @@ mod management;
 pub(super) mod report;
 mod status;
 mod transfer;
+mod virtual_op;
 
 /// Records one of the management protocol's world-upgrade events for the supervisor to forward.
 pub(in crate::game) fn record_world_upgrade(kind: &str, fields: serde_json::Value) {
@@ -1828,6 +1829,8 @@ pub(in crate::game) struct ServerState {
     max_players: usize,
     /// `network-compression-threshold`, for the capture's settings.
     compression: i32,
+    /// Opt-in server-side virtual operator (`server.toml [virtual_operator]`).
+    virtual_operator: virtual_op::VirtualOperatorSettings,
     /// The mutable `gamemode` server property (`DedicatedServer.gameMode`).
     game_mode: i32,
     /// The mutable `force-gamemode` server property (`DedicatedServer.forceGameMode`).
@@ -2544,6 +2547,7 @@ impl Game<'_> {
         }
         // The dedicated server's open is complete before its first tick.
         self.native_lifecycle_world_ready();
+        let virtual_operator = virtual_op::load_settings();
         let mut state = ServerState {
             lists,
             console,
@@ -2583,6 +2587,7 @@ impl Game<'_> {
                 props.simulation_distance.max(0) as u32,
             ),
             max_players: props.max_players.max(0) as usize,
+            virtual_operator,
         };
         horizon_client::server_perf::warm_hardware();
         if let Some(file) = std::env::var_os("HORIZON_TRACE").filter(|f| !f.is_empty()) {
@@ -2800,6 +2805,7 @@ impl Game<'_> {
         if let Some(watchdog) = &watchdog {
             watchdog.running.store(false, Ordering::Relaxed);
         }
+        self.despawn_virtual_operator();
         self.finish_perf_capture(&mut state, StopReason::Shutdown);
         let done = report::log_saved(&mut state.perf, true);
         self.perf_captures_done(done);
@@ -3302,6 +3308,8 @@ impl Game<'_> {
                 drop(lists);
                 self.console_reply(reply);
             }
+            // Horizon's own, on the console only: opt-in server-side virtual operator (virtual_op.rs).
+            "vop" => self.console_vop(state, line),
             // Horizon's own, on the console only: a performance report (report.rs).
             "horizon-report" | "horizon-trace" => {
                 let Some(state) = state else {

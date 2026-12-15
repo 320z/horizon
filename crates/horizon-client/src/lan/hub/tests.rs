@@ -5003,3 +5003,170 @@ fn track_entities_clears_guest_scratch_when_guest_is_removed() {
     assert!(hub.guests[1].tracker.is_tracking(g0));
     assert!(!hub.guests[1].tracker.is_tracking(g1));
 }
+
+#[test]
+fn virtual_operator_is_hidden_from_players_list_tracking_and_chunks() {
+    let (mut hub, rx) = hub_with_a_guest();
+    // Drain any initial packets for the real guest.
+    while rx.try_recv().is_ok() {}
+
+    let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(32, None));
+    let vop_uuid = 0xDEAD_BEEF_CAFE_0001u128;
+    let vop_conn = 9001;
+    let vop_entity = 9002;
+    let vop = Guest::virtual_operator(
+        vop_conn,
+        vop_uuid,
+        "VirtualOp".into(),
+        vop_entity,
+        [0.5, 64.0, 0.5],
+        "minecraft:overworld".into(),
+        None,
+        Arc::clone(&sink),
+    );
+    assert!(!vop.participates_online());
+    assert!(!vop.participates_in_player_simulation());
+    assert!(!vop.is_fake());
+    assert!(vop.is_virtual_operator());
+    assert!(vop.receives_packets());
+    assert_eq!(vop.permission, 4);
+    hub.guests.push(vop);
+
+    // Online counts, simulation iter, `/list`, and chunk loaders exclude the virtual operator.
+    assert_eq!(hub.online_count(), 1);
+    assert_eq!(hub.online_or_away_count(), 1);
+    assert_eq!(hub.online_players().count(), 1);
+    assert_eq!(hub.guests.simulation_iter().count(), 1);
+    assert_eq!(hub.loading_chunks(|_| true).count(), 1);
+    let list_plain = horizon_protocol::text::plain(&hub.list_reply(false), &Default::default());
+    assert!(
+        !list_plain.contains("VirtualOp"),
+        "virtual operator leaked into /list: {list_plain}"
+    );
+
+    // Entity tracking never spawns the virtual operator to real players.
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let border = crate::worldborder::WorldBorder::default();
+    let mut next_entity = 100;
+    let entities = [];
+    let mut ctx = TickCtx {
+        sea_level: 63,
+        world: &mut world,
+        entities: &entities,
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        spawn_dimension: "minecraft:overworld",
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &border,
+        streaming: None,
+    };
+    hub.track_entities(&mut ctx);
+    assert!(!hub.guests[0].tracker.is_tracking(vop_entity));
+    assert!(
+        rx.try_recv().is_err(),
+        "no packets should be sent to real players"
+    );
+
+    // General broadcasts do not pollute the virtual operator's capture sink.
+    hub.broadcast(&C::SystemChat(play::SystemChat {
+        content: horizon_protocol::text::literal("public broadcast"),
+        overlay: false,
+    }));
+    assert!(sink.is_empty());
+
+    // Direct sends and native menus DO reach the virtual operator's sink.
+    assert_eq!(hub.virtual_operator().map(|g| g.conn), Some(vop_conn));
+    assert_eq!(
+        hub.packet_recipient(vop_uuid).map(|g| g.conn),
+        Some(vop_conn)
+    );
+    hub.send_to(
+        vop_conn,
+        &C::SystemChat(play::SystemChat {
+            content: horizon_protocol::text::literal("direct reply"),
+            overlay: false,
+        }),
+    );
+    assert_eq!(sink.len(), 1);
+    assert_eq!(
+        sink.recent(1)[0].kind,
+        crate::lan::virtual_op::VirtualEventKind::Chat("direct reply".into())
+    );
+}
+
+#[test]
+fn virtual_operator_opens_clicks_and_closes_native_menus() {
+    let mut sync = SyncData::empty();
+    sync.builtin.registries.insert(
+        "minecraft:menu".to_string(),
+        horizon_protocol::registry::Ids::from_names(vec![
+            "minecraft:generic_9x1".to_string(),
+            "minecraft:generic_9x2".to_string(),
+            "minecraft:generic_9x3".to_string(),
+        ]),
+    );
+    let (mut hub, _rx) = hub_with_sync(sync);
+    let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(32, None));
+    let vop_uuid = 0xDEAD_BEEF_CAFE_0002u128;
+    let vop_conn = 9003;
+    hub.guests.push(Guest::virtual_operator(
+        vop_conn,
+        vop_uuid,
+        "VirtualOp".into(),
+        9004,
+        [0.5, 64.0, 0.5],
+        "minecraft:overworld".into(),
+        None,
+        Arc::clone(&sink),
+    ));
+
+    let window = hub
+        .open_native_menu(
+            vop_conn,
+            3,
+            horizon_protocol::text::literal("Admin Panel"),
+            vec![Some(crate::items::ItemStack::new("minecraft:diamond", 1))],
+        )
+        .expect("native menu opens for virtual operator");
+    let events = sink.recent(10);
+    assert!(events.iter().any(|e| matches!(
+        &e.kind,
+        crate::lan::virtual_op::VirtualEventKind::MenuOpened { window: w, title, .. }
+            if *w == window && title == "Admin Panel"
+    )));
+
+    let world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let click = play::ContainerClick {
+        container: window,
+        state: 0,
+        slot: 0,
+        button: 0,
+        input: 0,
+        changed: Vec::new(),
+        carried: None,
+    };
+    assert!(hub.prepare_click(vop_conn, &click, &world).is_none());
+    assert!(hub.native_menu_events.iter().any(|ev| matches!(
+        ev,
+        crate::lan::menu::NativeMenuEvent::Click { uuid, window: w, slot: 0, .. }
+            if *uuid == vop_uuid && *w == window
+    )));
+
+    hub.close_container(vop_conn);
+    assert!(hub.native_menu_events.iter().any(|ev| matches!(
+        ev,
+        crate::lan::menu::NativeMenuEvent::Closed { uuid, window: w }
+            if *uuid == vop_uuid && *w == window
+    )));
+    assert!(sink.recent(10).iter().any(|e| matches!(
+        e.kind,
+        crate::lan::virtual_op::VirtualEventKind::MenuClosed { window: w } if w == window
+    )));
+}

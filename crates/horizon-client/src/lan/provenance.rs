@@ -341,7 +341,11 @@ impl Hub {
             content,
             overlay: false,
         });
-        for guest in self.guests.iter().filter(|g| g.placed && hears(g)) {
+        for guest in self
+            .guests
+            .iter()
+            .filter(|g| g.placed && g.participates_online() && hears(g))
+        {
             guest.send(&packet);
         }
     }
