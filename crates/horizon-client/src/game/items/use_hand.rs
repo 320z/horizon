@@ -545,7 +545,7 @@ impl Game<'_> {
             self.use_instrument(&stack);
             return Ok(true);
         }
-        if !on_block && &*stack.item == "minecraft:bow" {
+        if !on_block && info.is("minecraft:bow") {
             // BowItem.use: ArrowNockEvent, then FAIL without ammunition.
             let found_projectile = self.get_projectile(&stack).is_some();
             let has_ammo = found_projectile || self.creative;
@@ -1040,7 +1040,7 @@ impl Game<'_> {
             .map_or(eye, |pl| [pl.position.x, pl.position.y, pl.position.z]);
         self.audio
             .play("minecraft:entity.arrow.shoot", Some(feet), 1.0, pitch);
-        self.award_stat("used", "minecraft:bow", 1);
+        self.award_stat("used", &stack.item, 1);
         // useAmmo's `split(ammo_use)` settles the source stack for the first
         // drawn projectile, and nothing for the rest: a positive amount
         // shrinks the stack by it and an amount over the stack split
