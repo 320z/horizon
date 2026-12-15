@@ -1225,14 +1225,22 @@ fn attached_with_recheck(cmd: Command, recheck: Option<String>) -> Result<i32, S
     }
     let mut child = backend::spawn_attached(&mut cmd)
         .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))?;
-    if let Some(uuid) = recheck {
+    let recheck_thread = recheck.map(|uuid| {
         std::thread::spawn(move || {
             let _ = account::session::recheck_with_progress(&uuid, &|_| {});
-        });
-    }
+        })
+    });
     let status = child
         .wait()
-        .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))?;
+        .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()));
+    // Joined before returning: a game that exits at once must not let this
+    // process end before the recheck has saved its answer (a fresh "no"
+    // blocks the next Play); a long game leaves the thread long done, so
+    // the join is immediate then.
+    if let Some(thread) = recheck_thread {
+        let _ = thread.join();
+    }
+    let status = status?;
     #[cfg(unix)]
     {
         horizon_launcher::process::supervisor::exit_code(status).map_err(|error| error.to_string())
