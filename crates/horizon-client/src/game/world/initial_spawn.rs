@@ -412,6 +412,19 @@ impl Game<'_> {
         self.search_spawn(suggestion, state)
             .map(|feet| [feet.x, feet.y, feet.z])
     }
+    /// The first chunk of the 7x7 around `feet`'s chunk that is not lit yet:
+    /// `PrepareSpawnTask.Preparing` loads that area
+    /// (`addTicketAndLoadWithRadius(PLAYER_SPAWN, spawnChunk, 3)`) and
+    /// `Ready.spawn` waits for its entities before placing the player, so
+    /// quarters of it still loading hold the placement back.
+    pub(super) fn spawn_area_missing(&self, feet: [f64; 3]) -> Option<(i32, i32)> {
+        let (cx, cz) = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
+        (-3..=3).find_map(|dz| {
+            (-3..=3).find_map(|dx| {
+                (!self.streaming.is_lit(cx + dx, cz + dz)).then_some((cx + dx, cz + dz))
+            })
+        })
+    }
     /// PlayerSpawnFinder.noCollisionNoLiquid: a player's box standing at the
     /// block's bottom centre touches no block or liquid.
     fn player_fits(&self, pos: [i32; 3]) -> bool {
@@ -603,14 +616,27 @@ mod server_spawn_tests {
                 !game.spawn_wait.is_empty(),
                 "the candidate chunk is kept loading"
             );
-            for x in 61..=63 {
-                for z in 61..=63 {
-                    game.streaming.insert_remote(
-                        &mut game.world,
-                        horizon_client::chunk::Chunk::empty(x, z),
-                    );
+            // `PrepareSpawnTask` after the candidate: the whole 7x7 around
+            // the spawn chunk (62, 62) loads before the placement, so the
+            // last corner still withheld holds it back.
+            for x in 59..=65 {
+                for z in 59..=65 {
+                    if (x, z) != (65, 65) {
+                        game.streaming.insert_remote(
+                            &mut game.world,
+                            horizon_client::chunk::Chunk::empty(x, z),
+                        );
+                    }
                 }
             }
+            game.resume_pending_spawns();
+            assert_eq!(game.pending_spawns.len(), 1, "the spawn area still loads");
+            let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
+            assert!(!guest.placed, "the placement waits for the last corner");
+            game.streaming.insert_remote(
+                &mut game.world,
+                horizon_client::chunk::Chunk::empty(65, 65),
+            );
             game.resume_pending_spawns();
             assert!(game.pending_spawns.is_empty());
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
@@ -657,8 +683,8 @@ mod server_spawn_tests {
                 !game.spawn_wait.is_empty(),
                 "the wait is still queued for the Overworld"
             );
-            for x in 61..=63 {
-                for z in 61..=63 {
+            for x in 59..=65 {
+                for z in 59..=65 {
                     game.streaming.insert_remote(
                         &mut game.world,
                         horizon_client::chunk::Chunk::empty(x, z),
@@ -669,6 +695,56 @@ mod server_spawn_tests {
             assert!(game.pending_spawns.is_empty());
             let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
             assert!(guest.placed, "the finished search places the guest");
+            assert_eq!(guest.position[0], 1000.5);
+            assert_eq!(guest.position[2], 1000.5);
+        });
+    }
+
+    /// `PrepareSpawnTask.Ready.spawn`'s wait covers a returning login too:
+    /// the saved place's 7x7 loads before the player is placed, corner
+    /// last.
+    #[test]
+    #[ignore = "daily"]
+    fn a_returning_guest_waits_for_its_spawn_area() {
+        with_guests(|game| {
+            let root = game.world_root.clone();
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |g| {
+                    g.placed = false;
+                    g.position = [1000.5, 64.0, 1000.5];
+                    g.dimension = crate::game::Dim::Overworld.id().into();
+                    horizon_client::lan::playerdata::save_now_disk(g, &root, true).unwrap();
+                })
+                .unwrap();
+            game.lan_guest_joined(13, &[], [1000.5, 64.0, 1000.5]);
+            assert_eq!(game.pending_spawns.len(), 1, "the spawn area loads first");
+            let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
+            assert!(!guest.placed, "the returning login waits");
+            for x in 59..=65 {
+                for z in 59..=65 {
+                    if (x, z) != (65, 65) {
+                        game.streaming.insert_remote(
+                            &mut game.world,
+                            horizon_client::chunk::Chunk::empty(x, z),
+                        );
+                    }
+                }
+            }
+            game.resume_pending_spawns();
+            assert_eq!(game.pending_spawns.len(), 1, "the last corner still loads");
+            let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
+            assert!(!guest.placed, "the placement waits for the last corner");
+            game.streaming.insert_remote(
+                &mut game.world,
+                horizon_client::chunk::Chunk::empty(65, 65),
+            );
+            game.resume_pending_spawns();
+            assert!(game.pending_spawns.is_empty());
+            let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
+            assert!(guest.placed, "the loaded area places the returning guest");
             assert_eq!(guest.position[0], 1000.5);
             assert_eq!(guest.position[2], 1000.5);
         });

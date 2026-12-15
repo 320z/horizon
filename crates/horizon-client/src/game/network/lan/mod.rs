@@ -3554,11 +3554,36 @@ impl Game<'_> {
             let feet = if self.dim == super::Dim::Overworld {
                 let mut state = None;
                 match self.server_player_spawn(spawn, &mut state) {
-                    Ok(feet) => feet,
+                    Ok(feet) => {
+                        // `PrepareSpawnTask` after the candidate: the 7x7
+                        // around the spawn chunk loads and its entities are
+                        // waited for before the placement.
+                        if let Some(chunk) = self.spawn_area_missing(feet) {
+                            self.spawn_wait.push((super::Dim::Overworld, chunk));
+                            self.pending_spawns.push((
+                                conn,
+                                state,
+                                entities.to_vec(),
+                                spawn,
+                                None,
+                                Some(feet),
+                                false,
+                            ));
+                            return;
+                        }
+                        feet
+                    }
                     Err(chunk) => {
                         self.spawn_wait.push((super::Dim::Overworld, chunk));
-                        self.pending_spawns
-                            .push((conn, state, entities.to_vec(), spawn, None));
+                        self.pending_spawns.push((
+                            conn,
+                            state,
+                            entities.to_vec(),
+                            spawn,
+                            None,
+                            None,
+                            false,
+                        ));
                         return;
                     }
                 }
@@ -3566,6 +3591,30 @@ impl Game<'_> {
                 spawn
             };
             if !self.place_new_guest_at(conn, feet) {
+                return;
+            }
+        } else if self.dim == super::Dim::Overworld {
+            // A returning login takes the same post-selection wait in
+            // `PrepareSpawnTask.Ready.spawn`, around its saved place.
+            let saved = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guest(conn))
+                .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
+                .map(|g| g.position);
+            if let Some(feet) = saved
+                && let Some(chunk) = self.spawn_area_missing(feet)
+            {
+                self.spawn_wait.push((super::Dim::Overworld, chunk));
+                self.pending_spawns.push((
+                    conn,
+                    None,
+                    entities.to_vec(),
+                    spawn,
+                    None,
+                    Some(feet),
+                    true,
+                ));
                 return;
             }
         }
@@ -3684,7 +3733,7 @@ impl Game<'_> {
             return;
         }
         let pending = std::mem::take(&mut self.pending_spawns);
-        for (conn, mut state, entities, spawn, renamed) in pending {
+        for (conn, mut state, entities, spawn, renamed, chosen, returning) in pending {
             let waiting = self.lan.as_ref().and_then(|host| host.hub.guest(conn)).is_some_and(|g| {
                 !g.disconnect_pending && !g.placed
             });
@@ -3693,26 +3742,41 @@ impl Game<'_> {
             }
             if self.dim != super::Dim::Overworld {
                 self.pending_spawns
-                    .push((conn, state, entities, spawn, renamed));
+                    .push((conn, state, entities, spawn, renamed, chosen, returning));
                 continue;
             }
-            match self.server_player_spawn(spawn, &mut state) {
-                Ok(feet) => {
-                    if self.place_new_guest_at(conn, feet) {
-                        self.finish_guest_joined(conn, &entities, spawn);
-                        // The join announcements the Joined arm held back
-                        // while this spawn waited, now the player is in.
-                        self.announce_guest_joined(conn, renamed);
-                        // With regions out, the player goes on to the region
-                        // that owns where they stand, as in the Joined arm.
-                        self.hand_joined_to_region(conn);
+            // A chosen place (a finished search, or a returning player's
+            // saved one) is held until its 7x7 is lit; only an unchosen
+            // search runs here.
+            let feet = match chosen {
+                Some(feet) => Some(feet),
+                None => match self.server_player_spawn(spawn, &mut state) {
+                    Ok(feet) => Some(feet),
+                    Err(chunk) => {
+                        self.spawn_wait.push((super::Dim::Overworld, chunk));
+                        self.pending_spawns
+                            .push((conn, state, entities, spawn, renamed, None, false));
+                        None
                     }
-                }
-                Err(chunk) => {
-                    self.spawn_wait.push((super::Dim::Overworld, chunk));
-                    self.pending_spawns
-                        .push((conn, state, entities, spawn, renamed));
-                }
+                },
+            };
+            let Some(feet) = feet else {
+                continue;
+            };
+            if let Some(chunk) = self.spawn_area_missing(feet) {
+                self.spawn_wait.push((super::Dim::Overworld, chunk));
+                self.pending_spawns
+                    .push((conn, state, entities, spawn, renamed, Some(feet), returning));
+                continue;
+            }
+            if returning || self.place_new_guest_at(conn, feet) {
+                self.finish_guest_joined(conn, &entities, spawn);
+                // The join announcements the Joined arm held back
+                // while this spawn waited, now the player is in.
+                self.announce_guest_joined(conn, renamed);
+                // With regions out, the player goes on to the region
+                // that owns where they stand, as in the Joined arm.
+                self.hand_joined_to_region(conn);
             }
         }
     }
@@ -5664,8 +5728,8 @@ mod tests {
                     heard.lock().unwrap().is_empty(),
                     "no login announcements while the spawn waits"
                 );
-                for x in 61..=63 {
-                    for z in 61..=63 {
+                for x in 59..=65 {
+                    for z in 59..=65 {
                         game.streaming.insert_remote(
                             &mut game.world,
                             horizon_client::chunk::Chunk::empty(x, z),

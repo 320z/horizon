@@ -1435,14 +1435,18 @@ struct Game<'a> {
     player_spawn: Option<horizon_client::world_spawn::PlayerSpawnFinder>,
     /// Joins waiting on a new player's spawn search
     /// (`ServerPlayer.adjustSpawnLocation`): connection, the finder held
-    /// between tries, the entity snapshot for their placement, and the
-    /// world spawn feet the search started from.
+    /// between tries, the entity snapshot for their placement, the world
+    /// spawn feet the search started from, the renamed-join note, the feet
+    /// once the search has chosen them (while the spawn area loads), and
+    /// whether the feet are a returning player's saved place.
     pending_spawns: Vec<(
         u32,
         Option<horizon_client::world_spawn::PlayerSpawnFinder>,
         Vec<horizon_client::lan::entity::EntityState>,
         [f64; 3],
         Option<String>,
+        Option<[f64; 3]>,
+        bool,
     )>,
     /// Chunks a spawn search waits for, by the level that must load them,
     /// kept loading beside that level's own (taken by its `update_world`;
