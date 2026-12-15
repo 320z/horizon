@@ -324,8 +324,9 @@ mod tests {
     /// A malformed `profession` field defaults to none through the
     /// `orElseGet` wrapper while the record still decodes: the zombie is
     /// finalized with profession none (its constructor draw is *not*
-    /// redrawn — seed 42 would redraw to 3). A malformed `level`, by
-    /// contrast, fails the whole record, so a finalized save redraws.
+    /// redrawn — seed 42 would redraw to 3). A malformed `level` likewise
+    /// takes its default 1 (the lenient optional field) and the record
+    /// still decodes, so the saved profession applies as written.
     #[test]
     fn a_malformed_profession_defaults_to_none_without_a_redraw() {
         let types = std::collections::HashMap::from([("minecraft:zombie_villager".into(), kind())]);
@@ -354,12 +355,14 @@ mod tests {
             Some(&Tag::Byte(1))
         );
 
-        let redrawn = load(
+        let level_defaulted = load(
             r#"{id:"minecraft:zombie_villager",Pos:[0.0d,64.0d,0.0d],
                 VillagerData:{type:"minecraft:taiga",profession:"minecraft:farmer",level:"two"},
                 VillagerDataFinalized:1b}"#,
         );
-        assert_eq!(redrawn.extra.profession.index(), Some(3));
+        assert_eq!(level_defaulted.extra.profession.id(), "minecraft:farmer");
+        assert_eq!(level_defaulted.extra.variant, 6);
+        assert_eq!(level_defaulted.extra.villager_level, 1);
     }
 
     #[test]
