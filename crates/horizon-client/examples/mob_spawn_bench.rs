@@ -117,7 +117,13 @@ fn main() {
         cx.finalize(&mut mob, Reason::Natural, None);
         checksum = checksum.wrapping_add(u64::from(mob.extra.variant));
         checksum = checksum.wrapping_add(mob.health.to_bits() as u64);
-        checksum = checksum.wrapping_add(mob.extra.equipment.iter().count() as u64);
+        checksum = checksum.wrapping_add(
+            mob.extra
+                .equipment
+                .iter()
+                .filter(|slot| slot.is_some())
+                .count() as u64,
+        );
         checksum = checksum.wrapping_add(
             mob.extra
                 .attributes
