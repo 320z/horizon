@@ -9,7 +9,7 @@
 //! production arms that copy a layer through `copy_nibble_layer`; the first
 //! combines both layers instead.
 //!
-//!     cargo run --profile fast -p horizon-client-lib --example chunk_install_bench --
+//!     cargo run --profile fast -p horizon-client-lib --bin chunk_install_bench --
 //!         [--seed N] [--chunks N] [--repeats N] [--small] [--json [out.json]]
 //!
 //! Verification is untimed and independent of the production nibble reader:
@@ -19,8 +19,37 @@
 //! first) and compared against them. A mismatch (or a decode error) exits
 //! nonzero. Timing repeats the decode only and reports median/MAD.
 extern crate horizon_client_lib as horizon_client;
+// Test builds of this bench exclude the included production file: its own
+// `#[cfg(test)]` tests need the full game harness (`with_client_game` &c.),
+// which the bench deliberately does not recreate, and attributing them to
+// this target would also claim daily rows this bench cannot run. The stub
+// below only keeps `cargo test --bin` compiling; the bench binary is the
+// supported way to run the measurement.
+#[cfg(not(test))]
 #[path = "chunk_install_bench_game.rs"]
 mod game;
+#[cfg(test)]
+#[allow(dead_code)]
+mod game {
+    pub struct BenchFormat;
+
+    impl BenchFormat {
+        pub fn new(
+            _dimension: &horizon_protocol::registry::DimensionType,
+            _biome_map: Vec<u16>,
+            _biome_bits: u8,
+        ) -> Self {
+            Self
+        }
+
+        pub fn decode(
+            &self,
+            _packet: &horizon_protocol::packets::play::LevelChunkWithLight,
+        ) -> Result<horizon_client::chunk::Chunk, String> {
+            Err("chunk_install_bench decode is not available in test builds".into())
+        }
+    }
+}
 
 use horizon_client::chunk::{Chunk, Light};
 use horizon_protocol::{
