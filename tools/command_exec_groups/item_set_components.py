@@ -61,5 +61,16 @@ def cases(cmd, setup):
         cmd(f'{selected}.components', expect_result=2),
         modify('{"minecraft:use_effects":{can_sprint:false}}'),
         cmd(f'{selected}.components', expect_result=1),
+        # PatchKey.CODEC refuses an unregistered type, set or removed, and
+        # the patch field itself is required; none of these change the stack.
+        modify('{"minecraft:map_color":255}', expect_result=None),
+        modify('{"!minecraft:map_color":{}}', expect_result=None),
+        cmd(f'/item modify {target} {{type:"minecraft:set_components"}}',
+            expect_result=None),
+        modify('{"minecraft:pot_decorations":["minecraft:brick"]}',
+               expect_result=None),
+        modify('{"!minecraft:custom_name":5}', expect_result=None),
+        modify('{"minecraft:use_remainder":5}', expect_result=None),
+        cmd(f'{selected}.components', expect_result=1),
         *setup('/clear @s'),
     ]
