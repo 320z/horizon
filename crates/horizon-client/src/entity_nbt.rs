@@ -4399,9 +4399,10 @@ pub fn offers_to_nbt(offers: &[crate::merchant::MerchantOffer]) -> Tag {
 /// `optionalFieldOf("Recipes", [])`: DFU's list decoder always partials the
 /// recipes that decoded, so one recipe without its required `buy`/`sell`
 /// is dropped and the surviving recipes (possibly none) are the offers —
-/// a present list never reads as null. An absent `Recipes` is the empty
-/// list; a non-list `Recipes` (or a non-compound offers tag) has no
-/// partial and reads as absent (null offers). The other fields are lenient
+/// a present list never reads as null. An absent or non-list `Recipes` is
+/// the field's default empty list (the lenient optional replaces the
+/// decode error); only a non-compound offers tag reads as absent (null
+/// offers). The other fields are lenient
 /// optionals in vanilla and keep their defaults when unreadable or absent,
 /// `buyB` included.
 pub fn offers_from_nbt(tag: &Tag) -> Option<Vec<crate::merchant::MerchantOffer>> {
@@ -4413,7 +4414,7 @@ pub fn offers_from_nbt(tag: &Tag) -> Option<Vec<crate::merchant::MerchantOffer>>
         return Some(Vec::new());
     };
     let Tag::List(recipes) = recipes else {
-        return None;
+        return Some(Vec::new());
     };
     Some(
         recipes

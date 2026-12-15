@@ -193,8 +193,8 @@ def corpus(wants):
     pos = '{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d]'
     data = lambda body: f'{pos},VillagerData:{body}}}'
     cooked = [
-        # level:"three" fails the record codec: the whole VillagerData is
-        # discarded (plains/none/1, not finalized).
+        # level:"three" is not a number: the level takes its default 1 and
+        # the record still decodes (taiga/farmer apply, finalized).
         data('{type:"minecraft:taiga",profession:"minecraft:farmer",level:"three"}'),
         # Absent level takes the codec default 1; its siblings still apply.
         data('{type:"minecraft:taiga",profession:"minecraft:farmer"}'),
@@ -226,7 +226,8 @@ def corpus(wants):
         # Every recipe bad: a present but empty offer list (saved as Offers:{}).
         pos + ',VillagerData:{type:"minecraft:plains",profession:"minecraft:farmer",level:1},'
         'Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:4}},{sell:{id:"minecraft:glass",count:3}}]}}',
-        # A non-list Recipes has no partial: null offers, no Offers key saved.
+        # A non-list Recipes takes the field default: empty offers, saved
+        # back as a present Offers key.
         pos + ',VillagerData:{type:"minecraft:plains",profession:"minecraft:farmer",level:2},Xp:7,'
         'Offers:{Recipes:"many"}}',
         # An absent Recipes is the empty list, not null offers.

@@ -48,19 +48,20 @@ fn identifier_field(data: &Tag, key: &str) -> Option<String> {
 }
 
 /// `VillagerData.CODEC` over a tag. The record fails as a whole only when
-/// the tag is not a compound or `level` (an `optionalAlwaysPresentFieldOf`
-/// INT: absent takes 1, present-but-not-a-number errors with no partial)
-/// does not decode; `type` and `profession` default per-field as above.
+/// the tag is not a compound. Every field defaults on its own: `type` and
+/// `profession` by their `orElseGet`, and `level` (an
+/// `optionalAlwaysPresentFieldOf` INT) by the optional-field decode, which
+/// replaces an absent or not-a-number level with 1 — never discarding its
+/// siblings. The numeric reading is DFU's: any numeric tag narrows by
+/// truncation, clamped below by the record constructor's max(1, level).
 pub fn decode_villager_data(data: &Tag) -> Option<DecodedVillagerData> {
     if !matches!(data, Tag::Compound(_)) {
         return None;
     }
     let type_id = identifier_field(data, "type");
     let profession_id = identifier_field(data, "profession");
-    let level = match data.get("level") {
-        None => 1,
-        Some(tag) => crate::save::number(Some(tag))?.clamp(1, i64::from(i32::MAX)) as i32,
-    };
+    let level = crate::save::number(data.get("level"))
+        .map_or(1, |n| n.clamp(1, i64::from(i32::MAX)) as i32);
     Some(DecodedVillagerData {
         type_id,
         profession_id,
