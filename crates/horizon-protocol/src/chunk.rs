@@ -63,14 +63,17 @@ pub fn storage_len(bits: u8, entries: usize) -> usize {
 /// SimpleBitStorage's longs for `values` at `bits` each, a long at a time.
 fn pack<T>(values: &[T], bits: u8, id: impl Fn(&T) -> u64) -> Vec<i64> {
     let per = 64 / bits as usize;
-    values
-        .chunks(per)
-        .map(|word| {
-            word.iter()
-                .enumerate()
-                .fold(0u64, |w, (k, v)| w | id(v) << (k * bits as usize)) as i64
-        })
-        .collect()
+    let mut data = Vec::with_capacity(values.len().div_ceil(per));
+    for word in values.chunks(per) {
+        let mut w = 0u64;
+        let mut shift = 0u32;
+        for v in word {
+            w |= id(v) << shift;
+            shift += u32::from(bits);
+        }
+        data.push(w as i64);
+    }
+    data
 }
 
 /// One PalettedContainer as sent.
@@ -147,6 +150,20 @@ impl Paletted {
             w.i64(l);
         }
     }
+    /// The bytes [`Self::write`] emits, so a writer can reserve them once.
+    pub fn wire_size(&self) -> usize {
+        let palette = if self.palette.is_empty() {
+            0
+        } else {
+            1 + usize::from(self.bits != 0) * crate::buf::varint_size(self.palette.len() as i32)
+                + self
+                    .palette
+                    .iter()
+                    .map(|&p| crate::buf::varint_size(p))
+                    .sum::<usize>()
+        };
+        1 + palette + self.data.len() * 8
+    }
     /// The registry id at entry `i` ((y * 16 + z) * 16 + x for blocks).
     pub fn get(&self, i: usize) -> i32 {
         if self.bits == 0 {
@@ -173,13 +190,15 @@ impl Paletted {
         if values.iter().any(|&v| v < 0) || max >= 1 << 20 {
             return Self::from_values_slow(values, strategy, global_bits);
         }
-        let mut palette: Vec<i32> = Vec::new();
-        let mut ids: Vec<u32> = Vec::with_capacity(values.len());
         INDEX.with_borrow_mut(|index| {
             if index.len() <= max as usize {
                 index.resize(max as usize + 1, u32::MAX);
             }
-            let (mut last, mut last_id) = (-1i32, 0u32);
+            // First pass: the palette, in first-seen order. The index table
+            // stays populated for the packing below, so no per-entry id
+            // vector is materialised.
+            let mut palette: Vec<i32> = Vec::new();
+            let mut last = -1i32;
             for &v in values {
                 if v != last {
                     let slot = &mut index[v as usize];
@@ -187,15 +206,54 @@ impl Paletted {
                         *slot = palette.len() as u32;
                         palette.push(v);
                     }
-                    (last, last_id) = (v, *slot);
+                    last = v;
                 }
-                ids.push(last_id);
             }
+            let needed = if palette.len() <= 1 {
+                0
+            } else {
+                (usize::BITS - (palette.len() - 1).leading_zeros()) as u8
+            };
+            let (has_palette, bits) = strategy.configuration(needed, global_bits);
+            let data = if bits == 0 {
+                Vec::new()
+            } else if has_palette {
+                let per = 64 / bits as usize;
+                let mut data = Vec::with_capacity(values.len().div_ceil(per));
+                let (mut last, mut last_id) = (-1i32, 0u64);
+                for word in values.chunks(per) {
+                    let mut w = 0u64;
+                    let mut shift = 0u32;
+                    for &v in word {
+                        if v != last {
+                            (last, last_id) = (v, u64::from(index[v as usize]));
+                        }
+                        w |= last_id << shift;
+                        shift += u32::from(bits);
+                    }
+                    data.push(w as i64);
+                }
+                data
+            } else {
+                pack(values, bits, |&v| v as u64)
+            };
             for &v in &palette {
                 index[v as usize] = u32::MAX;
             }
-        });
-        Self::from_palette(palette, &ids, strategy, global_bits)
+            if bits == 0 {
+                Self {
+                    bits: 0,
+                    palette: vec![palette.first().copied().unwrap_or(0)],
+                    data,
+                }
+            } else {
+                Self {
+                    bits,
+                    palette: if has_palette { palette } else { Vec::new() },
+                    data,
+                }
+            }
+        })
     }
 
     /// `from_values` from what it finds first: the distinct values in
@@ -292,6 +350,10 @@ impl Section {
         w.i16(self.fluids);
         self.states.write(w);
         self.biomes.write(w);
+    }
+    /// The bytes [`Self::write`] emits, so a writer can reserve them once.
+    pub fn wire_size(&self) -> usize {
+        4 + self.states.wire_size() + self.biomes.wire_size()
     }
 }
 
