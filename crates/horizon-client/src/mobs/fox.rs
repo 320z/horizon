@@ -2469,8 +2469,14 @@ mod seek_shelter_tests {
         if let crate::chunk::Light::Full(lit) = &mut section.light {
             // The shelter test reads at the fox's head block; light both
             // rows it can name from a fox standing at y 1.
-            lit[crate::chunk::index(1, 1, 0)] = 0xE0;
-            lit[crate::chunk::index(1, 2, 0)] = 0xE0;
+            let mut packed = [0u8; 4096];
+            for (i, v) in packed.iter_mut().enumerate() {
+                *v = lit.sky.get(i) << 4 | lit.block.get(i);
+            }
+            packed[crate::chunk::index(1, 1, 0)] = 0xE0;
+            packed[crate::chunk::index(1, 2, 0)] = 0xE0;
+            lit.sky = crate::chunk::NibbleRows::from_high(&packed);
+            lit.block = crate::chunk::NibbleRows::from_low(&packed);
         }
     }
 
