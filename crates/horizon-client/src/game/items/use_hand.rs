@@ -989,20 +989,24 @@ impl Game<'_> {
             // intangible, so it is CREATIVE_ONLY; the extra arrows of a
             // volley are forced infinite the same way. Only a tangible first
             // arrow is the player's to take.
+            let drawn = horizon_client::arrows::drawn_ammo_with_count(
+                &ammo,
+                if index == 0 && first_drawn {
+                    first_count
+                } else {
+                    1
+                },
+                intangible,
+            );
             if let Some(a) = arrow.arrow.as_mut() {
-                a.set_item(&horizon_client::arrows::drawn_ammo_with_count(
-                    &ammo,
-                    if index == 0 && first_drawn {
-                        first_count
-                    } else {
-                        1
-                    },
-                    intangible,
-                ));
+                a.set_item(&drawn);
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
                 a.fired_from_weapon = weapon.clone();
                 a.pierce = pierce;
             }
+            // AbstractArrow's pickup constructor: the ammo's CAN_BREAK
+            // component becomes the arrow's break predicate.
+            arrow.apply_can_break_from_stack(&drawn);
             // Flame: the arrow is spawned burning (EnchantmentHelper.onProjectileSpawned).
 
             // BowItem.shootProjectile: shootFromRotation(power * 3, inaccuracy 1).
