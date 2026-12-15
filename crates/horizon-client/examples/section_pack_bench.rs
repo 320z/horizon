@@ -118,6 +118,121 @@ fn make_blocks(pattern: usize, seed: u32) -> PalettedContainer {
     c
 }
 
+/// Words holding `ids` at `bits` each, zero padding (bench-local packing).
+fn pack_raw(bits: u8, ids: &[u32]) -> Vec<u64> {
+    let per = 64 / bits as usize;
+    ids.chunks(per)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .enumerate()
+                .fold(0u64, |w, (i, &id)| w | u64::from(id) << (i * bits as usize))
+        })
+        .collect()
+}
+
+/// Set every unused bit of every word. `mode`: 1 = full words only, final
+/// word left clean (the shape a last-word-only padding check misses);
+/// 2 = every word including the final tail.
+fn dirty_padding(words: &mut [u64], bits: u8, entries: usize, mode: u8) {
+    let per = 64 / bits as usize;
+    for (i, w) in words.iter_mut().enumerate() {
+        let count = per.min(entries - i * per);
+        if mode == 1 && count < per {
+            continue;
+        }
+        let used = count * bits as usize;
+        if used < 64 {
+            *w |= !0u64 << used;
+        }
+    }
+}
+
+/// Containers `from_values` cannot produce: duplicate palette values (two
+/// resident ids naming one value) and dirty padding bits in resident words.
+/// The oracle in `check` compares against the canonical form computed from
+/// the cell values alone, which is what the old unpack-and-repack path
+/// emitted for these shapes.
+fn extra_fixtures() -> Vec<(PalettedContainer, Strategy, &'static str)> {
+    let mut out: Vec<(PalettedContainer, Strategy, &'static str)> = Vec::new();
+    let mut add = |strategy: Strategy,
+                   palette: Vec<u32>,
+                   bits: u8,
+                   ids: &[u32],
+                   dirty: u8,
+                   label: &'static str| {
+        let mut words = pack_raw(bits, ids);
+        if dirty != 0 {
+            dirty_padding(&mut words, bits, strategy.entries(), dirty);
+        }
+        let container = PalettedContainer::from_packed(strategy, palette, Some(&words))
+            .expect("extra fixture loads");
+        out.push((container, strategy, label));
+    };
+    let cyc = |n: u32, entries: usize| (0..entries).map(|i| (i as u32) % n).collect::<Vec<_>>();
+    add(BLOCKS, vec![7, 7], 4, &cyc(2, 4096), 0, "dup-values-blocks");
+    add(
+        BLOCKS,
+        vec![7, 7, 11, 11, 13],
+        4,
+        &cyc(5, 4096),
+        0,
+        "dup-values-blocks-5",
+    );
+    add(
+        BLOCKS,
+        vec![7, 11, 7],
+        4,
+        &cyc(2, 4096),
+        0,
+        "dup-unused-entry",
+    );
+    add(BIOMES, vec![3, 3], 1, &cyc(2, 64), 0, "dup-values-biomes");
+    // Duplicates past a 16-entry palette: ids 19 and 20 repeat the values
+    // of ids 0 and 1, so the canonical palette has 19 entries, not 21.
+    add(
+        BLOCKS,
+        (0..21).map(|k| (k % 19) * 10 + 5).collect(),
+        5,
+        &cyc(21, 4096),
+        0,
+        "dup-values-large",
+    );
+    add(
+        BLOCKS,
+        (0..17).map(|k| 100 + k).collect(),
+        5,
+        &cyc(17, 4096),
+        1,
+        "dirty-padding-5bit",
+    );
+    add(
+        BLOCKS,
+        (0..33).map(|k| 200 + k).collect(),
+        6,
+        &cyc(33, 4096),
+        2,
+        "dirty-padding-6bit",
+    );
+    add(
+        BLOCKS,
+        (0..65).map(|k| 300 + k).collect(),
+        7,
+        &cyc(65, 4096),
+        1,
+        "dirty-padding-7bit",
+    );
+    add(
+        BIOMES,
+        (0..5).map(|k| 10 + k).collect(),
+        3,
+        &cyc(5, 64),
+        2,
+        "dirty-padding-biome-3bit",
+    );
+    out
+}
+
 fn name(id: u32) -> Tag {
     Tag::String(format!("minecraft:bench_{id}").as_str().into())
 }
@@ -346,6 +461,11 @@ fn main() -> ExitCode {
     }
     for (n, c) in biomes.iter().enumerate() {
         check(c, BIOMES, &format!("biome {n}"), &mut hasher);
+    }
+    // Duplicate-value and dirty-padding shapes, oracle-checked but not timed:
+    // they pin pack()/pack_nbt to the old path's canonical output.
+    for (c, strategy, label) in extra_fixtures() {
+        check(&c, strategy, label, &mut hasher);
     }
     let output_hash = hasher.hex();
 
