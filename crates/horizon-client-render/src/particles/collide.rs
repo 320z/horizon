@@ -78,8 +78,7 @@ impl ParticleLevel<'_> {
                     continue;
                 }
                 let moved = bb.move_by(Vec3::new(result[0], result[1], result[2]));
-                result[axis as usize] =
-                    VoxelShape::collide_all(axis, moved, shapes.iter(), amount);
+                result[axis as usize] = VoxelShape::collide_all(axis, moved, shapes.iter(), amount);
             }
             Vec3::new(result[0], result[1], result[2])
         };

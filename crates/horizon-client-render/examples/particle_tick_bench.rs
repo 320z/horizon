@@ -119,7 +119,11 @@ fn emitters() -> Vec<Emitter> {
     vec![
         // Block crumbs rain onto the floor and the stair steps.
         Emitter {
-            options: ParticleOptions::block(ParticleType::Block, "particle/stone".to_owned(), 0x808080),
+            options: ParticleOptions::block(
+                ParticleType::Block,
+                "particle/stone".to_owned(),
+                0x808080,
+            ),
             per_tick: 40,
             centre: [0.5, 72.5, 0.5],
             spread: [10.0, 1.5, 10.0],
@@ -138,13 +142,37 @@ fn emitters() -> Vec<Emitter> {
             speed: 0.05,
         },
         // Smoke rises from the floor toward the ceiling slab.
-        simple(ParticleType::Smoke, 16, [-6.5, 65.5, 6.5], [4.0, 0.5, 4.0], 0.05),
+        simple(
+            ParticleType::Smoke,
+            16,
+            [-6.5, 65.5, 6.5],
+            [4.0, 0.5, 4.0],
+            0.05,
+        ),
         // Crits fly sideways into the east wall.
-        simple(ParticleType::Crit, 12, [4.5, 66.5, 0.5], [1.0, 2.0, 6.0], 0.35),
+        simple(
+            ParticleType::Crit,
+            12,
+            [4.5, 66.5, 0.5],
+            [1.0, 2.0, 6.0],
+            0.35,
+        ),
         // Poofs burst toward the north wall.
-        simple(ParticleType::Poof, 12, [0.5, 66.5, -4.5], [6.0, 2.0, 1.0], 0.35),
+        simple(
+            ParticleType::Poof,
+            12,
+            [0.5, 66.5, -4.5],
+            [6.0, 2.0, 1.0],
+            0.35,
+        ),
         // Splashes arc and land on the floor.
-        simple(ParticleType::Splash, 8, [6.5, 67.5, 6.5], [3.0, 1.0, 3.0], 0.2),
+        simple(
+            ParticleType::Splash,
+            8,
+            [6.5, 67.5, 6.5],
+            [3.0, 1.0, 3.0],
+            0.2,
+        ),
         // Dust skitters low over the floor.
         Emitter {
             options: ParticleOptions::dust([0.9, 0.3, 0.2], 1.0),
