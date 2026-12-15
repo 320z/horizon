@@ -1792,13 +1792,17 @@ fn bool_field(map: &mut horizon_core::nbt::Compound, name: &str, default: Option
         map.insert(JavaString::from(name), Tag::Byte(i8::from(b)));
     }
 }
-/// A sound field equal to the codec's default holder saves nothing.
+/// A sound field equal to the codec's default holder saves nothing; any
+/// other sound reference saves namespaced, as `Identifier.CODEC` writes it.
 fn sound_field(map: &mut horizon_core::nbt::Compound, name: &str, default_id: &str) {
     let Some(Tag::String(id)) = map.get(&JavaString::from(name)).cloned() else {
         return;
     };
-    if horizon_world::datafix::dynamic::namespaced(&id.to_string_lossy()) == default_id {
+    let named = horizon_world::datafix::dynamic::namespaced(&id.to_string_lossy());
+    if named == default_id {
         map.remove(&JavaString::from(name));
+    } else {
+        map.insert(JavaString::from(name), Tag::String(named.as_str().into()));
     }
 }
 /// `HolderSetCodec`: a tag reference or a single reference is the bare
@@ -1842,6 +1846,7 @@ fn canon_mob_effect(value: &Tag) -> Tag {
         return value.clone();
     };
     let mut map = map.clone();
+    name_field(&mut map, "id");
     if let Some(v) = map
         .get(&JavaString::from("amplifier"))
         .cloned()
@@ -1902,6 +1907,7 @@ fn canon_consume_effect(value: &Tag) -> Tag {
         };
         map.insert(JavaString::from("effects"), effects);
     }
+    name_field(&mut map, "sound");
     float_field(&mut map, "probability", Some(1.0));
     Tag::Compound(map)
 }
@@ -1926,8 +1932,16 @@ fn canon_template(value: &Tag) -> Tag {
     }
     name_field(&mut map, "id");
     if let Some(Tag::Compound(components)) = map.get(&JavaString::from("components")).cloned() {
-        let saved = canonical_saved_components(components);
-        map.insert(JavaString::from("components"), saved);
+        // `ItemStackTemplate`'s components default to the empty patch,
+        // which saves nothing.
+        match canonical_saved_components(components) {
+            Tag::Compound(patch) if patch.is_empty() => {
+                map.remove(&JavaString::from("components"));
+            }
+            saved => {
+                map.insert(JavaString::from("components"), saved);
+            }
+        }
     }
     Tag::Compound(map)
 }
@@ -1945,7 +1959,7 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
             crate::properties::component_float(value)
                 .map_or_else(|| value.clone(), |f| Tag::Float(f.to_bits()))
         }
-        "minecraft:map_color" | "minecraft:ominous_bottle_amplifier" => {
+        "minecraft:ominous_bottle_amplifier" => {
             crate::properties::component_int(value)
                 .map_or_else(|| value.clone(), Tag::Int)
         }
@@ -1981,6 +1995,23 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
             _ => value.clone(),
         },
         "minecraft:use_remainder" => canon_template(value),
+        "minecraft:suspicious_stew_effects" => match value {
+            Tag::List(entries) => Tag::List(
+                entries
+                    .iter()
+                    .map(|entry| {
+                        let Tag::Compound(map) = entry else {
+                            return entry.clone();
+                        };
+                        let mut map = map.clone();
+                        name_field(&mut map, "id");
+                        int_field(&mut map, "duration", Some(160));
+                        Tag::Compound(map)
+                    })
+                    .collect(),
+            ),
+            _ => value.clone(),
+        },
         _ => {
             let Tag::Compound(map) = value else {
                 return value.clone();
@@ -2034,9 +2065,24 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                 }
                 "minecraft:death_protection" => {
                     canon_consume_effects(&mut map, "death_effects");
+                    if matches!(map.get(&JavaString::from("death_effects")), Some(Tag::List(e)) if e.is_empty())
+                    {
+                        map.remove(&JavaString::from("death_effects"));
+                    }
                 }
                 "minecraft:tooltip_display" => {
                     bool_field(&mut map, "hide_tooltip", Some(false));
+                    if let Some(Tag::List(hidden)) =
+                        map.get_mut(&JavaString::from("hidden_components"))
+                    {
+                        for entry in hidden.iter_mut() {
+                            if let Tag::String(id) = entry {
+                                let named =
+                                    horizon_world::datafix::dynamic::namespaced(&id.to_string_lossy());
+                                *id = named.as_str().into();
+                            }
+                        }
+                    }
                     if matches!(map.get(&JavaString::from("hidden_components")), Some(Tag::List(c)) if c.is_empty()) {
                         map.remove(&JavaString::from("hidden_components"));
                     }
@@ -2065,6 +2111,8 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     }
                     float_field(&mut map, "forward_movement", Some(0.0));
                     float_field(&mut map, "damage_multiplier", Some(1.0));
+                    name_field(&mut map, "sound");
+                    name_field(&mut map, "hit_sound");
                 }
                 "minecraft:attack_range" => {
                     float_field(&mut map, "min_reach", Some(0.0));
@@ -2078,6 +2126,8 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     float_field(&mut map, "block_delay_seconds", Some(0.0));
                     float_field(&mut map, "disable_cooldown_scale", Some(1.0));
                     holder_field(&mut map, "bypassed_by");
+                    name_field(&mut map, "block_sound");
+                    name_field(&mut map, "disabled_sound");
                     if let Some(Tag::List(reductions)) = map.get_mut(&JavaString::from("damage_reductions")) {
                         for reduction in reductions.iter_mut() {
                             if let Tag::Compound(reduction) = reduction {
@@ -2127,8 +2177,13 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     int_field(&mut map, "duration", Some(6));
                 }
                 "minecraft:potion_contents" => {
+                    name_field(&mut map, "potion");
                     int_field(&mut map, "custom_color", None);
                     canon_list(&mut map, "custom_effects", canon_mob_effect);
+                    if matches!(map.get(&JavaString::from("custom_effects")), Some(Tag::List(e)) if e.is_empty())
+                    {
+                        map.remove(&JavaString::from("custom_effects"));
+                    }
                 }
                 "minecraft:writable_book_content" => {
                     if matches!(map.get(&JavaString::from("pages")), Some(Tag::List(p)) if p.is_empty()) {
@@ -2307,6 +2362,12 @@ fn normalize_saved_stack(stack: &mut ItemStack) {
     };
     data.wire = Wire::default();
     data.map_post_processing = None;
+    if let Some(potion) = &mut data.potion {
+        *potion = Arc::from(horizon_world::datafix::dynamic::namespaced(potion).as_str());
+    }
+    for (id, _) in &mut data.stew_effects {
+        *id = Arc::from(horizon_world::datafix::dynamic::namespaced(id).as_str());
+    }
     data.custom_name = data.custom_name.take().map(collapsed_text);
     for (id, _) in data
         .enchantments
@@ -4428,6 +4489,54 @@ mod tests {
             )),
             Some(parse(
                 r#"{"minecraft:potion_contents":{custom_effects:[{id:"minecraft:speed",amplifier:1b,duration:200,show_icon:1b}]},"minecraft:container_loot":{loot_table:"minecraft:chests/simple_dungeon"},"minecraft:tooltip_display":{},"minecraft:writable_book_content":{}}"#
+            ))
+        );
+    }
+
+    /// Empty lists that are a codec's default save nothing (`death_effects`,
+    /// `custom_effects`), a template's empty components save nothing, and
+    /// bare holder references (a mob effect id, a potion id, a sound) save
+    /// namespaced.
+    #[test]
+    fn saved_components_omit_empty_default_lists_and_namespace_bare_ids() {
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let components = |patch: &str| {
+            let tag = Tag::compound([
+                ("id", Tag::String("minecraft:stone".into())),
+                ("count", Tag::Int(1)),
+                ("components", parse(patch)),
+            ]);
+            let stack = crate::item_nbt::item_from_nbt(&tag).unwrap();
+            crate::item_nbt::item_to_nbt(&stack)
+                .get("components")
+                .cloned()
+        };
+        assert_eq!(
+            components(r#"{"minecraft:death_protection":{death_effects:[]}}"#),
+            Some(parse(r#"{"minecraft:death_protection":{}}"#))
+        );
+        assert_eq!(
+            components(
+                r#"{"minecraft:potion_contents":{potion:"swiftness",custom_effects:[{id:"speed",duration:5}]}}"#
+            ),
+            Some(parse(
+                r#"{"minecraft:potion_contents":{potion:"minecraft:swiftness",custom_effects:[{id:"minecraft:speed",duration:5,show_icon:1b}]}}"#
+            ))
+        );
+        assert_eq!(
+            components(r#"{"minecraft:potion_contents":{custom_effects:[]}}"#),
+            Some(parse(r#"{"minecraft:potion_contents":{}}"#))
+        );
+        assert_eq!(
+            components(r#"{"minecraft:use_remainder":{id:"bowl",components:{}}}"#),
+            Some(parse(
+                r#"{"minecraft:use_remainder":{id:"minecraft:bowl"}}"#
+            ))
+        );
+        assert_eq!(
+            components(r#"{"minecraft:kinetic_weapon":{sound:"entity.generic.eat"}}"#),
+            Some(parse(
+                r#"{"minecraft:kinetic_weapon":{sound:"minecraft:entity.generic.eat"}}"#
             ))
         );
     }
