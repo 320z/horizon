@@ -226,6 +226,17 @@ fn encoding_fixture() -> horizon_client::Result<(BlockRegistry, Biomes)> {
     Ok((registry, result?))
 }
 
+/// Entities a snapshot batch serializes: modelled block entities plus the
+/// unmodelled ones retained in `saved` (the fixture's per-chunk gateway),
+/// which `encode` writes out too. This is the one counting definition for
+/// both the split phases and the CSV-mode JSON counts.
+fn snapshot_entities(chunks: &[Chunk]) -> usize {
+    chunks
+        .iter()
+        .map(|c| c.block_entities.len() + c.saved.as_ref().map_or(0, |e| e.block_entities.len()))
+        .sum()
+}
+
 fn serialize(chunks: &[Chunk], registry: &BlockRegistry, biomes: &Biomes) -> Vec<Vec<u8>> {
     chunks
         .iter()
@@ -484,12 +495,7 @@ fn main() -> horizon_client::Result<()> {
         let output_hash = combined.hex();
         let rounds = rounds_opt.unwrap_or(if small { 1 } else { SPLIT_ROUNDS });
         let snapshots = save::chunks_with_block_entities(&chunks, &entities, &names);
-        let total_entities: usize = snapshots
-            .iter()
-            .map(|c| {
-                c.block_entities.len() + c.saved.as_ref().map_or(0, |e| e.block_entities.len())
-            })
-            .sum();
+        let total_entities = snapshot_entities(&snapshots);
         let encode_samples =
             samples_us(&snapshots, |c| save::encode(c, &registry, &biomes), rounds);
         let encoded: Vec<_> = snapshots
@@ -589,7 +595,6 @@ fn main() -> horizon_client::Result<()> {
         hash_pairs.push(checked_hashes(
             &chunks, &entities, &names, &registry, &biomes, seed,
         )?);
-        top_entities = entities.len();
         for count in &counts {
             let count = *count;
             let batch = &chunks[..count];
@@ -605,8 +610,10 @@ fn main() -> horizon_client::Result<()> {
                 "exact NBT bytes: {name}/{count}"
             );
             let bytes: usize = encoded.iter().map(Vec::len).sum();
+            let batch_entities = snapshot_entities(&after);
             if count == chunk_count {
                 top_bytes = bytes;
+                top_entities = batch_entities;
             }
             for encode in [false, true] {
                 if encode && !include_nbt {
@@ -641,7 +648,7 @@ fn main() -> horizon_client::Result<()> {
                                 .map(|us| us * 1000.0 / count as f64)
                                 .collect(),
                             chunks: count,
-                            entities: count * density,
+                            entities: batch_entities,
                         });
                     }
                 }
