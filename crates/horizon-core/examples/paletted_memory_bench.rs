@@ -183,11 +183,27 @@ const EXPECTED: &[(&str, u64, u64)] = &[
     ("set256full", 2733426886932447269, 11998930340818324517),
     ("from_values40", 5914843120056092453, 8976294674877738384),
     ("from_values200", 16057574532641267493, 9261883972772236289),
-    ("from_values300global", 8651982066888907301, 9407818187412529326),
-    ("from_wire200exact", 16057574532641267493, 9261883972772236289),
-    ("from_wire200push", 16057574532641267493, 9261883972772236289),
+    (
+        "from_values300global",
+        8651982066888907301,
+        9407818187412529326,
+    ),
+    (
+        "from_wire200exact",
+        16057574532641267493,
+        9261883972772236289,
+    ),
+    (
+        "from_wire200push",
+        16057574532641267493,
+        9261883972772236289,
+    ),
     ("biome_set5", 13465687432103734053, 12480385492806562614),
-    ("biome_from_values5", 2343243663281421861, 13702078118246191542),
+    (
+        "biome_from_values5",
+        2343243663281421861,
+        13702078118246191542,
+    ),
     ("pack200", 16057574532641267493, 9261883972772236289),
 ];
 
@@ -201,7 +217,11 @@ fn main() {
             "--json" => json = true,
             "--small" => scale = 16,
             "--scale" => {
-                scale = it.next().expect("--scale needs N").parse().expect("--scale N");
+                scale = it
+                    .next()
+                    .expect("--scale needs N")
+                    .parse()
+                    .expect("--scale N");
             }
             "--help" | "-h" => {
                 println!("Usage: paletted_memory_bench [--json] [--small] [--scale N]");
@@ -248,30 +268,59 @@ fn main() {
     phases.push(run_phase("from_values40", 40, scale, &mut retained, || {
         PalettedContainer::from_values(BLOCKS, &t40)
     }));
-    phases.push(run_phase("from_values200", 200, scale, &mut retained, || {
-        PalettedContainer::from_values(BLOCKS, &t200)
-    }));
-    phases.push(run_phase("from_values300global", 300, scale, &mut retained, || {
-        PalettedContainer::from_values(BLOCKS, &t300)
-    }));
-    phases.push(run_phase("from_wire200exact", 200, scale, &mut retained, || {
-        PalettedContainer::from_wire(BLOCKS, wire200.0, wire200_palette.clone(), wire200_words.clone())
+    phases.push(run_phase(
+        "from_values200",
+        200,
+        scale,
+        &mut retained,
+        || PalettedContainer::from_values(BLOCKS, &t200),
+    ));
+    phases.push(run_phase(
+        "from_values300global",
+        300,
+        scale,
+        &mut retained,
+        || PalettedContainer::from_values(BLOCKS, &t300),
+    ));
+    phases.push(run_phase(
+        "from_wire200exact",
+        200,
+        scale,
+        &mut retained,
+        || {
+            PalettedContainer::from_wire(
+                BLOCKS,
+                wire200.0,
+                wire200_palette.clone(),
+                wire200_words.clone(),
+            )
             .unwrap()
-    }));
-    phases.push(run_phase("from_wire200push", 200, scale, &mut retained, || {
-        // Caller that push-builds the palette (capacity doubles past len).
-        let mut palette: Vec<u32> = Vec::new();
-        for &p in &wire200_palette {
-            palette.push(p);
-        }
-        PalettedContainer::from_wire(BLOCKS, wire200.0, palette, wire200_words.clone()).unwrap()
-    }));
+        },
+    ));
+    phases.push(run_phase(
+        "from_wire200push",
+        200,
+        scale,
+        &mut retained,
+        || {
+            // Caller that push-builds the palette (capacity doubles past len).
+            let mut palette: Vec<u32> = Vec::new();
+            for &p in &wire200_palette {
+                palette.push(p);
+            }
+            PalettedContainer::from_wire(BLOCKS, wire200.0, palette, wire200_words.clone()).unwrap()
+        },
+    ));
     phases.push(run_phase("biome_set5", 5, scale, &mut retained, || {
         set_built(BIOMES, 5)
     }));
-    phases.push(run_phase("biome_from_values5", 5, scale, &mut retained, || {
-        PalettedContainer::from_values(BIOMES, &b5)
-    }));
+    phases.push(run_phase(
+        "biome_from_values5",
+        5,
+        scale,
+        &mut retained,
+        || PalettedContainer::from_values(BIOMES, &b5),
+    ));
 
     // pack() control phase: containers retained outside the window; measure
     // transient pack allocations and hash the Packed form.
@@ -322,7 +371,10 @@ fn main() {
         if let Some((_, eh, ev)) = EXPECTED.iter().find(|(n, _, _)| *n == p.name)
             && (*eh != p.hash || *ev != p.values_hash)
         {
-            eprintln!("HASH MISMATCH {}: got {}/{} want {}/{}", p.name, p.hash, p.values_hash, eh, ev);
+            eprintln!(
+                "HASH MISMATCH {}: got {}/{} want {}/{}",
+                p.name, p.hash, p.values_hash, eh, ev
+            );
             mismatch = true;
         }
     }
@@ -348,8 +400,16 @@ fn main() {
         for p in &phases {
             println!(
                 "{:22} distinct={:3} allocs={:7} reallocs={:6} alloc_bytes={:9} peak_live_delta={:9} live_after_delta={:9} heap_bytes_sum={:9} hash={} values_hash={}",
-                p.name, p.distinct, p.alloc_calls, p.realloc_calls, p.alloc_bytes,
-                p.peak_live_delta, p.live_after_delta, p.heap_bytes_sum, p.hash, p.values_hash
+                p.name,
+                p.distinct,
+                p.alloc_calls,
+                p.realloc_calls,
+                p.alloc_bytes,
+                p.peak_live_delta,
+                p.live_after_delta,
+                p.heap_bytes_sum,
+                p.hash,
+                p.values_hash
             );
         }
     }
