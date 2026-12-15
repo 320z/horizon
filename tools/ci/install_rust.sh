@@ -73,7 +73,7 @@ if [ "${HOSTED:-false}" = true ] && [ -z "${HORIZON_NO_SCCACHE:-}" ] \
     fi
     rm -rf "$tmp"
   fi
-  if [ -x "$sccache_bin" ]; then
+  if [ -x "$sccache_bin" ] && "$sccache_bin" --version 2>/dev/null | grep -q "$sccache_version"; then
     {
       echo "RUSTC_WRAPPER=$(pwd)/tools/ci/compiler-cache.sh"
       echo "CARGO_INCREMENTAL=0"
@@ -81,16 +81,15 @@ if [ "${HOSTED:-false}" = true ] && [ -z "${HORIZON_NO_SCCACHE:-}" ] \
       if { [ -n "${SCCACHE_GHA_CACHE_URL:-}" ] || [ -n "${ACTIONS_RESULTS_URL:-}" ] || [ -n "${ACTIONS_CACHE_URL:-}" ]; } \
          && { [ -n "${SCCACHE_GHA_RUNTIME_TOKEN:-}" ] || [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; }; then
         echo "SCCACHE_GHA_ENABLED=on"
-        echo "SCCACHE_GHA_CACHE_TO=horizon-sccache-v1"
-        echo "SCCACHE_GHA_CACHE_FROM=horizon-sccache-v1"
+        echo "SCCACHE_GHA_VERSION=horizon-sccache-v1"
         case "${GITHUB_EVENT_NAME:-} ${GITHUB_REF:-}" in
           "push refs/heads/main" | "schedule refs/heads/main") ;;
           *) echo "SCCACHE_GHA_RW_MODE=READ_ONLY" ;;
         esac
-        echo "sccache: GitHub Actions cache backend for the rest of this job."
+        echo "sccache: GitHub Actions cache backend for the rest of this job." >&2
       else
         echo "SCCACHE_DIR=$HOME/.cache/sccache"
-        echo "sccache: local disk cache for the rest of this job (no shared cache token in this step)."
+        echo "sccache: local disk cache for the rest of this job (no shared cache token in this step)." >&2
       fi
     } >> "$GITHUB_ENV"
   fi
