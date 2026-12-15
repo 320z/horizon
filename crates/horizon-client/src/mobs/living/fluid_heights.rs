@@ -78,12 +78,12 @@ impl MobWorld<'_> {
             .world
             .may_hold(cells.0, cells.1, |s| self.facts.get(s).fluid != Fluid::None)
         {
-            return (out, (CurrentAccumulator::default(), CurrentAccumulator::default()));
+            return (
+                out,
+                (CurrentAccumulator::default(), CurrentAccumulator::default()),
+            );
         }
-        let mut currents = (
-            CurrentAccumulator::default(),
-            CurrentAccumulator::default(),
-        );
+        let mut currents = (CurrentAccumulator::default(), CurrentAccumulator::default());
         let mut scene = FlowScene(self);
         for x in lo.x.floor_i32()..=(hi.x.ceil_i32() - 1) {
             for y in lo.y.floor_i32()..=(hi.y.ceil_i32() - 1) {
@@ -278,16 +278,7 @@ mod tests {
                 for z in 19..=21 {
                     world.set(x, 3, z, stone).unwrap();
                     world
-                        .set(
-                            x,
-                            4,
-                            z,
-                            if x == 21 && z == 20 {
-                                flowing
-                            } else {
-                                water
-                            },
-                        )
+                        .set(x, 4, z, if x == 21 && z == 20 { flowing } else { water })
                         .unwrap();
                 }
             }
@@ -304,14 +295,19 @@ mod tests {
                     w.pushed_by_currents(m.bounds(), Vec3::ZERO),
                 )
             };
-            seen = Some([pair(Vec3::new(20.5, 4.0, 20.5)), pair(Vec3::new(20.5, 10.0, 20.5))]);
+            seen = Some([
+                pair(Vec3::new(20.5, 4.0, 20.5)),
+                pair(Vec3::new(20.5, 10.0, 20.5)),
+            ]);
         });
         if !ran {
             eprintln!("Prepared mob data unavailable; the mob fluid checks did not run");
             return;
         }
-        let [(wet_in, fused, rescanned), (dry_in, fused_dry, rescanned_dry)] =
-            seen.expect("the world ran");
+        let [
+            (wet_in, fused, rescanned),
+            (dry_in, fused_dry, rescanned_dry),
+        ] = seen.expect("the world ran");
         assert!(wet_in);
         assert_eq!(fused, rescanned);
         assert_ne!(fused.x, 0.0, "the flowing neighbour pushes the mob");
