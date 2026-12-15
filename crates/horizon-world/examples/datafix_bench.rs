@@ -54,17 +54,15 @@ fn chest_old(with_items: bool) -> Tag {
         ("y", Tag::Int(64)),
         ("z", Tag::Int(4)),
     ]);
-    if with_items {
-        if let Tag::Compound(map) = &mut c {
-            map.insert(
-                "Items".into(),
-                items(vec![
-                    old_stack("minecraft:diamond_sword", 1),
-                    old_stack("minecraft:apple", 7),
-                    old_stack("minecraft:stone", 64),
-                ]),
-            );
-        }
+    if with_items && let Tag::Compound(map) = &mut c {
+        map.insert(
+            "Items".into(),
+            items(vec![
+                old_stack("minecraft:diamond_sword", 1),
+                old_stack("minecraft:apple", 7),
+                old_stack("minecraft:stone", 64),
+            ]),
+        );
     }
     c
 }
@@ -73,7 +71,10 @@ fn villager_old() -> Tag {
         ("id", s("minecraft:villager")),
         (
             "Pos",
-            Tag::List(vec![Tag::Double(0.5f64.to_bits()), Tag::Double(64.0f64.to_bits())]),
+            Tag::List(vec![
+                Tag::Double(0.5f64.to_bits()),
+                Tag::Double(64.0f64.to_bits()),
+            ]),
         ),
         ("Profession", Tag::Int(1)),
         ("Career", Tag::Int(2)),
@@ -107,7 +108,10 @@ fn pig_old() -> Tag {
         ("id", s("minecraft:pig")),
         (
             "Pos",
-            Tag::List(vec![Tag::Double(1.5f64.to_bits()), Tag::Double(64.0f64.to_bits())]),
+            Tag::List(vec![
+                Tag::Double(1.5f64.to_bits()),
+                Tag::Double(64.0f64.to_bits()),
+            ]),
         ),
         ("Health", Tag::Float(10.0f32.to_bits())),
     ])
@@ -151,9 +155,10 @@ fn modern_chunk(version: i32, variant: i32) -> Tag {
                 ),
                 (
                     "biomes",
-                    Tag::compound([
-                        ("palette", items(vec![s("minecraft:plains"), s("minecraft:forest")])),
-                    ]),
+                    Tag::compound([(
+                        "palette",
+                        items(vec![s("minecraft:plains"), s("minecraft:forest")]),
+                    )]),
                 ),
             ])
         })
@@ -189,10 +194,7 @@ fn level_chunk(version: i32, variant: i32, legacy_names: bool) -> Tag {
             } else {
                 Tag::compound([
                     ("Name", s(&format!("minecraft:{n}"))),
-                    (
-                        "Properties",
-                        Tag::compound([("variant", s("stone"))]),
-                    ),
+                    ("Properties", Tag::compound([("variant", s("stone"))])),
                 ])
             }
         })
@@ -225,10 +227,7 @@ fn level_chunk(version: i32, variant: i32, legacy_names: bool) -> Tag {
                 ("x", Tag::Int(3)),
                 ("y", Tag::Int(64)),
                 ("z", Tag::Int(4)),
-                (
-                    "Items",
-                    items(vec![old_stack("minecraft:apple", 2)]),
-                ),
+                ("Items", items(vec![old_stack("minecraft:apple", 2)])),
             ]),
         )
     } else {
@@ -369,7 +368,12 @@ fn main() {
         templates.push(Fixture::Chunk(level_chunk(-1, 5, true)));
     }
     if let Some(idx) = only {
-        templates = vec![templates.into_iter().nth(idx).expect("--only within fixtures")];
+        templates = vec![
+            templates
+                .into_iter()
+                .nth(idx)
+                .expect("--only within fixtures"),
+        ];
     }
     let template_count = templates.len();
 

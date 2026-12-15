@@ -297,6 +297,16 @@ pub fn as_byte_buffer(tag: Option<&Tag>) -> Option<Vec<u8>> {
         _ => None,
     }
 }
+/// `ChunkHeightAndBiomeFix.ceillog2` (`Math.ceil(Math.log(n) / Math.log(2))`,
+/// which is exact for every palette size).
+pub fn ceillog2(n: usize) -> u32 {
+    if n <= 1 {
+        0
+    } else {
+        usize::BITS - (n - 1).leading_zeros()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,15 +347,5 @@ mod tests {
                 );
             }
         }
-    }
-}
-
-/// `ChunkHeightAndBiomeFix.ceillog2` (`Math.ceil(Math.log(n) / Math.log(2))`,
-/// which is exact for every palette size).
-pub fn ceillog2(n: usize) -> u32 {
-    if n <= 1 {
-        0
-    } else {
-        usize::BITS - (n - 1).leading_zeros()
     }
 }
