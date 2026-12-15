@@ -213,8 +213,7 @@ const EXPECTED_HASH_DEFAULT: u64 = 0xea28_d6e0_8c25_54a5;
 const EXPECTED_HASH_SMALL: u64 = 0xe53e_ddce_22f7_fee5;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let small = args.iter().any(|a| a == "--small");
+    let small = std::env::args().any(|a| a == "--small");
     let scales: &[usize] = if small {
         &[100, 1_000, 5_000]
     } else {
