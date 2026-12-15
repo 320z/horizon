@@ -3181,7 +3181,7 @@ pub(super) struct RegionPart {
     pub(super) ominous_spawners: Vec<super::ominous_item_spawner::OminousItemSpawner>,
     pub(super) tnts: Vec<super::tnt::PrimedTnt>,
     pub(super) hoppers: FxHashMap<(i32, i32, i32), super::machines::HopperState>,
-    pub(super) jukebox_sounds: HashMap<(i32, i32, i32), u64>,
+    pub(super) jukebox_sounds: HashMap<(i32, i32, i32), super::jukebox::PlayingSong>,
     pub(super) lid_openers: HashMap<(i32, i32, i32), i32>,
     pub(super) knot_ids: HashMap<[i32; 3], u32>,
     pub(super) lectern_pulses: Vec<((i32, i32, i32), i32)>,
@@ -3718,7 +3718,7 @@ pub(super) mod tests {
     }
 
     /// A spare region game made as the server's thread makes them, for the abandonment tests below.
-    fn spare_game(game: &mut Game<'_>) -> Box<Game<'static>> {
+    pub(in crate::game) fn spare_game(game: &mut Game<'_>) -> Box<Game<'static>> {
         let res = game.static_resources();
         Box::new(
             super::super::integrated::server_game(
