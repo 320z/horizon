@@ -354,33 +354,42 @@ fn played_at(millis: i64) -> Option<SystemTime> {
 fn read(path: &Path) -> Option<World> {
     let folder = path.file_name()?.to_string_lossy().into_owned();
     // One walk of the world's own folder gives level.dat's change time, the
-    // icon's presence and the size: the entries' metadata is already read
-    // for the size, and a folder that cannot be walked at all falls back to
+    // icon's presence and the size — but eligibility comes first: only a
+    // folder with a level.dat pays for the recursive size, as before. The
+    // named files are asked about by path, following links as
+    // `fs::metadata` and `is_file` did (an entry's own metadata describes
+    // a link itself); a folder that cannot be walked at all falls back to
     // asking for level.dat by name, as before.
     let (changed, has_icon, world_size) = match fs::read_dir(path) {
         Ok(entries) => {
+            let entries: Vec<_> = entries.flatten().collect();
             let mut changed = None;
             let mut has_icon = false;
-            let mut total = 0u64;
-            for entry in entries.flatten() {
+            for entry in &entries {
                 let name = entry.file_name();
-                let is_level = name == "level.dat";
+                if name == "level.dat" {
+                    changed = fs::metadata(entry.path()).and_then(|m| m.modified()).ok();
+                } else if name == "icon.png" {
+                    has_icon = entry.path().is_file();
+                }
+            }
+            // No exact level.dat that resolves: ask by name, which also
+            // finds a case variant on a case-insensitive volume.
+            if changed.is_none() {
+                changed = fs::metadata(path.join("level.dat"))
+                    .and_then(|m| m.modified())
+                    .ok();
+                changed?;
+                if !has_icon {
+                    has_icon = path.join("icon.png").is_file();
+                }
+            }
+            let mut total = 0u64;
+            for entry in &entries {
                 match entry.file_type() {
-                    Ok(t) if t.is_dir() => {
-                        total += size(&entry.path());
-                        if is_level {
-                            changed = entry.metadata().and_then(|m| m.modified()).ok();
-                        }
-                    }
-                    _ => {
-                        let metadata = entry.metadata().ok();
-                        total += metadata.as_ref().map_or(0, |m| m.len());
-                        if is_level {
-                            changed = metadata.and_then(|m| m.modified().ok());
-                        } else if name == "icon.png" {
-                            has_icon = metadata.is_some_and(|m| m.is_file());
-                        }
-                    }
+                    Ok(t) if t.is_dir() => total += size(&entry.path()),
+                    Ok(_) => total += entry.metadata().map_or(0, |m| m.len()),
+                    Err(_) => {}
                 }
             }
             (changed?, has_icon, total)
