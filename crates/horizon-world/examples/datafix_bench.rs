@@ -184,30 +184,47 @@ fn modern_chunk(version: i32, variant: i32) -> Tag {
     ])
 }
 
-/// A pre-1.18 chunk: everything under `Level`, palettes named `Palette`.
+/// A pre-1.18 chunk: everything under `Level`. Before the flattening
+/// (`legacy_names`, DV 99/−1) a section is numeric — a `Blocks` byte array
+/// of block ids plus a `Data` nibble array of metadata, the shape
+/// `chunk_flatten` converts; from 1519 on it carries a `Palette` and
+/// long-packed `BlockStates` (the shape the 2832 fix reads).
 fn level_chunk(version: i32, variant: i32, legacy_names: bool) -> Tag {
-    let palette: Vec<Tag> = ["stone", "dirt", "grass"]
-        .iter()
-        .map(|n| {
-            if legacy_names {
-                Tag::compound([("Name", s(n))])
-            } else {
-                Tag::compound([
-                    ("Name", s(&format!("minecraft:{n}"))),
-                    ("Properties", Tag::compound([("variant", s("stone"))])),
-                ])
-            }
-        })
-        .collect();
     let sections: Vec<Tag> = (0..2)
         .map(|i| {
-            Tag::compound([
-                ("Y", Tag::Byte(i as i8)),
-                ("Palette", items(palette.clone())),
-                // Long-packed block data (256 longs at 4 bits), the shape the
-                // 2832 fix reads.
-                ("BlockStates", Tag::LongArray(vec![0; 256])),
-            ])
+            if legacy_names {
+                // 1.12 numeric ids: 1 stone, 2 grass, 3 dirt, 17 log; the
+                // `Data` nibble is the metadata (log axis), 0 elsewhere.
+                let mut blocks = vec![0u8; 4096];
+                let mut data = vec![0u8; 2048];
+                for (idx, block) in blocks.iter_mut().enumerate() {
+                    let id = [1u8, 2, 3, 17][(idx >> 10) % 4];
+                    *block = id;
+                    if id == 17 && idx % 2 == 0 {
+                        data[idx >> 1] |= 1;
+                    }
+                }
+                Tag::compound([
+                    ("Y", Tag::Byte(i as i8)),
+                    ("Blocks", Tag::ByteArray(blocks)),
+                    ("Data", Tag::ByteArray(data)),
+                ])
+            } else {
+                let palette: Vec<Tag> = ["stone", "dirt", "grass"]
+                    .iter()
+                    .map(|n| {
+                        Tag::compound([
+                            ("Name", s(&format!("minecraft:{n}"))),
+                            ("Properties", Tag::compound([("variant", s("stone"))])),
+                        ])
+                    })
+                    .collect();
+                Tag::compound([
+                    ("Y", Tag::Byte(i as i8)),
+                    ("Palette", items(palette)),
+                    ("BlockStates", Tag::LongArray(vec![0; 256])),
+                ])
+            }
         })
         .collect();
     let (sign, chest) = if legacy_names {
