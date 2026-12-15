@@ -322,7 +322,17 @@ fn mad_of(values: &[f64], median: f64) -> f64 {
 /// entities canonicalised within a chunk), so the hash is independent of
 /// generation/decoration completion order and thread count.
 fn hash_chunks(chunks: &[Option<ProtoChunk>]) -> Result<String, Error> {
-    let mut ordered: Vec<&ProtoChunk> = chunks.iter().flatten().collect();
+    if chunks.is_empty() {
+        return Err("cannot hash an empty chunk region".into());
+    }
+    let mut ordered: Vec<&ProtoChunk> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        ordered.push(
+            chunk
+                .as_ref()
+                .ok_or("cannot hash a region with a missing chunk")?,
+        );
+    }
     ordered.sort_by_key(|c| {
         let p = c.position();
         (p.x, p.z)
@@ -440,6 +450,12 @@ fn generate_region(
     decorate: bool,
     snapshot_path: Option<&Path>,
 ) -> Result<RegionRun, Error> {
+    if threads == 0 {
+        return Err("--threads must be at least 1".into());
+    }
+    if size < 1 {
+        return Err("--size must be at least 1".into());
+    }
     let (x0, z0) = (center.0 - size / 2, center.1 - size / 2);
     let count = (size * size) as usize;
     let next = AtomicUsize::new(0);
@@ -489,6 +505,10 @@ fn generate_region(
         .into_iter()
         .map(|slot| slot.into_inner().unwrap())
         .collect();
+    let missing = chunks.iter().filter(|chunk| chunk.is_none()).count();
+    if missing > 0 {
+        return Err(format!("generation left {missing} of {count} chunk(s) missing").into());
+    }
     let hash_proto = hash_chunks(&chunks)?;
     if let Some(path) = snapshot_path {
         snapshot(&chunks, path, "terrain")?;
@@ -666,6 +686,19 @@ fn main() -> Result<(), Error> {
         center = (0, 0);
         map = false;
         warmup = false;
+    }
+    if threads == 0 {
+        return Err("--threads must be at least 1".into());
+    }
+    if size < 1 {
+        return Err("--size must be at least 1".into());
+    }
+    if check_hash && decorate && size < 3 {
+        return Err(format!(
+            "--check-hash with decoration requires --size at least 3 (got {size}); \
+             pass --no-decorate to hash proto chunks only"
+        )
+        .into());
     }
     let start = Instant::now();
     let registry = registry(&resources)?;
