@@ -1239,10 +1239,18 @@ mod tests {
                         "missing async reply: {log_out:?}"
                     );
 
-                    // Invisibility invariants: online count, /list, online_player, IP bans, sleep counts unchanged.
+                    // Invisibility invariants: online count, /list, online_players_named, IP bans, sleep counts unchanged.
                     assert_eq!(game.lan.as_ref().unwrap().hub.online_count(), before_online);
                     assert_eq!(game.sleep_counts(), before_sleep);
-                    assert!(game.online_player("VirtualOp").is_none());
+                    assert!(
+                        game.lan
+                            .as_ref()
+                            .unwrap()
+                            .hub
+                            .online_players_named("VirtualOp")
+                            .next()
+                            .is_none()
+                    );
                     assert_eq!(game.ip_ban_players("127.0.0.1").len(), before_online);
                     let list_text = horizon_protocol::text::plain(
                         &game.lan.as_ref().unwrap().hub.list_reply(false),
