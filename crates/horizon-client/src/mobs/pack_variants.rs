@@ -463,8 +463,7 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
         .count();
     let reset = pooled.len() + new_names > MAX_INTERNED;
     drop(pooled);
-    if reset
-        && INTERN_RESETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_INTERN_RESETS
+    if reset && INTERN_RESETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_INTERN_RESETS
     {
         clear_interned();
     }
