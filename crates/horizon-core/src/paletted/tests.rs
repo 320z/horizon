@@ -273,6 +273,74 @@ fn duplicate_palette_values_are_not_the_saved_form() {
     assert_eq!(budget.used(), 0);
 }
 
+/// Words holding `ids` at `bits` each, zero padding.
+fn raw_words(bits: u8, ids: &[u32]) -> Vec<u64> {
+    let per = 64 / usize::from(bits);
+    ids.chunks(per)
+        .map(|chunk| {
+            chunk.iter().enumerate().fold(0u64, |word, (i, &id)| {
+                word | u64::from(id) << (i * usize::from(bits))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn pack_dedupes_duplicate_palette_values() {
+    // Two resident ids naming one value: the canonical saved palette keeps
+    // the value once, in first-use order, whatever ids the cells carried.
+    let alternating: Vec<u32> = (0..4096).map(|i| (i % 2) as u32).collect();
+    let dup = PalettedContainer::from_packed(BLOCKS, vec![7, 7], Some(&raw_words(4, &alternating)))
+        .expect("duplicate palette loads");
+    assert_eq!(
+        dup.pack(),
+        Packed {
+            palette: vec![7],
+            bits: 0,
+            data: None,
+        },
+        "every value is 7, so the saved form is a single entry with no data"
+    );
+    let cycling: Vec<u32> = (0..4096).map(|i| (i % 3) as u32).collect();
+    let dup = PalettedContainer::from_packed(BLOCKS, vec![7, 7, 11], Some(&raw_words(4, &cycling)))
+        .expect("duplicate palette loads");
+    let want_ids: Vec<u32> = cycling.iter().map(|&id| u32::from(id == 2)).collect();
+    assert_eq!(
+        dup.pack(),
+        Packed {
+            palette: vec![7, 11],
+            bits: 4,
+            data: Some(raw_words(4, &want_ids)),
+        }
+    );
+}
+
+#[test]
+fn pack_repacks_dirty_padding_instead_of_cloning_words() {
+    // 5-bit words hold 12 entries in 60 bits; the top 4 bits of every full
+    // word (and the tail of the last) are padding the saved form zeroes.
+    // A resident container carrying bits there must be re-packed, not cloned.
+    let ids: Vec<u32> = (0..4096).map(|i| (i % 17) as u32).collect();
+    let palette: Vec<u32> = (0..17).map(|k| 100 + k).collect();
+    let mut words = raw_words(5, &ids);
+    // Only full words are dirty; the last word is clean, so a check of the
+    // final word alone would still clone these words verbatim.
+    for word in &mut words[..341] {
+        *word |= 0xF000_0000_0000_0000;
+    }
+    let dirty = PalettedContainer::from_packed(BLOCKS, palette.clone(), Some(&words))
+        .expect("dirty padding loads");
+    assert_eq!(
+        dirty.pack(),
+        Packed {
+            palette,
+            bits: 5,
+            data: Some(raw_words(5, &ids)),
+        },
+        "padding bits are cleared, entries unchanged"
+    );
+}
+
 #[test]
 fn pack_nbt_matches_pack_across_cases_and_isolates_budgets() {
     let budget_a = Arc::new(SavedPaletteBudget::new(1 << 20));
@@ -447,6 +515,40 @@ fn grows_through_vanilla_widths() {
             _ => 7,
         };
         assert_eq!(b.bits(), want, "after {n} biomes");
+    }
+}
+#[test]
+fn get_reads_every_entry_at_every_specialised_width() {
+    // Every width `raw` decodes with a compile-time constant, list and global
+    // alike, checked against the plain values the container was built from.
+    let mut state = 0x243F_6A88_85A3_08D3;
+    for (strategy, distinct, want_bits) in [
+        (BIOMES, 2usize, 1u8),
+        (BIOMES, 3, 2),
+        (BIOMES, 5, 3),
+        (BLOCKS, 2, 4),
+        (BLOCKS, 17, 5),
+        (BLOCKS, 33, 6),
+        (BLOCKS, 65, 7),
+        (BLOCKS, 129, 8),
+        (Strategy::blocks(15), 300, 15),
+        (BLOCKS, 300, 16),
+    ] {
+        let values: Vec<u32> = (0..strategy.entries())
+            .map(|i| {
+                let slot = if i < distinct {
+                    i
+                } else {
+                    (rng(&mut state) as usize) % distinct
+                };
+                slot as u32 * 3 + 1
+            })
+            .collect();
+        let container = PalettedContainer::from_values(strategy, &values);
+        assert_eq!(container.bits(), want_bits, "{distinct} distinct values");
+        for (i, &want) in values.iter().enumerate() {
+            assert_eq!(container.get(i), want, "{want_bits} bits, entry {i}");
+        }
     }
 }
 #[test]
