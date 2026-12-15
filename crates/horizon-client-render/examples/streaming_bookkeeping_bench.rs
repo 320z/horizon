@@ -6,8 +6,8 @@
 //! behind, and section removals for edits — over columns and sections at a
 //! render-distance-like scale.
 //!
-//! Output is per-phase times (median over rounds) and a hash of every popped
-//! and spent key plus the final queue length: the hash must be identical on
+//! Output is per-phase times (median over rounds) and a hash of every popped,
+//! spent and removed key plus the final queue length: the hash must be identical on
 //! every round and every branch — an optimisation may change the cost, never
 //! the bookkeeping's outcome. `--small` shrinks the sequence for instruction
 //! counting (callgrind); `--json` prints a machine-readable summary.
@@ -73,6 +73,9 @@ fn scenario(frames: usize, radius: i32) -> Scenario {
     let mut centre = (0, 0);
     let mut frames_out = Vec::with_capacity(frames);
     let mut previous: Vec<(i32, i32, i32)> = Vec::new();
+    // Each past frame's arrival columns, so a removal event can name columns
+    // whose sections are actually queued (a successful removal, not a miss).
+    let mut history: Vec<Vec<(i32, i32)>> = Vec::with_capacity(frames);
     let mut cam_y = 4;
     for f in 0..frames {
         if f > 0 && f % 97 == 0 {
@@ -107,14 +110,17 @@ fn scenario(frames: usize, radius: i32) -> Scenario {
             arrivals.push((key, noise.next()));
         }
         previous = arrivals.iter().map(|(k, _)| *k).collect();
-        // Trailing-edge columns the centre has left, and edited sections.
+        history.push(arrivals.iter().map(|((x, _, z), _)| (*x, *z)).collect());
+        // Columns a couple of frames back still sit in the backlog (arrivals
+        // outrun the drain), so removing them takes queued sections out;
+        // edited sections are sampled around the centre as before.
         let mut gone_columns = FxHashSet::default();
-        if f % 13 == 12 {
-            for _ in 0..20 {
-                gone_columns.insert((
-                    centre.0 - radius - 1 - noise.below(3) as i32,
-                    centre.1 + noise.around(radius),
-                ));
+        if f % 13 == 12 && f >= 2 {
+            for column in &history[f - 2] {
+                if gone_columns.len() >= 24 {
+                    break;
+                }
+                gone_columns.insert(*column);
             }
         }
         let mut gone_keys = Vec::new();
@@ -150,12 +156,25 @@ struct Phases {
     remove_keys: f64,
 }
 
-fn run_once(s: &Scenario) -> (Phases, u64, usize, usize) {
+/// Fold every spent mesh's key and tag into the state hash, emptying `spent`.
+fn mix_spent(hash: &mut u64, spent: &mut Vec<((i32, i32, i32), SectionMesh)>) {
+    for ((x, y, z), mesh) in spent.drain(..) {
+        mix(
+            hash,
+            mesh.visibility ^ u64::from(y as u32),
+            x as u64,
+            z as u64,
+        );
+    }
+}
+
+fn run_once(s: &Scenario) -> (Phases, u64, usize, usize, usize) {
     let mut pending = PendingUploads::new();
     let mut times = Phases::default();
     let mut spent: Vec<((i32, i32, i32), SectionMesh)> = Vec::new();
     let mut hash = 0x243f_6a88_85a3_08d3u64;
     let mut popped_total = 0usize;
+    let mut removed_columns_total = 0usize;
     // A stale mesh handed in at the very start, spent at once.
     for frame in &s.frames {
         let (cx, cz) = frame.centre;
@@ -181,10 +200,8 @@ fn run_once(s: &Scenario) -> (Phases, u64, usize, usize) {
             &mut spent,
         );
         times.push += t.elapsed().as_secs_f64();
-        hash = hash.wrapping_add(spent.len() as u64);
-        for ((x, y, z), _) in spent.drain(..) {
-            mix(&mut hash, u64::from(y as u32), x as u64, z as u64);
-        }
+        // Outside the timer: the hash is the oracle, not the queue's work.
+        mix_spent(&mut hash, &mut spent);
 
         let t = Instant::now();
         let mut drained = 0;
@@ -215,15 +232,16 @@ fn run_once(s: &Scenario) -> (Phases, u64, usize, usize) {
             let t = Instant::now();
             pending.remove_columns(&frame.gone_columns, &mut spent);
             times.remove_columns += t.elapsed().as_secs_f64();
-            hash = hash.wrapping_add(spent.len() as u64);
-            spent.clear();
+            // Outside the timer, and the removed keys themselves are hashed:
+            // which sections a removal took out is part of the outcome.
+            removed_columns_total += spent.len();
+            mix_spent(&mut hash, &mut spent);
         }
         if !frame.gone_keys.is_empty() {
             let t = Instant::now();
             pending.remove_keys(frame.gone_keys.iter().copied(), &mut spent);
             times.remove_keys += t.elapsed().as_secs_f64();
-            hash = hash.wrapping_add(spent.len() as u64);
-            spent.clear();
+            mix_spent(&mut hash, &mut spent);
         }
     }
     let len = pending.len();
@@ -237,7 +255,7 @@ fn run_once(s: &Scenario) -> (Phases, u64, usize, usize) {
             key.1 as u64 ^ key.2 as u64,
         );
     }
-    (times, hash, len, popped_total)
+    (times, hash, len, popped_total, removed_columns_total)
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -271,15 +289,20 @@ fn main() {
     let mut keys = Vec::new();
     let mut totals = Vec::new();
     let mut hash = 0u64;
-    let (mut final_len, mut popped) = (0usize, 0usize);
+    let (mut final_len, mut popped, mut removed_columns) = (0usize, 0usize, 0usize);
     for round in 0..rounds {
         let started = Instant::now();
-        let (times, h, len, p) = run_once(&s);
+        let (times, h, len, p, removed) = run_once(&s);
         let total = started.elapsed().as_secs_f64();
         if round == 0 {
             hash = h;
             final_len = len;
             popped = p;
+            removed_columns = removed;
+            assert!(
+                removed_columns > 0,
+                "bench never exercised a successful column removal"
+            );
         } else {
             assert_eq!(h, hash, "bookkeeping hash differs between rounds");
         }
@@ -299,12 +322,12 @@ fn main() {
     let total_ms = ms(&totals);
     if json {
         println!(
-            "{{\"hash\":\"{hash:016x}\",\"frames\":{frames},\"rounds\":{rounds},\"radius\":{radius},\"pending_final\":{final_len},\"popped\":{popped},\"push_batch_ms\":{:.3},\"drain_peek_pop_ms\":{:.3},\"remove_columns_ms\":{:.3},\"remove_keys_ms\":{:.3},\"total_ms\":{total_ms:.3}}}",
+            "{{\"hash\":\"{hash:016x}\",\"frames\":{frames},\"rounds\":{rounds},\"radius\":{radius},\"pending_final\":{final_len},\"popped\":{popped},\"removed_columns\":{removed_columns},\"push_batch_ms\":{:.3},\"drain_peek_pop_ms\":{:.3},\"remove_columns_ms\":{:.3},\"remove_keys_ms\":{:.3},\"total_ms\":{total_ms:.3}}}",
             phases[0].1, phases[1].1, phases[2].1, phases[3].1
         );
     } else {
         println!(
-            "streaming bookkeeping: frames={frames} rounds={rounds} radius={radius} pending_final={final_len} popped={popped}"
+            "streaming bookkeeping: frames={frames} rounds={rounds} radius={radius} pending_final={final_len} popped={popped} removed_columns={removed_columns}"
         );
         println!("state_hash={hash:016x}");
         for (name, value) in &phases {
