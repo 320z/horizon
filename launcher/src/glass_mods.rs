@@ -607,8 +607,7 @@ impl Launcher {
             if !confirming {
                 return None;
             }
-            let statuses =
-                installed::entries_dependency_status(&m.home(), &m.installed, m.java.is_some());
+            let statuses = m.dep_statuses();
             let idx = m
                 .installed
                 .iter()

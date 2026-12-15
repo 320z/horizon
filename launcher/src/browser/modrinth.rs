@@ -169,17 +169,14 @@ pub(super) fn parse_dependencies(list: &Value) -> Vec<Dependency> {
             Some("incompatible") => DependencyKind::Incompatible,
             _ => continue,
         };
-        let id = d["project_id"]
-            .as_str()
-            .or_else(|| d["version_id"].as_str())
-            .or_else(|| d["file_name"].as_str());
-        let Some(id) = id.filter(|s| !s.is_empty()) else {
+        // Without a project id there is no project to name or install: a version id or
+        // file name is opaque, and showing it as one would mislead.
+        let Some(id) = d["project_id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let version_req = d["version_id"]
-            .as_str()
-            .filter(|v| !v.is_empty() && *v != id)
-            .map(str::to_owned);
+        // Modrinth's `version_id` names one version by an opaque id, not a version
+        // requirement a player can read, so it is not shown as one.
+        let version_req = None;
         if !out
             .iter()
             .any(|existing: &Dependency| existing.id == id && existing.kind == kind)
@@ -532,6 +529,7 @@ mod search_page_tests {
             {"project_id": "modmenu", "version_id": "v1.2.3", "dependency_type": "optional"},
             {"project_id": "optifabric", "dependency_type": "incompatible"},
             {"project_id": "bundled-lib", "dependency_type": "embedded"},
+            {"version_id": "opaque-version-id", "dependency_type": "required"},
             {"project_id": "fabric-api", "dependency_type": "required"}
         ]));
         assert_eq!(
@@ -547,7 +545,7 @@ mod search_page_tests {
                     id: "modmenu".into(),
                     name: None,
                     kind: DependencyKind::Optional,
-                    version_req: Some("v1.2.3".into()),
+                    version_req: None,
                 },
                 Dependency {
                     id: "optifabric".into(),

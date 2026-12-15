@@ -310,6 +310,10 @@ impl From<Capabilities> for Vec<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Requirement {
     pub id: String,
+    /// The exact version named, with its file's hash. A mod or native mod's own
+    /// requirement instead carries the manifest's version requirement here
+    /// (empty for any version) and leaves `sha256` empty: it asks for a version
+    /// satisfying it, not one particular file.
     pub version: String,
     pub sha256: String,
 }
@@ -490,12 +494,27 @@ impl Index {
     fn check_requires(&self, p: &Project, v: &Version) -> Result<(), String> {
         let at = |e: String| format!("{} {}: {e}", p.id, v.version);
         for r in &v.requires {
-            if r.version.is_empty()
-                && r.sha256.is_empty()
-                && matches!(p.kind, Kind::Mod | Kind::NativeMod)
-            {
-                if self.project(&r.id).is_none() {
+            if r.sha256.is_empty() && matches!(p.kind, Kind::Mod | Kind::NativeMod) {
+                // A mod's own requirement: the named project must be in the index with a
+                // version it can use, and when `version` carries a version requirement
+                // (see `Requirement`), some version must satisfy it.
+                let Some(q) = self.project(&r.id).filter(|q| !q.versions.is_empty()) else {
                     return Err(at(format!("{}: not in the index", r.id)));
+                };
+                if !r.version.is_empty() {
+                    let req = semver::VersionReq::parse(&r.version).map_err(|_| {
+                        at(format!("{}: bad version requirement {:?}", r.id, r.version))
+                    })?;
+                    if req != semver::VersionReq::STAR
+                        && !q.versions.iter().any(|w| {
+                            semver::Version::parse(&w.version).is_ok_and(|ver| req.matches(&ver))
+                        })
+                    {
+                        return Err(at(format!(
+                            "needs {} {}, which no version in the index satisfies",
+                            r.id, r.version
+                        )));
+                    }
                 }
                 continue;
             }
@@ -907,15 +926,16 @@ impl Facts {
     }
 }
 
-/// Required (non-optional) dependencies from a mod's `horizon-mod.toml`, in sorted key order.
+/// Required (non-optional) dependencies from a mod's `horizon-mod.toml`, in sorted key order:
+/// each one's declared version requirement, unpinned (no file hash).
 pub(crate) fn manifest_requirements(manifest: &crate::manifest::Manifest) -> Vec<Requirement> {
     manifest
         .dependencies
         .iter()
         .filter(|(_, dep)| !dep.details().optional)
-        .map(|(id, _)| Requirement {
+        .map(|(id, dep)| Requirement {
             id: id.clone(),
-            version: String::new(),
+            version: dep.details().version.to_string(),
             sha256: String::new(),
         })
         .collect()

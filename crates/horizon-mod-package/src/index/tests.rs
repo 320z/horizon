@@ -248,6 +248,77 @@ fn a_modpack_whose_mod_was_left_out_is_left_out_too() {
 }
 
 #[test]
+fn manifest_requirements_keep_the_declared_version_requirement() {
+    let m = crate::Manifest::parse(
+        "id='user'\nname='User'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n\
+         [dependencies]\nlib='^1.0'\nfoo={version='*',optional=true}",
+    )
+    .unwrap();
+    let reqs = manifest_requirements(&m);
+    assert_eq!(reqs.len(), 1, "optional dependencies are not requirements");
+    assert_eq!(reqs[0].id, "lib");
+    assert!(reqs[0].sha256.is_empty(), "unpinned: no particular file");
+    let req = semver::VersionReq::parse(&reqs[0].version).unwrap();
+    assert!(req.matches(&semver::Version::parse("1.5.0").unwrap()));
+    assert!(!req.matches(&semver::Version::parse("2.0.0").unwrap()));
+}
+
+#[test]
+fn a_mods_unpinned_requirement_needs_a_satisfying_version_in_the_index() {
+    let mut index = sample();
+    index.projects[0].versions[0].requires = vec![Requirement {
+        id: "glow".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    let kept = reread(&index);
+    assert!(
+        kept.project("coords_hud").is_some(),
+        "glow 1.0.0 satisfies ^1"
+    );
+    kept.check().unwrap();
+
+    index.projects[0].versions[0].requires[0].version = "^9".into();
+    let gone = reread(&index);
+    assert!(gone.project("coords_hud").is_none());
+    assert!(
+        gone.left_out
+            .iter()
+            .any(|l| l.id == "coords_hud"
+                && l.reason.contains("no version in the index satisfies")),
+        "{:?}",
+        gone.left_out
+    );
+    gone.check().unwrap();
+}
+
+#[test]
+fn a_mod_whose_unpinned_dependency_was_left_out_is_left_out_too() {
+    let mut index = sample();
+    index.projects[0].versions[0].requires = vec![Requirement {
+        id: "glow".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    index.projects[2].versions[0].file.url = "http://example.org/glow.hshader".into();
+    let index = reread(&index);
+    assert!(index.project("glow").is_none());
+    assert!(
+        index.project("coords_hud").is_none(),
+        "a version naming a left-out dependency goes too"
+    );
+    assert!(
+        index
+            .left_out
+            .iter()
+            .any(|l| l.id == "coords_hud" && l.reason.contains("not in the index")),
+        "{:?}",
+        index.left_out
+    );
+    index.check().unwrap();
+}
+
+#[test]
 fn an_id_listed_twice_leaves_out_both() {
     let mut index = sample();
     let twin = index.projects[2].clone();

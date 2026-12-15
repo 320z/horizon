@@ -559,8 +559,8 @@ fn project_of(index: &Index, p: &index::Project) -> Option<Project> {
     })
 }
 
-/// The dependencies of a Horizon registry project's newest version, resolved from the
-/// already-loaded index (never the network).
+/// The dependencies of the Horizon registry project version this launcher would install
+/// (see [`installable`]), resolved from the already-loaded index (never the network).
 pub fn project_dependencies(id: &str) -> Vec<Dependency> {
     let Some(index) = known_index() else {
         return Vec::new();
@@ -568,7 +568,7 @@ pub fn project_dependencies(id: &str) -> Vec<Dependency> {
     let Some(p) = index.project(id) else {
         return Vec::new();
     };
-    let Some(v) = p.versions.first() else {
+    let Some(v) = installable(&index, p).or_else(|| p.versions.first()) else {
         return Vec::new();
     };
     dependencies_of(&index, v)
@@ -989,6 +989,51 @@ impl<'a> InstallPlanner<'a> {
         }
     }
 
+    /// Whether `v` of `p` is one this launcher may install now: for this game, not taken
+    /// down, asking for no capability it doesn't know and (a shader pack) for a shader API
+    /// line the installed game serves (as [`newest`] picks).
+    fn installable_now(&self, p: &index::Project, v: &index::Version) -> bool {
+        v.game == GAME
+            && self.index.revoked(&p.id, &v.file.sha256).is_none()
+            && unsupported_capabilities(&v.capabilities).is_none()
+            && !needs_other_shader_api(p, v)
+    }
+
+    /// The newest installable version of `dep` satisfying `req` (any version when `None`):
+    /// versions are listed newest first, as [`newest`] picks.
+    fn newest_satisfying<'w>(
+        &self,
+        dep: &'w index::Project,
+        req: Option<&semver::VersionReq>,
+    ) -> Option<&'w index::Version> {
+        dep.versions.iter().find(|w| {
+            self.installable_now(dep, w)
+                && req.is_none_or(|r| {
+                    semver::Version::parse(&w.version).is_ok_and(|ver| r.matches(&ver))
+                })
+        })
+    }
+
+    /// The installed version of `dep` when it satisfies `req` (any version when `None`) and
+    /// is the file the index lists for it: version, recorded checksum and file digest agree.
+    fn installed_satisfying<'w>(
+        &self,
+        dep: &'w index::Project,
+        req: Option<&semver::VersionReq>,
+    ) -> Option<&'w index::Version> {
+        let e = self.installed.find(SourceId::Horizon, &dep.id)?;
+        if req.is_some_and(|r| !semver::Version::parse(&e.version).is_ok_and(|ver| r.matches(&ver)))
+        {
+            return None;
+        }
+        dep.versions.iter().find(|w| {
+            w.version == e.version
+                && e.checksum.strip_prefix("SHA-256:") == Some(w.file.sha256.as_str())
+                && !installed::file_missing(self.home, e)
+                && index::sha256_file(&self.home.join(&e.file)).is_ok_and(|s| s == w.file.sha256)
+        })
+    }
+
     fn add(
         &mut self,
         p: &'a index::Project,
@@ -1025,15 +1070,62 @@ impl<'a> InstallPlanner<'a> {
                         &[("pack", &p.name), ("dep", &req.id)],
                     )
                 })?;
-                let dep_version = if req.version.is_empty() {
-                    newest(self.index, dep)?
+                let dep_version = if req.sha256.is_empty() {
+                    // A mod's own requirement (see `index::Requirement`): `version` is the
+                    // manifest's version requirement, empty for any version. Resolve the
+                    // newest installable version satisfying it, keeping an installed (or
+                    // already-selected) one that satisfies it instead of replacing it.
+                    let want = match req.version.as_str() {
+                        "" => None,
+                        _ => match semver::VersionReq::parse(&req.version) {
+                            Ok(r) if r == semver::VersionReq::STAR => None,
+                            Ok(r) => Some(r),
+                            Err(_) => {
+                                return Err(trf(
+                                    "{pack} needs {dep} {version}, which isn't in Horizon's registry.",
+                                    &[
+                                        ("pack", &p.name),
+                                        ("dep", &dep.name),
+                                        ("version", &req.version),
+                                    ],
+                                ));
+                            }
+                        },
+                    };
+                    let satisfies = |w: &index::Version| {
+                        want.as_ref().is_none_or(|r| {
+                            semver::Version::parse(&w.version).is_ok_and(|ver| r.matches(&ver))
+                        })
+                    };
+                    let selected = self.selected.get(req.id.as_str()).and_then(|&(sv, ssha)| {
+                        dep.versions
+                            .iter()
+                            .find(|w| w.version == sv && w.file.sha256 == ssha && satisfies(w))
+                    });
+                    match selected {
+                        Some(w) => w,
+                        None => match self
+                            .installed_satisfying(dep, want.as_ref())
+                            .or_else(|| self.newest_satisfying(dep, want.as_ref()))
+                        {
+                            Some(w) => w,
+                            None if want.is_none() => newest(self.index, dep)?,
+                            None => {
+                                return Err(trf(
+                                    "{pack} needs {dep} {version}, which isn't in Horizon's registry.",
+                                    &[
+                                        ("pack", &p.name),
+                                        ("dep", &dep.name),
+                                        ("version", &req.version),
+                                    ],
+                                ));
+                            }
+                        },
+                    }
                 } else {
                     dep.versions
                         .iter()
-                        .find(|w| {
-                            w.version == req.version
-                                && (req.sha256.is_empty() || w.file.sha256 == req.sha256)
-                        })
+                        .find(|w| w.version == req.version && w.file.sha256 == req.sha256)
                         .ok_or_else(|| {
                             trf(
                                 "{pack} needs {dep} {version}, which isn't in Horizon's registry.",

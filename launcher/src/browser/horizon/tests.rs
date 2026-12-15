@@ -2469,3 +2469,137 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
     assert!(err.contains("too deep"), "{err}");
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn plan_install_honours_a_mods_version_requirement() {
+    let base = sample();
+    let template = base.project("coords_hud").unwrap().clone();
+    let sha = template.versions[0].file.sha256.clone();
+    let mod_with = |id: &str, versions: &[&str], requires: &[(&str, &str)]| {
+        let mut p = template.clone();
+        p.id = id.into();
+        p.name = id.into();
+        p.versions = versions
+            .iter()
+            .map(|v| {
+                let mut w = template.versions[0].clone();
+                w.version = (*v).into();
+                w.requires = requires
+                    .iter()
+                    .map(|(r, version)| index::Requirement {
+                        id: (*r).into(),
+                        version: (*version).into(),
+                        sha256: String::new(),
+                    })
+                    .collect();
+                w
+            })
+            .collect();
+        p
+    };
+    let planned = |index: &Index, installed: &installed::Installed, home: &Path| {
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(index, home, installed);
+        planner.add(app, &app.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.version.version.clone()))
+            .collect::<Vec<_>>()
+    };
+    let core = mod_with("core", &["2.0.0", "1.9.0", "1.5.0"], &[]);
+    let installed_entry = |version: &str| installed::Entry {
+        source: SourceId::Horizon,
+        project: "core".into(),
+        slug: "core".into(),
+        title: "core".into(),
+        kind: Kind::Mod,
+        version: version.into(),
+        number: version.into(),
+        file: "horizon-mods/core.hmod".into(),
+        checksum: format!("SHA-256:{sha}"),
+        page: String::new(),
+        dependency: false,
+        verdict: None,
+        skipped: Vec::new(),
+        namespaces: Vec::new(),
+        required_deps: Vec::new(),
+    };
+    let with_core_file = |home: &Path| {
+        let f = home.join("horizon-mods/core.hmod");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::copy(fixtures().join("coords_hud-0.1.0.hmod"), &f).unwrap();
+    };
+
+    // A manifest-style requirement ("^1", no file hash) resolves the newest version
+    // satisfying it, not the newest version overall.
+    let index = {
+        let mut i = base.clone();
+        i.projects = vec![mod_with("app", &["1.0.0"], &[("core", "^1")]), core.clone()];
+        i
+    };
+    let home = scratch("dep-req-newest");
+    let empty = installed::Installed::default();
+    assert_eq!(
+        planned(&index, &empty, &home),
+        [
+            ("core".into(), "1.9.0".into()),
+            ("app".into(), "1.0.0".into())
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // An installed version satisfying the requirement is kept, not replaced by the newest.
+    let home = scratch("dep-req-installed");
+    with_core_file(&home);
+    let already = installed::Installed {
+        entries: vec![installed_entry("1.5.0")],
+    };
+    assert_eq!(
+        planned(&index, &already, &home),
+        [("app".into(), "1.0.0".into())]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // Two requirements satisfied by the installed version plan it once, with no conflict:
+    // left wants ^1, right wants >=1.5 <2; the newest (^1) would be 1.9.0 for one of them.
+    let index = {
+        let mut i = base.clone();
+        i.projects = vec![
+            mod_with("app", &["1.0.0"], &[("left", "^1"), ("right", "^1")]),
+            mod_with("left", &["1.0.0"], &[("core", "^1")]),
+            mod_with("right", &["1.0.0"], &[("core", ">=1.5, <2")]),
+            core.clone(),
+        ];
+        i
+    };
+    let home = scratch("dep-req-selected");
+    with_core_file(&home);
+    assert_eq!(
+        planned(&index, &already, &home),
+        [
+            ("left".into(), "1.0.0".into()),
+            ("right".into(), "1.0.0".into()),
+            ("app".into(), "1.0.0".into()),
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // A requirement nothing satisfies, and one that does not parse, fail before any install.
+    for (name, want) in [("dep-req-none", "^3"), ("dep-req-bad", "not a req!!")] {
+        let index = {
+            let mut i = base.clone();
+            i.projects = vec![mod_with("app", &["1.0.0"], &[("core", want)]), core.clone()];
+            i
+        };
+        let home = scratch(name);
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &empty);
+        let err = planner.add(app, &app.versions[0], false, 0).unwrap_err();
+        assert!(
+            err.contains("isn't in Horizon's registry") && err.contains(want),
+            "{err}"
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+}

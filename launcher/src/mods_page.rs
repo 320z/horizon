@@ -227,6 +227,9 @@ pub(super) struct Mods {
     /// Whether any tracked file asks for a native build, by the same key as `native_files`:
     /// telling an old-format `.hmod` apart reads the archive, never on each draw.
     tracked_native: std::cell::RefCell<Option<(String, bool)>>,
+    /// Dependency statuses of the installed entries, by a key of the entries themselves:
+    /// computing them reads each mod's `.hmod`, never on each draw.
+    dep_statuses: std::cell::RefCell<Option<(String, Vec<installed::DependencyStatus>)>>,
     /// Java mods' checks, by source and project.
     pub(super) checks: HashMap<(SourceId, String), Checking>,
     /// Horizon registry projects' trust and capabilities, by id ([`horizon::trust_and_capabilities`]).
@@ -242,6 +245,40 @@ impl Mods {
         self.results_list.reset();
         self.installed_list.reset();
         self.report_list.reset();
+    }
+
+    /// Dependency statuses of the installed entries, recomputed only when the entries
+    /// (or the instance) change: reading each entry's `.hmod` for its manifest
+    /// dependencies must not happen on each draw.
+    pub(super) fn dep_statuses(&self) -> Vec<installed::DependencyStatus> {
+        let home = self.home();
+        let key = format!(
+            "{}|{}|{}",
+            home.display(),
+            self.java.is_some(),
+            self.installed
+                .iter()
+                .map(|e| format!(
+                    "{:?}|{}|{}|{}|{}|{}|{}|{}",
+                    e.source,
+                    e.project,
+                    e.slug,
+                    e.kind.label(),
+                    e.version,
+                    e.file,
+                    e.checksum,
+                    e.required_deps.join(",")
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let mut memo = self.dep_statuses.borrow_mut();
+        if memo.as_ref().is_none_or(|(k, _)| *k != key) {
+            let statuses =
+                installed::entries_dependency_status(&home, &self.installed, self.java.is_some());
+            *memo = Some((key, statuses));
+        }
+        memo.as_ref().unwrap().1.clone()
     }
 
     /// The game folder installs go into: the selected instance's, once the page has read it.
@@ -340,6 +377,7 @@ impl Mods {
             unbuilt: None,
             native_files: Default::default(),
             tracked_native: Default::default(),
+            dep_statuses: Default::default(),
             updates: HashMap::new(),
             update_check: 0,
             reload_gen: 0,
@@ -2103,11 +2141,7 @@ impl Launcher {
             .filter(|e| e.kind == kind)
             .map(|e| self.project_icon(e))
             .collect();
-        let all_dep_statuses = installed::entries_dependency_status(
-            &self.mods.home(),
-            &self.mods.installed,
-            self.mods.java.is_some(),
-        );
+        let all_dep_statuses = self.mods.dep_statuses();
         let entries_with_deps: Vec<(&installed::Entry, installed::DependencyStatus)> = self
             .mods
             .installed
