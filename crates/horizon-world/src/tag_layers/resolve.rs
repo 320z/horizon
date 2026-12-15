@@ -22,10 +22,11 @@ impl TagLayers {
     /// through optional or removal references therefore publishes its tags,
     /// truncated at the dropped back-edges; only a cycle through required
     /// references fails every tag on it, whose required dependents then
-    /// fail in turn.
+    /// fail in turn. Admission mirrors `DependencySorter.isCyclic` and
+    /// `worldgen::tags`: a visited-set DFS per candidate edge.
     ///
-    /// Graph traversal is O(V + E), plus the work of applying members in
-    /// entry order for successfully built tags.
+    /// The build traversal is O(V + E), plus the work of applying members
+    /// in entry order for successfully built tags.
     pub fn resolve_all(
         raw: HashMap<String, Self>,
         known: impl Fn(&str) -> bool,
@@ -36,118 +37,72 @@ impl TagLayers {
             .enumerate()
             .map(|(i, name)| (name.as_str(), i))
             .collect();
-        let dependencies: Vec<Vec<_>> = layers
-            .iter()
-            .map(|layer| {
-                layer
-                    .tags()
-                    .filter_map(|name| index.get(name).copied())
-                    .collect()
-            })
-            .collect();
-        // Required references that add members: the edges a cycle through
-        // which fails its tags. Optional references and removals are in
-        // `dependencies` for ordering but never fail their tag.
-        let required_dependencies: Vec<Vec<_>> = layers
-            .iter()
-            .map(|layer| {
-                layer
-                    .0
-                    .iter()
-                    .filter(|entry| entry.required && !entry.remove)
-                    .filter_map(|entry| entry.id.strip_prefix('#'))
-                    .filter_map(|name| index.get(name).copied())
-                    .collect()
-            })
-            .collect();
-        let mut resolved = vec![Vec::<String>::new(); names.len()];
-        let mut failed = vec![false; names.len()];
-        let mut built = vec![false; names.len()];
-
-        // Components come out of Kosaraju's second pass in dependents-first order.
-        let all_components = components(&dependencies);
-        // Tags on a required cycle, computed only when a multi-tag component
-        // needs them decided (a required cycle is inside one by construction).
-        let mut required_cycle = vec![false; names.len()];
-        if all_components.iter().any(|tags| tags.len() > 1) {
-            for tags in components(&required_dependencies) {
-                if tags.len() > 1 {
-                    for tag in tags {
-                        required_cycle[tag] = true;
+        // `DependencySorter.orderByDependencies`: required (non-removal)
+        // edges are admitted for every tag before any optional or removal
+        // edge is considered, each only when the target does not already
+        // reach the source through admitted edges. Dropping exactly the
+        // cycle-closing edges keeps every other ordering constraint, so an
+        // optional ring retains a spanning chain instead of no edges.
+        let mut admitted: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+        for mandatory in [true, false] {
+            for (tag, layer) in layers.iter().enumerate() {
+                for entry in &layer.0 {
+                    if (entry.required && !entry.remove) != mandatory {
+                        continue;
                     }
-                }
-            }
-            for (tag, required) in required_dependencies.iter().enumerate() {
-                if required.contains(&tag) {
-                    required_cycle[tag] = true;
+                    let Some(child) = entry
+                        .id
+                        .strip_prefix('#')
+                        .and_then(|name| index.get(name).copied())
+                    else {
+                        continue;
+                    };
+                    if !admitted[tag].contains(&child) && !reaches(&admitted, child, tag) {
+                        admitted[tag].push(child);
+                    }
                 }
             }
         }
-        let mut ordered_seen = vec![false; names.len()];
-        let mut buildable_mark = vec![false; names.len()];
-        for tags in all_components.into_iter().rev() {
-            let order: Vec<usize> = match tags.as_slice() {
-                &[tag] => vec![tag],
-                _ => {
-                    // A cycle through required references fails its tags; the
-                    // rest build in required-dependency order, expanding a
-                    // reference to a tag built later in the component as
-                    // nothing, as `TagEntry.build` does for an unpublished tag.
-                    let mut buildable = Vec::new();
-                    for &tag in &tags {
-                        if required_cycle[tag] {
-                            failed[tag] = true;
-                        } else {
-                            buildable.push(tag);
-                        }
-                    }
-                    for &tag in &buildable {
-                        buildable_mark[tag] = true;
-                    }
-                    let order =
-                        postorder(buildable.iter().copied(), &required_dependencies, |tag| {
-                            buildable_mark[tag] && !std::mem::replace(&mut ordered_seen[tag], true)
-                        });
-                    for &tag in &buildable {
-                        buildable_mark[tag] = false;
-                        ordered_seen[tag] = false;
-                    }
-                    order
-                }
-            };
-            for tag in order {
-                let missing: Vec<&str> = layers[tag]
-                    .0
-                    .iter()
-                    .filter(|entry| entry.required && !entry.remove)
-                    .map(|Entry { id, .. }| id.as_str())
-                    .filter(|id| match id.strip_prefix('#') {
-                        Some(name) => index
-                            .get(name)
-                            .is_none_or(|&child| child == tag || !built[child]),
-                        None => !known(id),
-                    })
-                    .collect();
-                if !missing.is_empty() {
-                    log::error!(
-                        "Couldn't load tag {} as it is missing following references: {}",
-                        names[tag],
-                        missing.join(", ")
-                    );
-                    failed[tag] = true;
-                    continue;
-                }
-                resolved[tag] = layers[tag].build_ordered(
-                    |name| {
-                        let members = index
-                            .get(name)
-                            .map_or(&[][..], |&id| resolved[id].as_slice());
-                        members.iter().map(|id| Cow::Borrowed(id.as_str()))
-                    },
-                    &known,
+        let mut seen = vec![false; names.len()];
+        let order = postorder(0..names.len(), &admitted, |tag| {
+            !std::mem::replace(&mut seen[tag], true)
+        });
+
+        let mut resolved = vec![Vec::<String>::new(); names.len()];
+        let mut failed = vec![false; names.len()];
+        let mut built = vec![false; names.len()];
+        for tag in order {
+            let missing: Vec<&str> = layers[tag]
+                .0
+                .iter()
+                .filter(|entry| entry.required && !entry.remove)
+                .map(|Entry { id, .. }| id.as_str())
+                .filter(|id| match id.strip_prefix('#') {
+                    Some(name) => index
+                        .get(name)
+                        .is_none_or(|&child| child == tag || !built[child]),
+                    None => !known(id),
+                })
+                .collect();
+            if !missing.is_empty() {
+                log::error!(
+                    "Couldn't load tag {} as it is missing following references: {}",
+                    names[tag],
+                    missing.join(", ")
                 );
-                built[tag] = true;
+                failed[tag] = true;
+                continue;
             }
+            resolved[tag] = layers[tag].build_ordered(
+                |name| {
+                    let members = index
+                        .get(name)
+                        .map_or(&[][..], |&id| resolved[id].as_slice());
+                    members.iter().map(|id| Cow::Borrowed(id.as_str()))
+                },
+                &known,
+            );
+            built[tag] = true;
         }
 
         names
@@ -159,28 +114,26 @@ impl TagLayers {
     }
 }
 
-fn components(dependencies: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let mut dependents = vec![Vec::new(); dependencies.len()];
-    for (tag, children) in dependencies.iter().enumerate() {
-        for &child in children {
-            dependents[child].push(tag);
+/// `DependencySorter.isCyclic`: whether `target` is reachable from `from`
+/// through admitted dependency edges.
+fn reaches(edges: &[Vec<usize>], from: usize, target: usize) -> bool {
+    let mut visited = vec![false; edges.len()];
+    let mut pending = vec![from];
+    visited[from] = true;
+    while let Some(tag) = pending.pop() {
+        #[cfg(test)]
+        super::work_budget::check_step();
+        for &child in &edges[tag] {
+            if child == target {
+                return true;
+            }
+            if !visited[child] {
+                visited[child] = true;
+                pending.push(child);
+            }
         }
     }
-
-    let mut seen = vec![false; dependencies.len()];
-    let order = postorder(0..dependencies.len(), dependencies, |tag| {
-        !std::mem::replace(&mut seen[tag], true)
-    });
-    seen.fill(false);
-    let mut components = Vec::new();
-    for root in order.into_iter().rev() {
-        if !seen[root] {
-            components.push(postorder([root], &dependents, |tag| {
-                !std::mem::replace(&mut seen[tag], true)
-            }));
-        }
-    }
-    components
+    false
 }
 
 fn postorder(
@@ -299,6 +252,83 @@ mod tests {
             a.contains(&"minecraft:dirt".to_string()),
             "c expands a as published: c={c:?} a={a:?}"
         );
+    }
+
+    #[test]
+    fn optional_three_tag_ring_keeps_the_chain_the_sorter_retains() {
+        // `a -> b -> c -> a`, all optional. The sorter drops exactly one
+        // ring edge (whichever `HashMap` order offers last), retaining a
+        // chain, so the published sizes are 1, 2 and 3 members: the first
+        // tag built expands nothing, the last expands everything.
+        let resolved = TagLayers::resolve_all(
+            HashMap::from([
+                (
+                    "minecraft:a".into(),
+                    layers(json!([
+                        "minecraft:stick",
+                        {"id": "#minecraft:b", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:b".into(),
+                    layers(json!([
+                        "minecraft:dirt",
+                        {"id": "#minecraft:c", "required": false}
+                    ])),
+                ),
+                (
+                    "minecraft:c".into(),
+                    layers(json!([
+                        "minecraft:apple",
+                        {"id": "#minecraft:a", "required": false}
+                    ])),
+                ),
+            ]),
+            |_| true,
+        );
+        let own_element = |tag: &str| match tag {
+            "minecraft:a" => "minecraft:stick",
+            "minecraft:b" => "minecraft:dirt",
+            _ => "minecraft:apple",
+        };
+        let tags = ["minecraft:a", "minecraft:b", "minecraft:c"];
+        for tag in tags {
+            assert!(
+                resolved[tag].contains(&own_element(tag).to_string()),
+                "{tag}: {:?}",
+                resolved[tag]
+            );
+        }
+        let mut sizes: Vec<usize> = tags.iter().map(|tag| resolved[*tag].len()).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [1, 2, 3], "{resolved:?}");
+        let single = tags
+            .iter()
+            .find(|tag| resolved[*tag].len() == 1)
+            .expect("one tag builds first");
+        assert_eq!(
+            resolved[*single],
+            [own_element(single).to_string()],
+            "{resolved:?}"
+        );
+        let middle = tags
+            .iter()
+            .find(|tag| resolved[*tag].len() == 2)
+            .expect("one tag builds second");
+        assert!(
+            resolved[*middle].contains(&resolved[*single][0]),
+            "{resolved:?}"
+        );
+        let full = tags
+            .iter()
+            .find(|tag| resolved[*tag].len() == 3)
+            .expect("one tag builds last");
+        for tag in tags {
+            assert!(
+                resolved[*full].contains(&own_element(tag).to_string()),
+                "{resolved:?}"
+            );
+        }
     }
 
     #[test]
@@ -444,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn dense_cycle_has_linear_traversal_work() {
+    fn dense_cycle_has_bounded_traversal_work() {
         const TAGS: usize = 128;
         let tags = (0..TAGS)
             .map(|tag| {
@@ -457,10 +487,12 @@ mod tests {
             })
             .collect();
 
-        // Two SCC passes (all references, then required ones) over this
-        // dense graph, each linear in its edges.
-        let resolved =
-            work_budget::with_limit(8 * TAGS * TAGS, || TagLayers::resolve_all(tags, |_| true));
+        // Admission runs a visited-set DFS per candidate edge (at most
+        // TAGS pops each, as in `worldgen::tags`), plus the postorder;
+        // 2*TAGS^3 bounds both for this graph.
+        let resolved = work_budget::with_limit(2 * TAGS * TAGS * TAGS, || {
+            TagLayers::resolve_all(tags, |_| true)
+        });
         assert!(resolved.is_empty());
     }
 
@@ -488,7 +520,10 @@ mod tests {
             layers(json!(["stick", "dirt"])),
         );
 
-        let resolved = work_budget::with_limit(4 * (tags.len() + 4 * DEPTH), || {
+        // Admission DFS pops are bounded by one visited set per reference
+        // (`4 * DEPTH` references, at most `tags.len()` pops each), plus
+        // the postorder steps the old bound covered.
+        let resolved = work_budget::with_limit((tags.len() + 4 * DEPTH) * tags.len(), || {
             TagLayers::resolve_all(tags, |_| true)
         });
         assert_eq!(
