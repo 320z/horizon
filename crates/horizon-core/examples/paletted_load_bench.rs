@@ -5,7 +5,7 @@
 //! from the generated indices and palette, and every loaded container is
 //! checked against them before timing. Prints one JSON line; `output_hash`
 //! is an FNV digest of the actually unpacked values.
-use horizon_core::paletted::{Kind, PalettedContainer, PaletteError, Strategy};
+use horizon_core::paletted::{Kind, PaletteError, PalettedContainer, Strategy};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -74,7 +74,11 @@ fn make_case(strategy: Strategy, len: usize, seed: &mut u64) -> Case {
     let palette: Vec<u32> = (0..len)
         .map(|i| {
             let v = ((i as u64).wrapping_mul(0x9E37_79B1) >> 13) as u32;
-            if global { v & mask_out } else { 1000 + (v % 30000) }
+            if global {
+                v & mask_out
+            } else {
+                1000 + (v % 30000)
+            }
         })
         .collect();
     let mut idx = Vec::with_capacity(entries);
