@@ -2992,14 +2992,22 @@ impl B {
                         super::villager::eat_and_digest_in(m, cx.w);
                         let child = take_bed_for_child(m, cx.w).map(|bed| {
                             // Villager.getBreedOffspring: half the biome's type,
-                            // a quarter each parent's.
+                            // a quarter each parent's, custom type id included.
                             let roll = m.random.next_double();
                             let variant = if roll < 0.5 {
                                 None
                             } else if roll < 0.75 {
-                                Some(m.extra.variant)
+                                Some((m.extra.variant, m.extra.villager_type_id.clone()))
                             } else {
-                                Some(cx.w.seen(partner).map_or(m.extra.variant, |s| s.variant))
+                                Some(cx.w.seen(partner).map_or_else(
+                                    || (m.extra.variant, m.extra.villager_type_id.clone()),
+                                    |s| {
+                                        (
+                                            s.variant,
+                                            s.villager_type_id.as_deref().map(str::to_owned),
+                                        )
+                                    },
+                                ))
                             };
                             m.extra.age = 6000;
                             (bed, variant)

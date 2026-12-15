@@ -2734,11 +2734,12 @@ pub enum MobEvent {
     /// Two villagers make a baby (`VillagerMakeLove.tryToGiveBirth`): the
     /// parent has eaten and, with a bed for the child, rests; the partner
     /// eats, and rests too if `child` holds the child's bed and type
-    /// (`None`: the biome's).
+    /// (`None`: the biome's; the outer `Some` pair is a parent's type index
+    /// and its custom type id, when it has one).
     VillagerBirth {
         parent: u32,
         partner: u32,
-        child: Option<([i32; 3], Option<u8>)>,
+        child: Option<([i32; 3], Option<(u8, Option<String>)>)>,
     },
     /// `WorkAtComposter.useWorkstation`: a farmer at its composter makes
     /// bread and composts seeds (the game applies it to the villager's
@@ -3159,6 +3160,9 @@ impl Mob {
             target: m.ai.target,
             health: m.health,
             variant: m.extra.variant,
+            villager_type_id: villager
+                .then(|| m.extra.villager_type_id.as_deref().map(Arc::from))
+                .flatten(),
             size: m.extra.size,
             color: m.extra.color,
             job: villager.then_some(m.extra.home).flatten(),

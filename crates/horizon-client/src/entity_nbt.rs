@@ -4359,13 +4359,16 @@ pub fn offers_to_nbt(offers: &[crate::merchant::MerchantOffer]) -> Tag {
     }
     Tag::compound([("Recipes", Tag::List(recipes))])
 }
-/// The offers of a `MerchantOffers.CODEC` tag, or `None` when the tag does
-/// not decode. `MerchantOffers.CODEC` is a list codec of record codecs, so
-/// one recipe without its required `buy`/`sell` (or a `Recipes` that is not
-/// a list) fails the whole field, which `ValueInput.read` then reports and
-/// reads as absent (null offers). The other fields are lenient optionals in
-/// vanilla and keep their defaults when unreadable or absent, `buyB`
-/// included; an absent `Recipes` is the empty list.
+/// The offers of a `MerchantOffers.CODEC` tag, or `None` for null offers.
+/// `MerchantOffers.CODEC` is a list codec of record codecs inside an
+/// `optionalFieldOf("Recipes", [])`: DFU's list decoder always partials the
+/// recipes that decoded, so one recipe without its required `buy`/`sell`
+/// is dropped and the surviving recipes (possibly none) are the offers —
+/// a present list never reads as null. An absent `Recipes` is the empty
+/// list; a non-list `Recipes` (or a non-compound offers tag) has no
+/// partial and reads as absent (null offers). The other fields are lenient
+/// optionals in vanilla and keep their defaults when unreadable or absent,
+/// `buyB` included.
 pub fn offers_from_nbt(tag: &Tag) -> Option<Vec<crate::merchant::MerchantOffer>> {
     use crate::merchant::{ItemCost, MerchantOffer};
     if !matches!(tag, Tag::Compound(_)) {
@@ -4377,28 +4380,30 @@ pub fn offers_from_nbt(tag: &Tag) -> Option<Vec<crate::merchant::MerchantOffer>>
     let Tag::List(recipes) = recipes else {
         return None;
     };
-    recipes
-        .iter()
-        .map(|r| {
-            let cost = |key| {
-                r.get(key)
-                    .and_then(item_from_nbt)
-                    .map(|stack| ItemCost { stack })
-            };
-            Some(MerchantOffer {
-                base_cost_a: cost("buy")?,
-                cost_b: cost("buyB"),
-                result: r.get("sell").and_then(item_from_nbt)?,
-                uses: number(r.get("uses")).unwrap_or(0) as i32,
-                max_uses: number(r.get("maxUses")).unwrap_or(4) as i32,
-                reward_exp: number(r.get("rewardExp")).unwrap_or(1) != 0,
-                special_price_diff: number(r.get("specialPrice")).unwrap_or(0) as i32,
-                demand: number(r.get("demand")).unwrap_or(0) as i32,
-                price_multiplier: float(r.get("priceMultiplier")).unwrap_or(0.0) as f32,
-                xp: number(r.get("xp")).unwrap_or(1) as i32,
+    Some(
+        recipes
+            .iter()
+            .filter_map(|r| {
+                let cost = |key| {
+                    r.get(key)
+                        .and_then(item_from_nbt)
+                        .map(|stack| ItemCost { stack })
+                };
+                Some(MerchantOffer {
+                    base_cost_a: cost("buy")?,
+                    cost_b: cost("buyB"),
+                    result: r.get("sell").and_then(item_from_nbt)?,
+                    uses: number(r.get("uses")).unwrap_or(0) as i32,
+                    max_uses: number(r.get("maxUses")).unwrap_or(4) as i32,
+                    reward_exp: number(r.get("rewardExp")).unwrap_or(1) != 0,
+                    special_price_diff: number(r.get("specialPrice")).unwrap_or(0) as i32,
+                    demand: number(r.get("demand")).unwrap_or(0) as i32,
+                    price_multiplier: float(r.get("priceMultiplier")).unwrap_or(0.0) as f32,
+                    xp: number(r.get("xp")).unwrap_or(1) as i32,
+                })
             })
-        })
-        .collect()
+            .collect(),
+    )
 }
 /// The villager brain's `job_site`, `home` and `meeting_point` memories.
 fn put_memories(map: &mut Compound, m: &Mob) {

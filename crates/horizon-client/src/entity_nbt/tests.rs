@@ -905,18 +905,25 @@ fn load_villager(snbt: &str, id: u32) -> Mob {
 /// are not resurrected on the next load.
 #[test]
 fn cleared_offers_leave_no_offers_key_on_save() {
-    let mut mob = load_villager(
+    let loaded = horizon_core::nbt::parse_snbt(
         r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
             VillagerData:{type:"minecraft:plains",profession:"minecraft:farmer",level:2},
             Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:4},sell:{id:"minecraft:glass",count:3}}]}}"#,
-        7,
+    )
+    .unwrap()
+    .0;
+    assert!(
+        loaded.get("Offers").is_some(),
+        "the loaded compound seeds it"
     );
+    let mut mob = mob_from_nbt(&loaded, &villager_types(), 7, None).unwrap();
     let trade = mob.extra.trade.as_mut().unwrap();
     assert!(!trade.unset && trade.offers.len() == 1);
     // `Villager.setVillagerData(withProfession)`: the offers become null.
     trade.offers.clear();
     trade.unset = true;
-    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    // Saved over the loaded compound, whose stale `Offers` must not survive.
+    let saved = mob_to_nbt(&mob, [0; 4], Some(&loaded), None, |_| None);
     assert_eq!(saved.get("Offers"), None, "{saved:?}");
 }
 
@@ -935,62 +942,116 @@ fn a_lone_restocks_today_survives_a_load() {
     assert_eq!(saved.get("RestocksToday"), Some(&Tag::Int(5)));
 }
 
-/// `VillagerData.CODEC` is a record codec: any invalid field (a level that
-/// is not a number, a type that is not an identifier, a profession that is
-/// not a string) fails the whole decode, so the constructor's plains /
-/// none / 1 stands and the save is unfinalized — the valid sibling fields
-/// are not applied piecemeal.
+/// `VillagerData.level` is an `optionalAlwaysPresentFieldOf` INT: present
+/// but not a number, it errors with no partial, so the whole record decode
+/// fails — the constructor's plains / none / 1 stands and the save is
+/// unfinalized, valid sibling fields notwithstanding.
 #[test]
-fn a_malformed_villager_data_compound_is_discarded_whole() {
-    for data in [
-        r#"{type:"minecraft:taiga",profession:"minecraft:farmer",level:"three"}"#,
-        r#"{type:"Not An Id!",profession:"minecraft:farmer",level:3}"#,
-        r#"{type:"minecraft:taiga",profession:3,level:3}"#,
-    ] {
-        let mob = load_villager(
-            &format!(r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],VillagerData:{data}}}"#),
-            7,
-        );
-        assert_eq!(mob.extra.variant, 0, "{data}");
-        assert_eq!(mob.extra.profession.index(), Some(0), "{data}");
-        assert_eq!(mob.extra.villager_level, 1, "{data}");
-        let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
-        assert_eq!(
-            saved.get("VillagerDataFinalized"),
-            Some(&Tag::Byte(0)),
-            "{data}"
-        );
-        assert_eq!(
-            villager_data(&mob),
-            Tag::compound([
-                ("type", string("minecraft:plains")),
-                ("profession", string("minecraft:none")),
-                ("level", Tag::Int(1)),
-            ]),
-            "{data}"
-        );
-    }
+fn a_malformed_villager_data_level_discards_the_whole_compound() {
+    let mob = load_villager(
+        r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
+            VillagerData:{type:"minecraft:taiga",profession:"minecraft:farmer",level:"three"}}"#,
+        7,
+    );
+    assert_eq!(mob.extra.variant, 0);
+    assert_eq!(mob.extra.profession.index(), Some(0));
+    assert_eq!(mob.extra.villager_level, 1);
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    assert_eq!(saved.get("VillagerDataFinalized"), Some(&Tag::Byte(0)));
+    assert_eq!(
+        villager_data(&mob),
+        Tag::compound([
+            ("type", string("minecraft:plains")),
+            ("profession", string("minecraft:none")),
+            ("level", Tag::Int(1)),
+        ])
+    );
 }
 
-/// `MerchantOffers.CODEC` is a list of record codecs: a recipe missing a
-/// required field fails the whole `Offers` (read back as null offers), not
-/// just that recipe. The numeric fields are lenient optionals and keep
-/// their defaults, so a wrong-typed `uses` does not fail the list.
+/// `type` and `profession` are `holderByNameCodec` fields wrapped in
+/// `orElseGet(default)`: DFU replaces any field error (a non-string, an
+/// invalid identifier) with the default — plains resp. none — and the
+/// record still decodes, siblings applied, finalized.
 #[test]
-fn a_malformed_recipe_fails_the_whole_offers_list() {
+fn a_malformed_villager_data_field_defaults_without_discarding_siblings() {
+    let load = |data: &str| {
+        load_villager(
+            &format!(r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],VillagerData:{data}}}"#),
+            7,
+        )
+    };
+    // Bad type: plains stands, farmer/3 apply.
+    let mob = load(r#"{type:"Not An Id!",profession:"minecraft:farmer",level:3}"#);
+    assert_eq!(mob.extra.variant, 0);
+    assert_eq!(mob.extra.profession.id(), "minecraft:farmer");
+    assert_eq!(mob.extra.villager_level, 3);
+    // Non-string type: plains stands, siblings apply.
+    let mob = load(r#"{type:3,profession:"minecraft:farmer",level:2}"#);
+    assert_eq!(mob.extra.variant, 0);
+    assert_eq!(mob.extra.profession.id(), "minecraft:farmer");
+    assert_eq!(mob.extra.villager_level, 2);
+    // Bad profession: none stands, taiga/3 apply, and the record is final.
+    let mob = load(r#"{type:"minecraft:taiga",profession:3,level:3}"#);
+    assert_eq!(mob.extra.variant, 6);
+    assert_eq!(mob.extra.profession.index(), Some(0));
+    assert_eq!(mob.extra.villager_level, 3);
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    assert_eq!(saved.get("VillagerDataFinalized"), Some(&Tag::Byte(1)));
+}
+
+/// `MerchantOffers.CODEC` is a list codec of record codecs: DFU's list
+/// decoder partials the recipes that decoded, so a recipe missing a
+/// required `buy`/`sell` is dropped and the good ones are the offers
+/// (non-null, possibly empty when every recipe is bad). Only a non-list
+/// `Recipes` (or a non-compound offers tag) reads as null offers, while an
+/// absent `Recipes` reads as the empty list. The numeric fields are
+/// lenient optionals and keep their defaults, so a wrong-typed `uses`
+/// keeps its recipe with `uses` 0.
+#[test]
+fn a_malformed_recipe_is_dropped_from_the_offers_list() {
     let valid = r#"{buy:{id:"minecraft:emerald",count:4},sell:{id:"minecraft:glass",count:3}}"#;
+    let bad = r#"{buy:{id:"minecraft:emerald",count:4}}"#;
+    let load = |recipes: &str| {
+        load_villager(
+            &format!(
+                r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],Offers:{{Recipes:[{recipes}]}}}}"#
+            ),
+            7,
+        )
+    };
+    // One bad recipe between two good ones: the good ones survive.
+    let mob = load(&format!("{valid},{bad},{valid}"));
+    let trade = mob.extra.trade.as_ref().expect("trade");
+    assert!(!trade.unset, "{trade:?}");
+    assert_eq!(trade.offers.len(), 2);
+
+    // Every recipe bad: a non-null empty offer list, saved back as `Offers`.
+    let mob = load(bad);
+    let trade = mob.extra.trade.as_ref().expect("trade");
+    assert!(!trade.unset && trade.offers.is_empty(), "{trade:?}");
+    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+    assert_eq!(
+        saved.get("Offers"),
+        Some(&Tag::Compound(Default::default()))
+    );
+
+    // A non-list `Recipes` has no partial: null offers.
     let mob = load_villager(
-        &format!(
-            r#"{{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
-                Offers:{{Recipes:[{valid},{{buy:{{id:"minecraft:emerald",count:4}}}}]}}}}"#
-        ),
+        r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],Offers:{Recipes:"many"}}"#,
         7,
     );
     let trade = mob.extra.trade.as_ref().expect("trade scalars");
     assert!(trade.unset && trade.offers.is_empty(), "{trade:?}");
-    let saved = mob_to_nbt(&mob, [0; 4], None, None, |_| None);
-    assert_eq!(saved.get("Offers"), None, "{saved:?}");
 
+    // An absent `Recipes` is the field's default empty list, not null.
+    let mob = load_villager(
+        r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],Offers:{}}"#,
+        7,
+    );
+    let trade = mob.extra.trade.as_ref().expect("trade");
+    assert!(!trade.unset && trade.offers.is_empty(), "{trade:?}");
+
+    // A wrong-typed lenient field keeps its recipe and takes the default.
     let mob = load_villager(
         r#"{id:"minecraft:villager",Pos:[0.0d,64.0d,0.0d],
             Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:4},

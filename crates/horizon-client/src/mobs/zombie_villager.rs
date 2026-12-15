@@ -321,6 +321,47 @@ mod tests {
         );
     }
 
+    /// A malformed `profession` field defaults to none through the
+    /// `orElseGet` wrapper while the record still decodes: the zombie is
+    /// finalized with profession none (its constructor draw is *not*
+    /// redrawn — seed 42 would redraw to 3). A malformed `level`, by
+    /// contrast, fails the whole record, so a finalized save redraws.
+    #[test]
+    fn a_malformed_profession_defaults_to_none_without_a_redraw() {
+        let types = std::collections::HashMap::from([("minecraft:zombie_villager".into(), kind())]);
+        let load = |snbt: &str| {
+            let tag = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
+            crate::entity_nbt::mob_from_nbt_with_random(
+                &tag,
+                &types,
+                1,
+                None,
+                horizon_core::random::EntityRandom::own(LegacyRandom::new(42)),
+            )
+            .expect("zombie villager")
+        };
+
+        let defaulted = load(
+            r#"{id:"minecraft:zombie_villager",Pos:[0.0d,64.0d,0.0d],
+                VillagerData:{type:"minecraft:taiga",profession:3,level:2},VillagerDataFinalized:1b}"#,
+        );
+        assert_eq!(defaulted.extra.profession.index(), Some(0));
+        assert_eq!(defaulted.extra.variant, 6);
+        assert_eq!(defaulted.extra.villager_level, 2);
+        assert_eq!(
+            crate::entity_nbt::mob_to_nbt(&defaulted, [1, 2, 3, 4], None, None, |_| None)
+                .get("VillagerDataFinalized"),
+            Some(&Tag::Byte(1))
+        );
+
+        let redrawn = load(
+            r#"{id:"minecraft:zombie_villager",Pos:[0.0d,64.0d,0.0d],
+                VillagerData:{type:"minecraft:taiga",profession:"minecraft:farmer",level:"two"},
+                VillagerDataFinalized:1b}"#,
+        );
+        assert_eq!(redrawn.extra.profession.index(), Some(3));
+    }
+
     #[test]
     fn loading_a_cure_starts_converting() {
         let mut m = zombie_villager();

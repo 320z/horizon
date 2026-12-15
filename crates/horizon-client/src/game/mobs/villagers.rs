@@ -96,7 +96,7 @@ impl Game<'_> {
         &mut self,
         parent: u32,
         partner: u32,
-        child: Option<([i32; 3], Option<u8>)>,
+        child: Option<([i32; 3], Option<(u8, Option<String>)>)>,
     ) {
         horizon_gameplay::villagers::villager_birth(self, parent, partner, child);
     }
@@ -581,7 +581,7 @@ mod birth_tests {
         game.handle_mob_events(vec![MobEvent::VillagerBirth {
             parent,
             partner,
-            child: Some((BED, Some(2))),
+            child: Some((BED, Some((2, None)))),
         }])
         .unwrap();
         for id in [parent, partner] {

@@ -204,7 +204,7 @@ pub fn villager_birth<L: VillagerLevel + ?Sized>(
     l: &mut L,
     parent: u32,
     partner: u32,
-    child: Option<([i32; 3], Option<u8>)>,
+    child: Option<([i32; 3], Option<(u8, Option<String>)>)>,
 ) {
     let (Some(ia), Some(ib)) = (l.villager_index(parent), l.villager_index(partner)) else {
         return;
@@ -220,13 +220,13 @@ pub fn villager_birth<L: VillagerLevel + ?Sized>(
         }
         return;
     };
-    let variant = variant.unwrap_or_else(|| {
+    let (variant, custom_type) = variant.unwrap_or_else(|| {
         let facts = l.biome_facts(
             from.x.floor() as i32,
             from.y.floor() as i32,
             from.z.floor() as i32,
         );
-        spawning::villager_type(&facts)
+        (spawning::villager_type(&facts), None)
     });
     l.parts().mobs[ib].extra.age = 6000;
     let Some(id) = l.spawn_mob_raw("minecraft:villager", [from.x, from.y, from.z], true) else {
@@ -237,7 +237,7 @@ pub fn villager_birth<L: VillagerLevel + ?Sized>(
         return;
     };
     if let Some(child) = l.parts().mobs.iter_mut().find(|m| m.id == id) {
-        init_bred_child(child, variant, bed);
+        init_bred_child(child, variant, custom_type, bed);
     }
     // VillagerMakeLove.giveBirth: entity event 12 for the child.
     l.mob_event_particles(id, 12);
@@ -523,10 +523,12 @@ pub fn kick_villager_out_of_bed<L: VillagerLevel + ?Sized>(l: &mut L, head: [i32
     true
 }
 
-/// `Villager.getBreedOffspring`: sets the child's type, clears its profession,
-/// marks its data finalized, and sets baby age and claimed bed.
-fn init_bred_child(child: &mut Mob, variant: u8, bed: [i32; 3]) {
+/// `Villager.getBreedOffspring`: sets the child's type (a parent's custom
+/// type id travels with its index), clears its profession, marks its data
+/// finalized, and sets baby age and claimed bed.
+fn init_bred_child(child: &mut Mob, variant: u8, custom_type: Option<String>, bed: [i32; 3]) {
     child.extra.variant = variant;
+    child.extra.villager_type_id = custom_type;
     child.extra.profession = Default::default();
     child.extra.age = -24000;
     child.extra.bed = Some(bed);
@@ -592,8 +594,12 @@ mod tests {
             passenger_attachments: Vec::new(),
         };
         let mut child = Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0);
-        init_bred_child(&mut child, 2, [4, 64, 8]);
+        init_bred_child(&mut child, 2, Some("example:mars".into()), [4, 64, 8]);
         assert_eq!(child.extra.variant, 2);
+        assert_eq!(
+            child.extra.villager_type_id.as_deref(),
+            Some("example:mars")
+        );
         assert_eq!(child.extra.age, -24000);
         assert_eq!(child.extra.bed, Some([4, 64, 8]));
         assert!(villager::ext(&child).is_some_and(|e| e.data_finalized));

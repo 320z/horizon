@@ -29,35 +29,34 @@ pub struct DecodedVillagerData {
     pub level: i32,
 }
 
-/// One identifier field of the record: outer `None` is a present field the
-/// codec rejects (not a string, or not an identifier), which fails the
-/// whole record; `Some(None)` is an absent field, which takes its default.
-fn identifier_field(data: &Tag, key: &str) -> Option<Option<String>> {
-    match data.get(key) {
-        None => Some(None),
-        Some(Tag::String(s)) => {
-            let id = Identifier::parse(&s.to_string_lossy()).ok()?;
-            if id.path().is_empty() {
-                return None;
-            }
-            Some(Some(id.to_string()))
-        }
-        Some(_) => None,
-    }
-}
-
-/// `VillagerData.CODEC` over a tag: a record codec, so any invalid field
-/// fails the whole decode (`ValueInput.read` then reports the problem and
-/// yields no value). A well-formed id this build does not know still
+/// One identifier field of the record (`type`/`profession`): the canonical
+/// id when the tag is a well-formed identifier string, else `None`. Both
+/// fields are `holderByNameCodec().fieldOf(...).orElseGet(default)` in
+/// vanilla, and DFU's `orElseGet` result function replaces *any* error —
+/// absent, mistyped, or an id its holder codec rejects — with the default
+/// (plains resp. none), so a malformed field defaults on its own and its
+/// siblings still apply. A well-formed id this build does not know still
 /// decodes; `apply_villager_data` keeps it unresolved instead of failing,
 /// as `ProfessionState::Unresolved` does and as a datapack-registered
 /// holder would resolve in vanilla.
+fn identifier_field(data: &Tag, key: &str) -> Option<String> {
+    let Tag::String(s) = data.get(key)? else {
+        return None;
+    };
+    let id = Identifier::parse(&s.to_string_lossy()).ok()?;
+    (!id.path().is_empty()).then(|| id.to_string())
+}
+
+/// `VillagerData.CODEC` over a tag. The record fails as a whole only when
+/// the tag is not a compound or `level` (an `optionalAlwaysPresentFieldOf`
+/// INT: absent takes 1, present-but-not-a-number errors with no partial)
+/// does not decode; `type` and `profession` default per-field as above.
 pub fn decode_villager_data(data: &Tag) -> Option<DecodedVillagerData> {
     if !matches!(data, Tag::Compound(_)) {
         return None;
     }
-    let type_id = identifier_field(data, "type")?;
-    let profession_id = identifier_field(data, "profession")?;
+    let type_id = identifier_field(data, "type");
+    let profession_id = identifier_field(data, "profession");
     let level = match data.get("level") {
         None => 1,
         Some(tag) => crate::save::number(Some(tag))?.clamp(1, i64::from(i32::MAX)) as i32,

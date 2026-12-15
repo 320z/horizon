@@ -391,7 +391,7 @@ fn villager_events(
     };
     let mut i = from;
     while i < events.len() {
-        match events[i] {
+        match events[i].clone() {
             MobEvent::VillagerMeet { mob, other } => {
                 events.remove(i);
                 if let (Some(a), Some(b)) = (index(mobs, mob), index(mobs, other)) {
@@ -431,7 +431,9 @@ fn villager_events(
                 let mut child = Mob::new(100_000 + index as u32, Arc::new(kind.clone()), p, 0.0);
                 child.persistent = true;
                 // The flat world is all plains (type 0).
-                child.extra.variant = variant.unwrap_or(0);
+                let (variant, custom_type) = variant.unwrap_or((0, None));
+                child.extra.variant = variant;
+                child.extra.villager_type_id = custom_type;
                 child.extra.profession = Default::default();
                 child.extra.age = -24000;
                 child.extra.bed = Some(bed);
