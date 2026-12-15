@@ -132,11 +132,10 @@ type Live = LiveAttributes<Box<dyn horizon_world::attributes::live::Identities>>
 fn make_live(catalog: &Arc<Catalog>, hashes: &[i32], active: bool, hash: &mut u64) -> Live {
     let mut attrs = LiveAttributes::new(catalog.clone(), "minecraft:player", hashes, {
         let mut next = 0i32;
-        let boxed: Box<dyn horizon_world::attributes::live::Identities> =
-            Box::new(move || {
-                next = next.wrapping_add(1);
-                next
-            });
+        let boxed: Box<dyn horizon_world::attributes::live::Identities> = Box::new(move || {
+            next = next.wrapping_add(1);
+            next
+        });
         boxed
     })
     .unwrap();
@@ -144,13 +143,14 @@ fn make_live(catalog: &Arc<Catalog>, hashes: &[i32], active: bool, hash: &mut u6
         for (slot, name) in NAMES.iter().enumerate() {
             let key = attrs.key(name).unwrap();
             let handle: Handle = attrs.get_instance(Some(key)).unwrap().unwrap();
-            let modifier =
-                Modifier::new(&format!("test:bonus_{slot}"), 0.5 * (slot as f64 + 1.0), Operation::AddValue)
-                    .unwrap();
+            let modifier = Modifier::new(
+                &format!("test:bonus_{slot}"),
+                0.5 * (slot as f64 + 1.0),
+                Operation::AddValue,
+            )
+            .unwrap();
             attrs
-                .edit(&handle, |inst, observer| {
-                    inst.add_permanent(modifier, observer)
-                })
+                .edit(&handle, |inst, observer| inst.add_permanent(modifier, observer))
                 .unwrap();
             fnv_f64(hash, attrs.value_of(name, ValueKind::Computed).unwrap());
             fnv_f64(hash, attrs.value_of(name, ValueKind::Base).unwrap());
@@ -221,7 +221,9 @@ fn main() {
         &[1_000, 10_000, 50_000]
     };
     let cat = catalog();
-    let hashes: Vec<i32> = (0..CATALOG_ATTRS as i32).map(|i| i.wrapping_mul(31).wrapping_add(7)).collect();
+    let hashes: Vec<i32> = (0..CATALOG_ATTRS as i32)
+        .map(|i| i.wrapping_mul(31).wrapping_add(7))
+        .collect();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut phases = Vec::new();
     for &n in scales {
