@@ -1159,6 +1159,31 @@ mod tests {
         assert_eq!([dragon.yaw, dragon.previous_yaw], [90.0, 90.0]);
         let dragon_id = dragon.id;
         assert_eq!(rotation!(Target::Dragon(dragon_id)), [90.0, 0.0]);
+        // The command readers (`target_rotation`, behind the `x_rotation` /
+        // `y_rotation` selector arguments, `execute at`/`rotated as` and a
+        // relative turn) read the same slots back, not [0, 0].
+        assert_eq!(game.target_rotation(Target::Tnt(tnt)), [90.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Falling(falling)), [90.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Rocket(rocket)), [90.0, -45.0]);
+        assert_eq!(
+            game.target_rotation(Target::Trident(trident_id)),
+            [90.0, -45.0]
+        );
+        assert_eq!(game.target_rotation(Target::Crystal(crystal)), [90.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Cushion(cushion)), [90.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Cloud(cloud)), [90.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Spawner(spawner)), [90.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Painting(painting)), [0.0, -45.0]);
+        assert_eq!(game.target_rotation(Target::Dragon(dragon_id)), [90.0, 0.0]);
+        // A relative turn under `at @s` keeps the turned angles, and the
+        // rotation selector arguments match them.
+        assert!(game.run_command(
+            "execute as @e[type=minecraft:tnt,limit=1] at @s run rotate @s ~ ~"
+        ));
+        assert_eq!(game.tnts.last().unwrap().rotation, [90.0, -45.0]);
+        assert!(game.run_command(
+            "execute if entity @e[type=minecraft:tnt,y_rotation=90,x_rotation=-45,limit=1]"
+        ));
     }
     #[test]
     fn an_absolute_turn_keeps_the_riders_angle_to_the_vehicle() {
