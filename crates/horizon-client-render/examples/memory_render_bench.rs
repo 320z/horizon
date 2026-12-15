@@ -4,11 +4,16 @@
 //! metadata-only sprites, and CPU prepared-texture mip chains. Each phase
 //! reports live heap before/retained/after-drop, peak live heap during the
 //! phase, gross allocation calls+bytes during the phase (example-local
-//! counting allocator), and VmRSS/VmHWM from /proc/self/status. A
-//! deterministic FNV-1a hash over every phase's data is computed twice in
-//! the same process; a mismatch exits nonzero. Memory numbers are never
-//! hashed (they legitimately differ between the two passes, e.g. overlay
-//! cache hits).
+//! counting allocator; the /proc sampler's own allocations are measured
+//! and subtracted back out), and VmRSS/VmHWM from /proc/self/status. A
+//! deterministic FNV-1a hash is computed twice in the same process; a
+//! mismatch exits nonzero. It covers each phase's input/retained data,
+//! except the prepared-texture phase, whose internals have no accessor:
+//! there the hash covers the input atlas plus mip chains independently
+//! regenerated through the public `mipmap::generate`, so downsampling
+//! changes are visible but `PreparedTextures` wiring changes are not.
+//! Memory numbers are never hashed (they legitimately differ between the
+//! two passes, e.g. overlay cache hits).
 //!
 //! Why here and not in horizon-client's resource_memory.rs: that bench
 //! needs a prepared RESOURCES root (and optionally a GAME_DIR), loads the
@@ -164,23 +169,30 @@ fn phase_start() -> Start {
         bytes: ALLOC_BYTES.load(Relaxed),
     }
 }
-fn snap() -> Snap {
-    // Heap counters first; the /proc read below allocates and must not
-    // pollute the retained snapshot.
-    let s = Snap {
+fn heap_snap() -> Snap {
+    Snap {
         live: LIVE.load(Relaxed),
         peak: PHASE_PEAK.load(Relaxed),
         calls: ALLOC_CALLS.load(Relaxed),
         bytes: ALLOC_BYTES.load(Relaxed),
         rss_kb: 0,
         hwm_kb: 0,
-    };
+    }
+}
+/// Heap counters captured before the /proc read, returned with the RSS
+/// values it found, plus a second heap snapshot taken right after it so
+/// callers can subtract the sampler's own allocations from phase totals.
+/// The second snapshot is also the correct `end` for phases that retain
+/// their object into the next phase (no drop between the two reads).
+fn retained_snap() -> (Snap, Snap) {
+    let ret = heap_snap();
     let (rss_kb, hwm_kb) = proc_mem_kb();
-    Snap {
+    let with_rss = Snap {
         rss_kb,
         hwm_kb,
-        ..s
-    }
+        ..ret
+    };
+    (with_rss, heap_snap())
 }
 
 struct Phase {
@@ -201,9 +213,10 @@ fn record(
     phases: &mut Vec<Phase>,
     overall: &mut Fnv,
     name: &str,
-    note: &str,
+    note: String,
     st: Start,
     retained: Snap,
+    sampler_post: Snap,
     end: Snap,
     items: u64,
     hash: u64,
@@ -211,17 +224,22 @@ fn record(
     overall.str(name);
     overall.u64(hash);
     overall.u64(items);
+    // `retained` holds heap counters from before its /proc read and
+    // `sampler_post` from right after it; their difference is exactly the
+    // sampler's allocations, which are not phase work.
+    let sampler_calls = sampler_post.calls.wrapping_sub(retained.calls);
+    let sampler_bytes = sampler_post.bytes.wrapping_sub(retained.bytes);
     phases.push(Phase {
         name: name.to_owned(),
-        note: note.to_owned(),
+        note,
         items,
         hash,
         live_before: st.live,
         live_retained: retained.live,
         peak_retained: retained.peak,
         live_after_drop: end.live,
-        alloc_calls: end.calls.wrapping_sub(st.calls),
-        alloc_bytes: end.bytes.wrapping_sub(st.bytes),
+        alloc_calls: end.calls.wrapping_sub(st.calls).wrapping_sub(sampler_calls),
+        alloc_bytes: end.bytes.wrapping_sub(st.bytes).wrapping_sub(sampler_bytes),
         rss_kb: retained.rss_kb,
         hwm_kb: retained.hwm_kb,
     });
@@ -438,7 +456,7 @@ fn hash_library(
                             }
                             h.u64(e.faces.len() as u64);
                             for (dir, face) in &e.faces {
-                                h.str(&format!("{dir:?}"));
+                                h.str(dir.name());
                                 match face {
                                     None => h.u64(0),
                                     Some(f) => {
@@ -513,6 +531,69 @@ fn hash_sprites(sprites: &Sprites, include_pixels: bool, h: &mut Fnv) -> u64 {
     sprites.count() as u64
 }
 
+/// Inserts every name and reports how many requested sprites share a
+/// retained layer with another name: identical still textures dedupe by
+/// design, and past the renderer's layer limit (`sprites::max_layers`)
+/// further names share the missing-texture layer instead of their own.
+/// The returned counts let the phase note state both numbers rather than
+/// silently counting substitutions as retained sprites.
+fn insert_all(sprites: &mut Sprites, names: &[String], what: &str) -> (usize, usize) {
+    for name in names {
+        sprites
+            .insert(name)
+            .unwrap_or_else(|e| panic!("{what} sprite insert failed for {name}: {e:?}"));
+    }
+    let distinct: std::collections::HashSet<u32> = sprites.layers.values().copied().collect();
+    (names.len(), names.len().saturating_sub(distinct.len()))
+}
+fn layer_note(requested: usize, shared: usize, retained: u64) -> String {
+    if shared == 0 {
+        format!("requested {requested} sprites; {retained} retained layers")
+    } else {
+        format!(
+            "requested {requested} sprites; {retained} retained layers; {shared} names share a layer (still-texture dedupe or layer-limit substitution)"
+        )
+    }
+}
+/// Hashes mip chains regenerated from the finished atlas through the
+/// public `mipmap::generate`, mirroring `gfx::mip_chain_layers`' per-layer
+/// settings handling. `PreparedTextures` exposes no accessor for its
+/// chains, so this verifies the downsampling algorithm and its inputs,
+/// not the prepared struct's internal wiring.
+fn hash_mip_outputs(sprites: &Sprites, h: &mut Fnv) {
+    use horizon_client_render::mipmap::{Image, Settings, generate};
+    let size = sprites.size;
+    let layer_bytes = (size * size * 4) as usize;
+    let below = size.trailing_zeros();
+    h.u64(u64::from(below));
+    h.usize(sprites.mips.len());
+    for (idx, layer) in sprites.pixels.chunks_exact(layer_bytes).enumerate() {
+        let base = Image {
+            width: size,
+            height: size,
+            pixels: layer.as_chunks::<4>().0.to_vec(),
+        };
+        let s = sprites.mips.get(idx).copied().unwrap_or_default();
+        let has_transparent = s.has_transparent || base.pixels.iter().any(|p| p[3] == 0);
+        let images = generate(
+            base,
+            below,
+            Settings {
+                has_transparent,
+                ..s
+            },
+        );
+        h.usize(images.len());
+        for img in &images {
+            h.u64(u64::from(img.width));
+            h.u64(u64::from(img.height));
+            for px in &img.pixels {
+                h.bytes(px);
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------- workload
 fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
     let mut phases: Vec<Phase> = Vec::new();
@@ -521,17 +602,18 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
     // baseline
     {
         let st = phase_start();
-        let s = snap();
+        let (s, post) = retained_snap();
         let mut h = Fnv::new();
         h.str("baseline");
         record(
             &mut phases,
             &mut overall,
             "baseline",
-            "",
+            String::new(),
             st,
             s,
-            s,
+            post,
+            post,
             0,
             h.done(),
         );
@@ -551,15 +633,16 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
                 h.str(o);
             }
         }
-        let s = snap();
+        let (s, post) = retained_snap();
         record(
             &mut phases,
             &mut overall,
             "pack_discovery",
-            "retained for overlay phase",
+            "retained for overlay phase".to_owned(),
             st,
             s,
-            s,
+            post,
+            post,
             packs_vec.len() as u64,
             h.done(),
         );
@@ -573,15 +656,16 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
             .expect("resource_root overlay build");
         let mut h = Fnv::new();
         let n = hash_listing(&overlay_root, &mut h);
-        let s = snap();
+        let (s, post) = retained_snap();
         record(
             &mut phases,
             &mut overall,
             "pack_overlay_build",
-            "retained for model/sprite phases",
+            "retained for model/sprite phases".to_owned(),
             st,
             s,
-            s,
+            post,
+            post,
             n,
             h.done(),
         );
@@ -600,17 +684,18 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let (ok, elems) = hash_library(&library, &fx.tiny_models, &mut h);
         h.u64(ok);
         h.u64(elems);
-        let s = snap();
+        let (s, post) = retained_snap();
         drop(library);
         drop(parsed);
-        let e = snap();
+        let e = heap_snap();
         record(
             &mut phases,
             &mut overall,
             "models_tiny_parse_library_resolve",
-            "",
+            String::new(),
             st,
             s,
+            post,
             e,
             fx.tiny_models.len() as u64,
             h.done(),
@@ -629,17 +714,18 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let (ok, elems) = hash_library(&library, &fx.many_models, &mut h);
         h.u64(ok);
         h.u64(elems);
-        let s = snap();
+        let (s, post) = retained_snap();
         drop(library);
         drop(parsed);
-        let e = snap();
+        let e = heap_snap();
         record(
             &mut phases,
             &mut overall,
             "models_many_parse_library_resolve",
-            "over pack overlay",
+            "over pack overlay".to_owned(),
             st,
             s,
+            post,
             e,
             fx.many_models.len() as u64,
             h.done(),
@@ -651,22 +737,22 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let st = phase_start();
         let source = ResourceSource::directory(fx.tiny_root.clone());
         let mut sprites = Sprites::new(source);
-        for name in &fx.tiny_sprites {
-            sprites.insert(name).expect("tiny sprite insert");
-        }
+        let (requested, shared) = insert_all(&mut sprites, &fx.tiny_sprites, "tiny");
         sprites.finish();
         let mut h = Fnv::new();
         let items = hash_sprites(&sprites, true, &mut h);
-        let s = snap();
+        let (s, post) = retained_snap();
+        let note = layer_note(requested, shared, items);
         drop(sprites);
-        let e = snap();
+        let e = heap_snap();
         record(
             &mut phases,
             &mut overall,
             "sprites_tiny_finish",
-            "",
+            note,
             st,
             s,
+            post,
             e,
             items,
             h.done(),
@@ -678,22 +764,23 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let st = phase_start();
         let source = ResourceSource::directory(overlay_root.clone());
         let mut sprites = Sprites::new(source);
-        for name in &fx.many_sprites {
-            sprites.insert(name).expect("many sprite insert");
-        }
+        let (requested, shared) = insert_all(&mut sprites, &fx.many_sprites, "many");
         sprites.finish();
         let mut h = Fnv::new();
         let items = hash_sprites(&sprites, true, &mut h);
-        let s = snap();
+        let (s, post) = retained_snap();
+        let mut note = layer_note(requested, shared, items);
+        note.push_str("; over pack overlay");
         drop(sprites);
-        let e = snap();
+        let e = heap_snap();
         record(
             &mut phases,
             &mut overall,
             "sprites_many_finish",
-            "over pack overlay",
+            note,
             st,
             s,
+            post,
             e,
             items,
             h.done(),
@@ -705,38 +792,39 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let st = phase_start();
         let source = ResourceSource::directory(overlay_root.clone());
         let mut sprites = Sprites::new(source);
-        for name in &fx.many_sprites {
-            sprites.insert(name).expect("metadata sprite insert");
-        }
+        let (requested, shared) = insert_all(&mut sprites, &fx.many_sprites, "metadata-only");
         sprites.finish_without_pixels();
         let mut h = Fnv::new();
         let items = hash_sprites(&sprites, false, &mut h);
-        let s = snap();
+        let (s, post) = retained_snap();
+        let mut note = layer_note(requested, shared, items);
+        note.push_str("; finish_without_pixels");
         drop(sprites);
-        let e = snap();
+        let e = heap_snap();
         record(
             &mut phases,
             &mut overall,
             "sprites_many_metadata_only",
-            "finish_without_pixels",
+            note,
             st,
             s,
+            post,
             e,
             items,
             h.done(),
         );
     }
 
-    // CPU prepared mip chains from a finished many-sprite atlas
+    // CPU prepared mip chains from a finished many-sprite atlas. The atlas
+    // is built and finished before the phase starts, so this row measures
+    // mip preparation (plus hashing) only, not atlas construction.
     {
-        let st = phase_start();
         let source = ResourceSource::directory(overlay_root.clone());
         let mut sprites = Sprites::new(source);
-        for name in &fx.many_sprites {
-            sprites.insert(name).expect("prepared sprite insert");
-        }
+        let (requested, shared) = insert_all(&mut sprites, &fx.many_sprites, "prepared");
         sprites.finish();
         let border = vec![255u8; (sprites.size * sprites.size * 4) as usize];
+        let st = phase_start();
         let prepared = PreparedTextures::new(
             &sprites.pixels,
             sprites.size,
@@ -744,22 +832,26 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
             &sprites.mips,
             (&border, sprites.size),
         );
+        drop(border);
         let mut h = Fnv::new();
-        // PreparedTextures internals are opaque; hash its exact input atlas.
         let items = hash_sprites(&sprites, true, &mut h);
-        h.usize(border.len());
-        let s = snap();
+        hash_mip_outputs(&sprites, &mut h);
+        let (s, post) = retained_snap();
+        let mut note = layer_note(requested, shared, items);
+        note.push_str(
+            "; baseline after atlas finish; hash = input atlas + regenerated mip outputs (prepared internals opaque)",
+        );
         drop(prepared);
         drop(sprites);
-        drop(border);
-        let e = snap();
+        let e = heap_snap();
         record(
             &mut phases,
             &mut overall,
             "texture_mips_prepared",
-            "hash from input pixels; prepared internals opaque",
+            note,
             st,
             s,
+            post,
             e,
             items,
             h.done(),
@@ -769,10 +861,21 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
     drop(overlay_root);
     {
         let st = phase_start();
-        let s = snap();
+        let (s, post) = retained_snap();
         let mut h = Fnv::new();
         h.str("done");
-        record(&mut phases, &mut overall, "done", "", st, s, s, 0, h.done());
+        record(
+            &mut phases,
+            &mut overall,
+            "done",
+            String::new(),
+            st,
+            s,
+            post,
+            post,
+            0,
+            h.done(),
+        );
     }
     (phases, overall.done())
 }
@@ -958,6 +1061,39 @@ fn print_json(phases: &[Phase], overall_hash: u64, small: bool, scale: usize) {
     println!("}}");
 }
 
+/// Creates a fresh `horizon-memory-render-bench-<pid>[-n]` directory under
+/// `base`, retrying with a suffix if a previous run's directory is still
+/// there. Never removes anything.
+fn make_scratch_dir(base: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let mut n = 0u32;
+    loop {
+        let candidate = if n == 0 {
+            base.join(format!("horizon-memory-render-bench-{pid}"))
+        } else {
+            base.join(format!("horizon-memory-render-bench-{pid}-{n}"))
+        };
+        match fs::create_dir(&candidate) {
+            Ok(()) => return candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => panic!("create scratch dir {}: {e}", candidate.display()),
+        }
+    }
+}
+/// Removes the scratch directory this run created on drop (including
+/// during panic unwinding from a failed load), unless `--keep` was given.
+struct ScratchGuard {
+    path: PathBuf,
+    keep: bool,
+}
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut small, mut scale, mut json, mut keep) = (false, 1usize, false, false);
@@ -1001,22 +1137,34 @@ fn main() {
         i += 1;
     }
 
-    let scratch = dir_arg.unwrap_or_else(|| {
-        std::env::temp_dir().join(format!(
-            "horizon-memory-render-bench-{}",
-            std::process::id()
-        ))
+    // Validate the scaled count before touching the filesystem at all.
+    let scaled_many = 800usize.checked_mul(scale).unwrap_or_else(|| {
+        eprintln!("--scale {scale} overflows the many-fixture count (800 * scale)");
+        std::process::exit(2);
     });
-    let _ = fs::remove_dir_all(&scratch);
-    fs::create_dir_all(&scratch).expect("create scratch dir");
+    let (tiny_count, many_count) = if small { (8, 24) } else { (8, scaled_many) };
 
-    let (tiny_count, many_count) = if small { (8, 24) } else { (8, 800 * scale) };
+    // The scratch directory is a fresh run-specific child of --dir (or of
+    // the system temp dir): a supplied --dir itself is never deleted or
+    // emptied, only the directory this run created below it.
+    let base = dir_arg.unwrap_or_else(std::env::temp_dir);
+    fs::create_dir_all(&base).expect("create scratch base dir");
+    let scratch = make_scratch_dir(&base);
+    let guard = ScratchGuard {
+        path: scratch.clone(),
+        keep,
+    };
     let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
     let tiny_root = scratch.join("tiny");
     let vanilla_root = scratch.join("vanilla");
     let packs_dir = scratch.join("packs");
     let (tiny_sprites, tiny_models) = generate_root(&tiny_root, tiny_count, 4, &mut noise);
-    let (many_sprites, many_models) = generate_root(&vanilla_root, many_count, 50, &mut noise);
+    // With --small the packs override sprites b0..b16 with one-frame PNGs;
+    // an animated period of 17 keeps b17 animated outside that range so the
+    // metadata-only row still exercises multi-frame animation retention.
+    let many_animated_every = if small { 17 } else { 50 };
+    let (many_sprites, many_models) =
+        generate_root(&vanilla_root, many_count, many_animated_every, &mut noise);
     generate_packs(&packs_dir, many_count.min(16), &mut noise);
     let fx = Fixture {
         tiny_root,
@@ -1054,9 +1202,9 @@ fn main() {
     } else if !mismatch {
         print_table(&phases, overall1, small, scale);
     }
-    if !keep {
-        let _ = fs::remove_dir_all(&scratch);
-    }
+    // Drop the guard explicitly so cleanup has happened before the
+    // mismatch exit below (process::exit bypasses destructors).
+    drop(guard);
     if mismatch {
         eprintln!(
             "HASH MISMATCH: first={overall1:016x} second={overall2:016x} (generated={gen_hash:016x})"
