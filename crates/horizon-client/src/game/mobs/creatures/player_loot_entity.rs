@@ -46,22 +46,21 @@ impl Game<'_> {
             e
         };
         if let Some(conn) = guest {
-            if self.lan_acting == Some(conn) {
-                // The guest's own turn records their name and uuid together.
-                let profile = self.lan_acting_name.clone().map(|name| {
-                    (
-                        name,
-                        self.lan_acting_uuid
-                            .map(horizon_client::lan::playerdata::uuid_ints),
-                    )
-                });
-                return own(self, profile);
-            }
-            if self.lan_acting.is_none()
-                && let Some(entity) = self.as_guest(conn, |g| {
-                    own(g, Some((g.options.player_name(), g.player_uuid_of(None))))
-                })
-            {
+            // `as_guest_here` runs in place when this guest is already acting,
+            // and swaps them in otherwise; either way the turn's recorded
+            // name and uuid are theirs together.
+            if let Some(entity) = self.as_guest_here(conn, |g| {
+                own(
+                    g,
+                    g.lan_acting_name.clone().map(|name| {
+                        (
+                            name,
+                            g.lan_acting_uuid
+                                .map(horizon_client::lan::playerdata::uuid_ints),
+                        )
+                    }),
+                )
+            }) {
                 return entity;
             }
             // The guest's game is unavailable: the profile, if any, comes
