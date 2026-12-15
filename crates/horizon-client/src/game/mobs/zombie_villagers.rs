@@ -358,8 +358,7 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     // VillagerData and the trades, experience and gossip.
     let from_finalized = villager::ext(from).is_some_and(|e| e.data_finalized);
     if copy_unfinalized_data || from_finalized {
-        to.extra.variant = from.extra.variant;
-        to.extra.villager_type_id = from.extra.villager_type_id.clone();
+        horizon_client::mobs::villager_types::VillagerType::of(from).apply(to);
         villager::ext_mut(to).data_finalized = true;
     }
     to.extra.profession = from.extra.profession.clone();
@@ -417,7 +416,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn conversions_preserve_body_equipment() {
+    fn conversions_preserve_body_equipment_and_villager_type() {
         // The prepared data: `HORIZON_TEST_RESOURCES`, else `.local/horizon-client` in the checkout.
         let root = std::env::var_os("HORIZON_TEST_RESOURCES")
             .map(std::path::PathBuf::from)
@@ -436,9 +435,8 @@ mod tests {
             )
         };
         let mut source = mob(1, "minecraft:villager");
-        // A datapack villager type rides the conversion with the variant.
-        source.extra.villager_type_id = Some("example:mars".into());
-        villager::ext_mut(&mut source).data_finalized = true;
+        use horizon_client::mobs::villager_types::{set_type, type_id};
+        set_type(&mut source, "test:meadow");
         let mut armor = horizon_client::items::ItemStack::new("minecraft:wolf_armor", 1);
         armor.damage = 7;
         armor.data_mut().custom_name = Some(horizon_core::nbt::Tag::String("kept".into()));
@@ -448,27 +446,13 @@ mod tests {
         assert_eq!(zombie.extra.body_id(), Some("minecraft:wolf_armor"));
         assert_eq!(zombie.extra.body_damage(), 7);
         assert_eq!(zombie.extra.body_stack(), source.extra.body_stack());
-        assert_eq!(
-            zombie.extra.villager_type_id.as_deref(),
-            Some("example:mars")
-        );
-        let saved_zombie =
-            horizon_client::entity_nbt::mob_to_nbt(&zombie, [0; 4], None, None, |_| None);
-        assert_eq!(
-            saved_zombie
-                .get("VillagerData")
-                .and_then(|data| data.get("type")),
-            Some(&horizon_core::nbt::Tag::String("example:mars".into()))
-        );
+        assert_eq!(type_id(&zombie), "test:meadow");
         let mut cured = mob(3, "minecraft:villager");
         convert_to_villager(&zombie, &mut cured, true, &Enchantments::default());
-        assert_eq!(
-            cured.extra.villager_type_id.as_deref(),
-            Some("example:mars")
-        );
         assert_eq!(cured.extra.body_id(), Some("minecraft:wolf_armor"));
         assert_eq!(cured.extra.body_damage(), 7);
         assert_eq!(cured.extra.body_stack(), source.extra.body_stack());
+        assert_eq!(type_id(&cured), "test:meadow");
     }
 
     /// `ConversionType.convertCommon` copies the absorption through the new

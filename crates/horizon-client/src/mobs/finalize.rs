@@ -1191,7 +1191,7 @@ pub fn spawn_egg_offspring(
     species: Species,
     variant: u8,
     color: u8,
-    villager_type_id: Option<String>,
+    villager_type: Option<Arc<str>>,
 ) {
     set_baby(child, true);
     child.extra.variant = variant;
@@ -1200,7 +1200,7 @@ pub fn spawn_egg_offspring(
     // so its egg offspring is fresh-created (`initializeZombieVillagerData`)
     // and never takes the parent's custom type.
     if species == Species::Villager {
-        child.extra.villager_type_id = villager_type_id;
+        child.extra.villager_type = villager_type;
     }
     if species == Species::Sheep {
         child.extra.color = color;
@@ -1963,8 +1963,9 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
             }
         }
         // PiglinAi.initMemories: HUNTED_RECENTLY for 30 to 120 seconds.
-        let hunt = self.uniform(600, 2400);
-        set_memory(m, "hunted_recently", 1, i64::from(hunt));
+        let hunt = i64::from(self.uniform(600, 2400));
+        m.extra.piglin.hunt_wait = Some(hunt);
+        set_memory(m, "hunted_recently", 1, hunt);
         self.populate(m);
         self.enchant(m);
         self.mob(m, g)
@@ -2073,8 +2074,10 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
     fn villager_type(&mut self, m: &mut Mob) {
         if !super::villager::ext(m).is_some_and(|e| e.data_finalized) {
             let at = block(m);
-            m.extra.variant = self.level.mob_maps().villager_type(&self.level.biome(at));
-            m.extra.villager_type_id = None;
+            self.level
+                .mob_maps()
+                .villager_type(&self.level.biome(at))
+                .apply(m);
             super::villager::ext_mut(m).data_finalized = true;
         }
     }
@@ -2970,7 +2973,7 @@ mod tests {
         }
         let data = crate::mobs::MobTypes::load(&root).unwrap();
         let kind = std::sync::Arc::new(data.types.get("minecraft:villager").unwrap().clone());
-        let offspring = |custom: Option<String>| {
+        let offspring = |custom: Option<Arc<str>>| {
             let mut child = crate::mobs::Mob::new(
                 2,
                 kind.clone(),
@@ -2988,7 +2991,7 @@ mod tests {
         let round_trip = |child: &crate::mobs::Mob| {
             let saved = crate::entity_nbt::mob_to_nbt(child, [0; 4], None, None, |_| None);
             let reloaded = crate::entity_nbt::mob_from_nbt(&saved, &types, 3, None).unwrap();
-            (saved, reloaded.extra.villager_type_id.clone())
+            (saved, reloaded.extra.villager_type.clone())
         };
 
         let custom_type = |tag: &horizon_core::nbt::Tag| {
@@ -2998,7 +3001,7 @@ mod tests {
         };
         let child = offspring(Some("example:mars".into()));
         assert_eq!(
-            child.extra.villager_type_id.as_deref(),
+            child.extra.villager_type.as_deref(),
             Some("example:mars")
         );
         let (saved, reloaded) = round_trip(&child);
@@ -3009,7 +3012,7 @@ mod tests {
         );
 
         let child = offspring(None);
-        assert_eq!(child.extra.villager_type_id, None);
+        assert_eq!(child.extra.villager_type, None);
         let (saved, reloaded) = round_trip(&child);
         assert_eq!(reloaded, None);
         assert_eq!(
@@ -3035,7 +3038,7 @@ mod tests {
             0,
             Some("example:mars".into()),
         );
-        assert_eq!(zombie_child.extra.villager_type_id, None);
+        assert_eq!(zombie_child.extra.villager_type, None);
     }
     /// #7877: `/attribute <mob> <attr> modifier add` hands `add_modifier` an
     /// id typed at run time; it lands in the value, reads back, and goes.

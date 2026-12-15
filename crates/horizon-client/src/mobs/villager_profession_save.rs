@@ -4,17 +4,8 @@ use horizon_core::{identifier::Identifier, nbt::Tag};
 
 /// `VillagerData`: type, profession and level.
 pub fn villager_data(m: &Mob) -> Tag {
-    use crate::mobs::render::VILLAGER_TYPES;
-    // A saved type this build does not know by name (a datapack type) keeps
-    // its own id, as an unresolved profession keeps its (`ProfessionState`).
-    let ty = m.extra.villager_type_id.clone().unwrap_or_else(|| {
-        format!(
-            "minecraft:{}",
-            VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
-        )
-    });
     Tag::compound([
-        ("type", string(&ty)),
+        ("type", string(crate::mobs::villager_types::type_id(m))),
         ("profession", string(&m.extra.profession.id())),
         ("level", Tag::Int(m.extra.villager_level.max(1))),
     ])
@@ -76,27 +67,16 @@ pub fn has_decoded_villager_data(tag: &Tag) -> bool {
 }
 
 /// Apply a decoded record. A type among the built-ins takes its variant
-/// slot; any other well-formed id is kept unresolved (the variant slot is
-/// left alone) and written back by `villager_data`.
+/// slot; any other well-formed id is kept as a custom type identity and
+/// written back by `villager_data`.
 pub fn apply_villager_data(m: &mut Mob, decoded: &DecodedVillagerData) {
-    use crate::mobs::render::VILLAGER_TYPES;
+    use crate::mobs::villager_types::VillagerType;
     match decoded.type_id.as_deref() {
-        None => {
-            m.extra.variant = 0;
-            m.extra.villager_type_id = None;
-        }
-        Some(id) => {
-            let builtin = id
-                .strip_prefix("minecraft:")
-                .and_then(|path| VILLAGER_TYPES.iter().position(|t| *t == path));
-            match builtin {
-                Some(t) => {
-                    m.extra.variant = t as u8;
-                    m.extra.villager_type_id = None;
-                }
-                None => m.extra.villager_type_id = Some(id.to_owned()),
-            }
-        }
+        None => VillagerType::Vanilla(0).apply(m),
+        Some(id) => match VillagerType::vanilla(id) {
+            Some(kind) => kind.apply(m),
+            None => VillagerType::Custom(id.into()).apply(m),
+        },
     }
     m.extra.profession = decoded
         .profession_id

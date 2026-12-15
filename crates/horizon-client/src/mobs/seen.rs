@@ -33,9 +33,6 @@ pub struct Seen {
     pub target: Option<Who>,
     pub health: f32,
     pub variant: u8,
-    /// A villager's custom (non-built-in) `VillagerData.type` id, when it
-    /// has one: a bred child of this villager inherits it with the type.
-    pub villager_type_id: Option<Arc<str>>,
     /// A slime's or magma cube's size.
     pub size: i32,
     /// Dye colour (sheep).

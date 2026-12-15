@@ -61,7 +61,7 @@ fn an_egg_child_inherits_a_parents_custom_villager_type() {
     };
     let parent = spawn(&mut game, "minecraft:villager");
     let index = game.mobs.iter().position(|m| m.id == parent).unwrap();
-    game.mobs[index].extra.villager_type_id = Some("example:mars".into());
+    game.mobs[index].extra.villager_type = Some("example:mars".into());
     *game.held_mut() = Some(ItemStack::new("minecraft:villager_spawn_egg", 1));
     assert!(game.spawn_egg_offspring(index));
     let child = game
@@ -70,7 +70,7 @@ fn an_egg_child_inherits_a_parents_custom_villager_type() {
         .position(|m| m.id != parent && m.species() == Species::Villager)
         .unwrap();
     assert_eq!(
-        game.mobs[child].extra.villager_type_id.as_deref(),
+        game.mobs[child].extra.villager_type.as_deref(),
         Some("example:mars")
     );
     let saved =
