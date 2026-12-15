@@ -3749,19 +3749,16 @@ impl Game<'_> {
             // saved one) is held until its 7x7 is lit; only an unchosen
             // search runs here.
             let feet = match chosen {
-                Some(feet) => Some(feet),
+                Some(feet) => feet,
                 None => match self.server_player_spawn(spawn, &mut state) {
-                    Ok(feet) => Some(feet),
+                    Ok(feet) => feet,
                     Err(chunk) => {
                         self.spawn_wait.push((super::Dim::Overworld, chunk));
                         self.pending_spawns
-                            .push((conn, state.take(), entities, spawn, renamed, None, false));
-                        None
+                            .push((conn, state, entities, spawn, renamed, None, false));
+                        continue;
                     }
                 },
-            };
-            let Some(feet) = feet else {
-                continue;
             };
             if let Some(chunk) = self.spawn_area_missing(feet) {
                 self.spawn_wait.push((super::Dim::Overworld, chunk));
