@@ -387,7 +387,10 @@ pub fn server_ai_step(m: &mut Mob, cx: &mut Cx) {
         }
     }
     if !has_nectar(m) {
-        st(m).ticks_without_nectar += 1;
+        // Vanilla `int` increments wrap; a save can load `i32::MAX` here
+        // (`TicksSincePollination` now reads any numeric tag).
+        let ticks = &mut st(m).ticks_without_nectar;
+        *ticks = ticks.wrapping_add(1);
     }
     update_persistent_anger(m, cx.w);
 }
