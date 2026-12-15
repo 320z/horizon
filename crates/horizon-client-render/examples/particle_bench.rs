@@ -264,12 +264,19 @@ fn run_once(level: &ParticleLevel, emitters: &[Emitter], ticks: u32) -> Run {
         feed(&[u8::from(p.on_ground)]);
         // Roll is private on Particle; the snapshot reports it (and o_roll) for
         // rendered quads, so a roll-only divergence (FallingDust) still hashes.
+        // The quad's computed size, sprite and light are fed too, so a
+        // divergence limited to those fields cannot slip through.
         match engine.snapshot(p).quad {
             Some(quad) => {
                 feed(&[1]);
                 for c in quad.roll {
                     feed(&c.to_bits().to_le_bytes());
                 }
+                for c in quad.size {
+                    feed(&c.to_bits().to_le_bytes());
+                }
+                feed(quad.sprite.as_bytes());
+                feed(&quad.light.to_le_bytes());
             }
             None => feed(&[0]),
         }
