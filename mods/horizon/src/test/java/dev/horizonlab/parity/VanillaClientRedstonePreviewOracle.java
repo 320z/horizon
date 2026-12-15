@@ -12,13 +12,17 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RepeaterBlock;
+import net.minecraft.world.level.block.ScaffoldingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Checks the shipped onPlace methods on a powered client level, without a game
+ * Checks the shipped placement and update methods on a client level, without a game
  * window, and what a redstone ore attack leaves on that client: dust, then the
  * lit state set locally (never for an already lit ore, and never from a
  * right-click use on the client, which is particles only).
@@ -31,6 +35,14 @@ public final class VanillaClientRedstonePreviewOracle {
         RandomSource random;
 
         World() { super(null, null, null, null, 0, 0, null, false, 0, 0); }
+        int waterTicks;
+        @Override public void scheduleTick(BlockPos pos, Block block, int delay) {
+            throw new AssertionError("client scheduled " + block);
+        }
+        @Override public void scheduleTick(BlockPos pos, Fluid fluid, int delay) {
+            if (fluid != Fluids.WATER || delay != 5) throw new AssertionError("unexpected fluid tick");
+            waterTicks++;
+        }
         @Override public boolean isClientSide() { return true; }
         @Override public boolean hasNeighborSignal(BlockPos pos) { return true; }
         @Override public BlockState getBlockState(BlockPos pos) {
@@ -101,5 +113,19 @@ public final class VanillaClientRedstonePreviewOracle {
             check(world.particles > 0, "using " + block + " on the client must spawn the dust");
             check(world.sets.isEmpty(), "using unlit " + block + " on the client must not light it");
         }
+        var pos = BlockPos.ZERO;
+        var air = Blocks.AIR.defaultBlockState();
+        var world = world(unsafe, allocate, air);
+        var random = RandomSource.create(1L);
+        var locked = Blocks.REPEATER.defaultBlockState().setValue(RepeaterBlock.LOCKED, true);
+        if (locked.updateShape(world, world, pos, Direction.WEST, pos.west(), air, random) != locked) {
+            throw new AssertionError("client unlocked a repeater");
+        }
+        if (!locked.updateShape(world, world, pos, Direction.DOWN, pos.below(), air, random).isAir()) {
+            throw new AssertionError("repeater ignored its missing support");
+        }
+        var wet = Blocks.SCAFFOLDING.defaultBlockState().setValue(ScaffoldingBlock.WATERLOGGED, true);
+        wet.updateShape(world, world, pos, Direction.WEST, pos.west(), air, random);
+        if (world.waterTicks != 1) throw new AssertionError("missing water tick");
     }
 }
