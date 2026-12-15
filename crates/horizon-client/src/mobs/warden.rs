@@ -436,12 +436,14 @@ pub fn can_be_targeted(m: &Mob) -> bool {
 /// `Warden.canTargetEntity`: living, neither creative nor spectator, not a
 /// warden, not an ally, not entity-invulnerable (`Entity.isInvulnerable`:
 /// the permanent flag or the temporary window, not the player's
-/// invulnerable ability), alive.
+/// invulnerable ability) nor vanished, alive.
 pub fn can_target(w: &MobWorld, warden: u32, who: Who) -> bool {
     let targetable = match who {
         Who::Player => w
             .selected_player()
-            .is_some_and(|p| p.alive && !p.creative && !p.spectator && !p.entity_invulnerable),
+            .is_some_and(|p| {
+                p.alive && !p.creative && !p.spectator && !p.entity_invulnerable && !p.hidden
+            }),
         Who::Mob(id) => w
             .seen(id)
             .is_some_and(|s| s.alive && s.species != Species::Warden && !s.invulnerable),

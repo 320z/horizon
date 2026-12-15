@@ -157,7 +157,7 @@ impl Game<'_> {
         previous_angry: Option<Who>,
         accepted: bool,
     ) {
-        let wait = {
+        let hunt = {
             let changed_to_hoglin = {
                 let m = self.mobs.iter().find(|m| m.id == mob);
                 m.is_some_and(|m| {
@@ -177,18 +177,7 @@ impl Game<'_> {
                     && !m.is_baby()
                     && horizon_client::mobs::piglin::can_hunt(m)
             });
-            if accepted && recipient_ok && changed_to_hoglin {
-                Some(
-                    horizon_core::random::RandomSource::next_int_between_inclusive(
-                        &mut self.world.random,
-                        600,
-                        2400,
-                    )
-                    .unwrap_or(600),
-                )
-            } else {
-                None
-            }
+            accepted && recipient_ok && changed_to_hoglin
         };
         // A piglin or brute handed a target is angry at it, which outranks
         // its player and nemesis branches while it stands.
@@ -199,23 +188,14 @@ impl Game<'_> {
             })
             && let Some(who) = self.mobs[at].ai.target
         {
-            // The resulting target's species, for `setAngerTarget`'s hoglin
-            // hunt wait.
-            let species = match who {
-                Who::Mob(id) => self
-                    .mobs
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| m.species()),
-                Who::Player => None,
-            };
-            let hunt_before = self.mobs[at].extra.ints[0];
+            // Only a guarded hoglin anger target draws the hunt wait:
+            // `set_anger_target` samples it from the level random supplied
+            // here, and leaves any standing wait alone otherwise.
             horizon_client::mobs::piglin::set_anger_target(
                 &mut self.mobs[at],
                 who,
-                species,
+                hunt.then_some(&mut self.world.random),
             );
-            self.mobs[at].extra.ints[0] = wait.unwrap_or(hunt_before);
             // `PiglinAi.setAngerTarget`: a player anger target under the
             // `universal_anger` rule also starts the piglin's
             // `UNIVERSAL_ANGER` memory for 600 ticks (a brute's brain has
@@ -801,8 +781,12 @@ mod tests {
                 .get("minecraft:hoglin")
                 .unwrap()
                 .clone();
-            game.mobs
-                .push(Mob::new(9001, piglin_kind.clone(), Vec3::new(0.0, 64.0, 0.0), 0.0));
+            game.mobs.push(Mob::new(
+                9001,
+                piglin_kind.clone(),
+                Vec3::new(0.0, 64.0, 0.0),
+                0.0,
+            ));
             game.mobs
                 .push(Mob::new(9002, hoglin_kind, Vec3::new(3.0, 64.0, 0.0), 0.0));
             game.mobs
@@ -815,12 +799,14 @@ mod tests {
                 }])
                 .unwrap();
             };
-            // Sentinel: construction already set an initial hunt wait.
+            // Sentinel: a fresh anger target replaces any previous hunt wait.
             game.mobs
                 .iter_mut()
                 .find(|m| m.id == 9001)
                 .unwrap()
-                .extra.ints[0] = 42;
+                .extra
+                .piglin
+                .hunt_wait = Some(42);
             alert(game);
             let recipient = game.mobs.iter().find(|m| m.id == 9001).unwrap();
             assert_eq!(recipient.ai.target, Some(Who::Mob(9002)));
@@ -831,20 +817,28 @@ mod tests {
             );
             assert_eq!(recipient.extra.anger, 600, "the recipient's anger counter");
             assert!(
-                (600..=2400).contains(&recipient.extra.ints[0]),
-                "the recipient waits before hunting again: {}",
-                recipient.extra.ints[0]
+                matches!(recipient.extra.piglin.hunt_wait, Some(600..=2400)),
+                "the recipient waits before hunting again: {:?}",
+                recipient.extra.piglin.hunt_wait
             );
             // A duplicate alert for the target already held draws no new wait.
             game.mobs
                 .iter_mut()
                 .find(|m| m.id == 9001)
                 .unwrap()
-                .extra.ints[0] = 42;
+                .extra
+                .piglin
+                .hunt_wait = Some(42);
             alert(game);
             assert_eq!(
-                game.mobs.iter().find(|m| m.id == 9001).unwrap().extra.ints[0],
-                42,
+                game.mobs
+                    .iter()
+                    .find(|m| m.id == 9001)
+                    .unwrap()
+                    .extra
+                    .piglin
+                    .hunt_wait,
+                Some(42),
                 "re-alerting the held hoglin starts no second wait"
             );
             // `setAngerTargetIfCloserThanCurrent` keys on the `ANGRY_AT`
@@ -853,14 +847,21 @@ mod tests {
             // the wait when the anger target changes to it.
             {
                 let m = game.mobs.iter_mut().find(|m| m.id == 9001).unwrap();
-                m.extra.ints[0] = 42;
+                m.extra.piglin.hunt_wait = Some(42);
                 m.extra.piglin.angry_at = Some(Who::Mob(9003));
                 m.extra.anger = 600;
             }
             alert(game);
             assert!(
-                (600..=2400).contains(
-                    &game.mobs.iter().find(|m| m.id == 9001).unwrap().extra.ints[0]
+                matches!(
+                    game.mobs
+                        .iter()
+                        .find(|m| m.id == 9001)
+                        .unwrap()
+                        .extra
+                        .piglin
+                        .hunt_wait,
+                    Some(600..=2400)
                 ),
                 "changing the ANGRY_AT memory to the hoglin starts the wait"
             );
@@ -869,12 +870,13 @@ mod tests {
                 Some(Who::Mob(9002))
             );
             // A hoglin that cannot be hunted starts no wait in a recipient.
-            // (Sentinel: construction already set an initial hunt wait.)
             game.mobs
                 .iter_mut()
                 .find(|m| m.id == 9003)
                 .unwrap()
-                .extra.ints[0] = 42;
+                .extra
+                .piglin
+                .hunt_wait = Some(42);
             game.mobs
                 .iter_mut()
                 .find(|m| m.id == 9002)
@@ -888,8 +890,14 @@ mod tests {
             }])
             .unwrap();
             assert_eq!(
-                game.mobs.iter().find(|m| m.id == 9003).unwrap().extra.ints[0],
-                42,
+                game.mobs
+                    .iter()
+                    .find(|m| m.id == 9003)
+                    .unwrap()
+                    .extra
+                    .piglin
+                    .hunt_wait,
+                Some(42),
                 "an unhuntable hoglin starts no wait"
             );
         });
