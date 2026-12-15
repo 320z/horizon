@@ -549,8 +549,8 @@ impl<'r> BlockSection<'r> {
     pub fn heap_bytes(&self) -> [usize; 2] {
         let mut free_bytes = 0;
         if let Some(free) = &self.free {
-            free_bytes = free.capacity() * std::mem::size_of::<u32>()
-                + std::mem::size_of::<Vec<u32>>();
+            free_bytes =
+                free.capacity() * std::mem::size_of::<u32>() + std::mem::size_of::<Vec<u32>>();
         }
         [
             self.storage
