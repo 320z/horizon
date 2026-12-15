@@ -41,6 +41,9 @@ impl Game<'_> {
         rotation: [f32; 3],
     ) {
         self.detach_remote_tracking_entity(id);
+        if self.tracks_remote_entity(id) {
+            self.detach_replaced_rider(id);
+        }
         // ClientLevel.addEntity removes the entity under this id first
         // (removeEntity, DISCARDED): a camera on the entity it replaces
         // returns to the local player, with its spectator chain cleared.
@@ -82,6 +85,7 @@ impl Game<'_> {
             if kind == "minecraft:item" {
                 r.pending_items.insert(id, (position, Vec3::ZERO));
             }
+
             r.entities.insert(
                 id,
                 Tracked {
@@ -367,6 +371,20 @@ impl Game<'_> {
                         steps: 3,
                     },
                 );
+                return;
+            }
+            // General rows have Entity's immediate interpolation handler.
+            let rows = &mut self.resident_entities.general.rows;
+            if let Some(i) = rows.iter().position(|row| row.id == id as u32) {
+                rows.update(i, |row| {
+                    if path.is_some() {
+                        row.position = at;
+                        row.previous = at;
+                    }
+                    if let Some((yaw, pitch)) = rotation {
+                        row.rotation = [yaw, pitch];
+                    }
+                });
                 return;
             }
             if r.cart_lerps.contains_key(&id) {

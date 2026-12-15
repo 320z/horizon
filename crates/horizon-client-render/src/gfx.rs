@@ -1446,8 +1446,8 @@ pub struct Frame<'a> {
     pub outline_after_terrain: bool,
     /// `BlockOutlineRenderState.highContrast`: a thick black outline under a bright one.
     pub outline_high_contrast: bool,
-    /// The PvP & HUD page's outline and hit colour (`pvp::Frame`; default: vanilla's).
-    pub pvp: crate::pvp::Frame,
+    /// The outline, hurt overlay and glint colours a crate above set (`horizon_hooks::look`).
+    pub look: horizon_hooks::look::Frame,
     /// `lines` with a colour and pixel width (`gizmos::camera_relative`):
     /// the fishing line and debug gizmos, depth tested, then gizmos drawn
     /// over everything.
@@ -6165,9 +6165,9 @@ impl Renderer {
         });
         self.depth.is_some()
     }
-    /// VSync on presents with Fifo, capped to the display's refresh rate in a
-    /// window and in fullscreen alike; Horizon's present-mode setting applies
-    /// only with VSync off (`window::chosen_present_mode`).
+    /// VSync on presents with Fifo first, capped to the display's refresh
+    /// rate in a window and in fullscreen alike; Horizon's present-mode
+    /// setting applies only with VSync off (`window::chosen_present_mode`).
     pub fn set_present_mode(&mut self, vsync: bool, mode: crate::graphics::PresentMode) {
         use crate::graphics::PresentMode as P;
         use crate::window::{PresentMode, chosen_present_mode};
@@ -6190,11 +6190,20 @@ impl Renderer {
         let mode = match chosen_present_mode(&supported, vsync, setting) {
             Some(PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
             Some(PresentMode::Immediate) => wgpu::PresentMode::Immediate,
-            _ => wgpu::PresentMode::Fifo,
+            Some(PresentMode::Fifo) => wgpu::PresentMode::Fifo,
+            // No known mode is offered (an offscreen renderer was given
+            // none): keep the configured mode instead of forcing a Fifo
+            // the surface may not offer (#21436).
+            None => return,
         };
-        if self.config.present_mode != mode && self.surface.is_some() {
+        if self.config.present_mode != mode {
             self.config.present_mode = mode;
-            self.configure_surface();
+            // With no surface yet the mode is kept in the config, so the
+            // surface takes it when one is made, instead of dropping the
+            // caller's choice until the settings next apply.
+            if self.surface.is_some() {
+                self.configure_surface();
+            }
         }
     }
     /// Follows the window to `width` x `height`. A size the swapchain can't take
@@ -10142,9 +10151,9 @@ impl Renderer {
             colored_count: [
                 frame.colored_lights.len().min(crate::dynamic_light::MAX) as u32,
                 // PvP & HUD's hit colour: entity.wgsl's hurt texel, 0 for vanilla's.
-                frame.pvp.hurt_texel,
+                frame.look.hurt_texel,
                 // PvP & HUD's glint colour: entity.wgsl's `tinted_glint`, 0 for vanilla's.
-                frame.pvp.glint,
+                frame.look.glint,
                 0,
             ],
             emissive_layers: {
@@ -11456,7 +11465,7 @@ impl Renderer {
                 }
             };
             // A custom outline (PvP & HUD) takes the bright stroke's colour, scales both widths.
-            let (custom, scale) = frame.pvp.outline.map_or((None, 1.0), |(c, s)| (Some(c), s));
+            let (custom, scale) = frame.look.outline.map_or((None, 1.0), |o| (Some(o.0), o.1));
             if frame.outline_high_contrast {
                 stroke(0xff00_0000, 7.0 * scale, lines);
                 stroke(custom.unwrap_or(0xff57_ffe1), width * scale, lines);

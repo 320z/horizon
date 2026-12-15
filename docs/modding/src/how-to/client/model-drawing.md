@@ -213,6 +213,36 @@ sprite and tint, light 0): a registered fluid model does not override the sprite
 in the world and item fluid rendering, and a look naming no sprite — or one the atlas lacks —
 answers `missingno` at the look's tint. A fluid with no declared look answers `None`.
 
+## A block entity away from its block
+
+A block entity, mob or player submit hook (or `render_hand`) draws a mod's block entity that is not
+in the world with `draw.block_entity(state, &entity)`: a block that a player carries, a block in a
+mob's hands, a block that moves. `entity` is a `SceneBlockEntity`, its type and saved fields, as a
+scene takes it; `state` is the block's state.
+
+```rust,ignore
+let state = host.block_state_id("mymod:crate[facing=north]")?;
+// the type the mod declared for the block, as placing it makes it
+let kind = host.block_states().block_entity_type(state)?;
+let mut fields = ModBlockEntityFields::default();
+fields.nbt = saved; // the block entity's saved data, as the block was taken up with it
+let entity = SceneBlockEntity::new(Identifier::parse(&kind)?, fields);
+draw.translate([-0.5; 3]); // the block's corner at the origin: the block is centred
+if draw.block_entity(state, &entity) {
+    draw.block(state.block(), &[("facing", "north")]); // the block's own model, if it has one
+}
+```
+
+- The block's part draws a copy of the entity with `block_entity_submit`, as it draws it in the
+  world, from the block's lower north-west corner under the current pose. The copy gets this
+  frame's partial tick, clocks and light, and this frame's block position. It has no world
+  around it, as a scene's block has none.
+- `keep` does nothing in the copy, and its `spin` parts are turned to this frame.
+- Only the block entity is drawn. Draw the block's model with `draw.block`.
+- It answers false, with nothing drawn, for an unknown state, for a block entity that no part
+  drew (a vanilla block entity among them), and for a call from inside such a draw: a block
+  entity that draws itself stops there.
+
 ## Before and after a living entity draws
 
 Each mob and player in view gets the render hook pair once a frame, NeoForge's
@@ -460,3 +490,21 @@ The game keeps the pixels compressed once the GPU has them, and each call uncomp
 the whole store once: ask for every sprite you need in one call, and again only when
 `block_sprites_version` changes. One call returns at most 256 MiB, the default texture
 budget, and returns `Err` without reading anything past that; ask in parts then.
+
+## Item sprites
+
+Ask `item_sprites(&items)` for the sprites each item's default GUI model draws (resource
+packs included), resolved for a default stack with no components at seed 0. It is a
+published asset read, available in Setup, Reloading and World alongside `block_sprites`.
+
+Each `ItemSprites` entry lists:
+
+- `layers`: every distinct sprite (its `texture` and `tint_index`) drawn by the resolved
+  layers' baked quads, in draw order. Generated items report `layer0`, `layer1`, and so on
+  with their layer number as `tint_index`; block items report their faces' textures and
+  `tintindex` (`-1` for untinted). Layers drawn by a special model renderer (such as a
+  shield) have no quads and add nothing.
+- `particle`: the first layer's particle sprite, if it has one.
+
+Unknown item keys return `None`. Ask again after a resource pack reload: the answer is
+resolved against the packs loaded at call time.

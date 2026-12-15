@@ -165,7 +165,11 @@ can still refuse the player.
 ## Messages and visibility
 
 Send a message with `player.tell(host, text)`, `player.action_bar(host, text)` or
-`player.tab_list(host, header, footer)`. Messaging reaches acting and connected
+`player.tab_list(host, header, footer)`. Show a title as `/title` does with
+`player.subtitle(host, text)` (kept for the next title), then `player.title(host, text)`;
+`player.title_times(host, fade_in, stay, fade_out)` sets the ticks (a negative value keeps
+that timing) and `player.clear_title(host, reset)` takes them off, resetting the timings to
+10, 70 and 20 with `reset`. Messaging reaches acting and connected
 players, including displaced online records, and refuses stale or disconnected
 identities.
 
@@ -568,6 +572,16 @@ runs does not make that grant complete an advancement: what it imported is not r
 changing nothing, for input that is not a JSON object, for a grant date that is not a date this server can send
 (a number, other text, a year out of range), and for a player who cannot take it: a stale or unavailable handle, a
 dead or not connected player, a client, or a world with no server list.
+
+`player.award_advancement(host, id, criterion)` awards one criterion of a loaded advancement `id` to the player
+(`PlayerAdvancements.award`), as `/advancement grant` does: with `criterion` `None` it grants each criterion not yet
+granted, but nothing at all once the advancement is done. It fires `player_advancement_progress`, pays the
+completion's rewards and toast in the player's own level, and queues the progress update to their client.
+`player.revoke_advancement(host, id, criterion)` takes a criterion (all of them with `None`) back
+(`PlayerAdvancements.revoke`), without touching the rewards already given. Both return whether progress changed,
+and `false`, changing nothing, for an unknown advancement or criterion, a fake, stale or unavailable player, and
+on a client. An award inside the awarding player's own progress listener is the one completion: a listener that
+completes the advancement while it is being completed does not pay a second reward.
 
 ## Player statistics
 

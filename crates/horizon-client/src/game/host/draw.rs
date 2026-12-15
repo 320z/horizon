@@ -79,6 +79,11 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_fill_gradient(&mut *self.surface, rect, top, bottom)
     }
+    fn triangles(&mut self, triangles: &[[GuiVertex; 3]]) {
+        let translation = self.translation();
+        self.game
+            .native_triangles(&mut *self.surface, triangles, translation)
+    }
     fn sprite(&mut self, name: &str, src: [f32; 4], dst: [f32; 4], tint: Option<u32>) -> bool {
         let dst = self.translated_rect(dst);
         self.game
@@ -441,6 +446,10 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         };
         self.game
             .native_draw_block(&mut *self.surface, block, properties)
+    }
+    fn block_entity(&mut self, state: BlockState, entity: &SceneBlockEntity) -> bool {
+        self.game
+            .native_draw_block_entity(&mut *self.surface, state, entity)
     }
     fn item(
         &mut self,
