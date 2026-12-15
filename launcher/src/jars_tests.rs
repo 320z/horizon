@@ -200,6 +200,7 @@ fn cached_jars_are_hashed_once_until_they_change() {
         prepare_with(
             &home.0,
             &requirements(std::slice::from_ref(&jar)),
+            &BTreeSet::new(),
             Permission::Refuse,
             |_| panic!("cache hit must not use the network"),
             |_, _, _, _| panic!("download"),
