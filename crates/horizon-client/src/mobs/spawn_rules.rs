@@ -426,8 +426,12 @@ fn placement_predicate<L: SpawnLevel>(
             if fluid(l, x, y - 1, z) != Fluid::Water || name(l, x, y + 1, z) != "minecraft:water" {
                 return false;
             }
-            l.biome_tag("minecraft:allows_tropical_fish_spawns_at_any_height", x, y, z)
-                || (y >= l.sea_level() - 13 && y <= l.sea_level())
+            l.biome_tag(
+                "minecraft:allows_tropical_fish_spawns_at_any_height",
+                x,
+                y,
+                z,
+            ) || (y >= l.sea_level() - 13 && y <= l.sea_level())
         }
         S::Armadillo => {
             tag(l, "minecraft:armadillo_spawnable_on", x, y - 1, z) && bright(l, x, y, z)
