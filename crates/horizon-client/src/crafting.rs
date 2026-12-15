@@ -2210,6 +2210,14 @@ impl Recipes {
                     crate::stations::ParsedStationRecipe::Stonecutting(recipe) => {
                         (vec![&recipe.input], Some(recipe.result.item.as_ref()))
                     }
+                    crate::stations::ParsedStationRecipe::Brewing {
+                        input,
+                        reagent,
+                        result,
+                    } => (
+                        vec![&input.ingredient, &reagent.ingredient],
+                        Some(result.item.as_ref()),
+                    ),
                 };
                 warn_unknown_recipe_items(name, ingredients, result, items);
             }
