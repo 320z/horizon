@@ -620,8 +620,7 @@ mod predicate_tests {
             );
         }
         // An unknown type inside a nested template's patch fails the same way.
-        let modifier =
-            r#"{type:"set_components",components:{bundle_contents:[{id:"compass",components:{"minecraft:map_color":1}}]}}"#;
+        let modifier = r#"{type:"set_components",components:{bundle_contents:[{id:"compass",components:{"minecraft:map_color":1}}]}}"#;
         assert_eq!(
             decode_modifier(modifier),
             Err(concat!(
@@ -631,8 +630,7 @@ mod predicate_tests {
             ).to_owned())
         );
         // `PotDecorations.CODEC` is a record: a list is not a map.
-        let modifier =
-            r#"{type:"minecraft:set_components",components:{"minecraft:pot_decorations":["minecraft:brick"]}}"#;
+        let modifier = r#"{type:"minecraft:set_components",components:{"minecraft:pot_decorations":["minecraft:brick"]}}"#;
         assert_eq!(
             decode_modifier(modifier),
             Err(r#"Not a map: ["minecraft:brick"] missed input: {"minecraft:pot_decorations":["minecraft:brick"]}"#.into())
