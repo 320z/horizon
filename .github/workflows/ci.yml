@@ -637,70 +637,32 @@ jobs:
             cargo build --locked -p horizon-mod-api-gen --example hook_snapshot
             cargo build --locked -p horizon-mod-api --example wire_layouts
           fi
-      # The two comparisons run side by side, as verify-test's test phases do: the surface report (the mod API
-      # surface of the merge base and of this tree, diffed; with tools/ci/surface.toml's gate on, a breaking
-      # change no new note in crates/horizon-mod-vocab/changes/ names fails, and so does a change that makes the
-      # game refuse wasm mods built before it) in its own worktree at this commit, this checkout running the
-      # generated-API check. The worktree is the surface report's: when no compiled layouts are stored it checks
-      # the base out in place to build its own, which in this checkout would rewrite the tree under the check.
-      # horizon-stage is built from the package and profile the check builds hook_snapshot from; the compiled
-      # layouts of HEAD^1 come from the store main's pushes fill, or are built in that worktree as above. A base
-      # without the example is compared by source alone, with a warning. Each keeps its own verdict and exit code,
-      # and the step fails when either does. Both share this job's build folder, so their Cargo builds serialise
-      # on its lock but reuse what the warm step built, and the snapshot store keeps its path; the warm step above
-      # stays serial, as it stores rather than compares.
-      - name: The generated mod API stays as it was, and keeps what mods built before it use
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+      - name: The generated mod API stays as it was
+        if: github.event_name == 'pull_request'
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+        run: |
+          if [ "$HOSTED" = true ]; then
+            python3 tools/check_mod_api_unchanged.py --base HEAD^1 --allow-added --snapshots "$CARGO_TARGET_DIR/mod-points-snapshots"
+          else
+            python3 tools/check_mod_api_unchanged.py --base HEAD^1 --allow-added
+          fi
+      # The mod API surface of the merge base and of this tree, diffed (tools/ci/surface_report.py). With
+      # tools/ci/surface.toml's gate on, a breaking change that no new note in crates/horizon-mod-vocab/changes/ names
+      # fails, and so does a change that makes the game refuse wasm mods built before it: a changed wire layout of a
+      # type that crosses, or an argument added to a hook (the check above compares the generated text, which
+      # shows neither). horizon-stage is built from the package and profile the check built hook_snapshot from. The
+      # compiled layouts of HEAD^1 come from the store main's pushes fill, or are built by checking it out here, with its
+      # own wire_layouts example, and then this commit again. A base without the example is compared by source alone,
+      # with a warning.
+      - name: The mod API keeps what mods built before it use
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
           EVENT: ${{ github.event_name }}
         run: |
-          logs="$RUNNER_TEMP/mod-api-compare"
-          mkdir -p "$logs"
-          # The base's blobs, fetched once here: the check's base worktree and the surface report's base
-          # checkout both need them, and overlapping fetches for them (the surface report depth-fetches the
-          # base) race over FETCH_HEAD and the shallow file. A throwaway worktree fetches them into this
-          # clone; neither compare then fetches what the other is fetching.
-          git worktree add --detach --quiet "$RUNNER_TEMP/mod-api-base-prefetch" HEAD^1
-          git worktree remove --force "$RUNNER_TEMP/mod-api-base-prefetch"
-          surface_tree="$RUNNER_TEMP/mod-api-surface"
-          git worktree add --detach --quiet "$surface_tree" HEAD
-          trap 'git worktree remove --force "$surface_tree" || true' EXIT
-          (
-            # This checkout's build folder, named before the cd: the tool and the layouts store stay in it.
-            HORIZON_STAGE_TOOL="${CARGO_TARGET_DIR:-$PWD/target}/debug/horizon-stage"
-            WIRE_LAYOUTS_STORE="${CARGO_TARGET_DIR:-$PWD/target}/wire-layouts"
-            export HORIZON_STAGE_TOOL WIRE_LAYOUTS_STORE
-            cd "$surface_tree"
-            cargo build --locked --quiet -p horizon-mod-api-gen --bin horizon-stage
-            python3 tools/ci/surface_report.py
-          ) > "$logs/surface.log" 2>&1 &
-          surface=$!
-          check_status=0
-          if [ "$HOSTED" = true ]; then
-            python3 tools/check_mod_api_unchanged.py --base HEAD^1 --allow-added --snapshots "$CARGO_TARGET_DIR/mod-points-snapshots" > "$logs/check.log" 2>&1 || check_status=$?
-          else
-            python3 tools/check_mod_api_unchanged.py --base HEAD^1 --allow-added > "$logs/check.log" 2>&1 || check_status=$?
-          fi
-          status=$check_status
-          if wait "$surface"; then
-            echo "::group::The mod API keeps what mods built before it use (passed)"
-            cat "$logs/surface.log"
-            echo "::endgroup::"
-          else
-            echo "::error::The mod API keeps what mods built before it use failed"
-            cat "$logs/surface.log"
-            status=1
-          fi
-          if [ "$check_status" = 0 ]; then
-            echo "::group::The generated mod API stays as it was (passed)"
-            cat "$logs/check.log"
-            echo "::endgroup::"
-          else
-            echo "::error::The generated mod API stays as it was failed"
-            cat "$logs/check.log"
-          fi
-          exit $status
+          cargo build --locked --quiet -p horizon-mod-api-gen --bin horizon-stage
+          HORIZON_STAGE_TOOL="${CARGO_TARGET_DIR:-$PWD/target}/debug/horizon-stage" \
+            WIRE_LAYOUTS_STORE="${CARGO_TARGET_DIR:-$PWD/target}/wire-layouts" python3 tools/ci/surface_report.py
       - name: Load probe
         if: always()
         continue-on-error: true
