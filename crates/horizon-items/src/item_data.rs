@@ -4597,6 +4597,15 @@ mod tests {
                 r#"{"minecraft:repairable":{items:"minecraft:stick"},"minecraft:use_remainder":{id:"minecraft:bowl"}}"#
             ))
         );
+        // A nested template count above the default of one is kept.
+        assert_eq!(
+            components(&saved(
+                r#"{"minecraft:use_remainder":{id:"minecraft:bowl",count:3}}"#
+            )),
+            Some(parse(
+                r#"{"minecraft:use_remainder":{id:"minecraft:bowl",count:3}}"#
+            ))
+        );
         assert_eq!(
             components(&saved(
                 r#"{"minecraft:weapon":{item_damage_per_attack:2,disable_blocking_for_seconds:5.0d},"minecraft:food":{nutrition:2,saturation:0.5d,can_always_eat:false},"minecraft:equippable":{slot:"head",dispensable:true}}"#
@@ -4611,6 +4620,15 @@ mod tests {
             )),
             Some(parse(
                 r#"{"minecraft:potion_contents":{custom_effects:[{id:"minecraft:speed",amplifier:1b,duration:200,show_icon:1b}]},"minecraft:container_loot":{loot_table:"minecraft:chests/simple_dungeon"},"minecraft:tooltip_display":{},"minecraft:writable_book_content":{}}"#
+            ))
+        );
+        // An amplifier above 127 is the unsigned byte (200 saves as -56b).
+        assert_eq!(
+            components(&saved(
+                r#"{"minecraft:potion_contents":{custom_effects:[{id:"minecraft:speed",amplifier:200,duration:40}]}}"#
+            )),
+            Some(parse(
+                r#"{"minecraft:potion_contents":{custom_effects:[{id:"minecraft:speed",amplifier:-56b,duration:40,show_icon:1b}]}}"#
             ))
         );
     }
