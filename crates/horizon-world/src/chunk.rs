@@ -547,18 +547,18 @@ impl<'r> BlockSection<'r> {
     /// The section's heap bytes: its packed storage, and its palette, counts
     /// and free list (`horizon-ctl memory`; extra NBT not counted).
     pub fn heap_bytes(&self) -> [usize; 2] {
+        let mut free_bytes = 0;
+        if let Some(free) = &self.free {
+            free_bytes = free.capacity() * std::mem::size_of::<u32>()
+                + std::mem::size_of::<Vec<u32>>();
+        }
         [
             self.storage
                 .as_ref()
                 .map_or(0, |s| s.heap_bytes() + std::mem::size_of::<PackedStorage>()),
             self.palette.capacity() * std::mem::size_of::<BlockStateId>()
                 + self.counts.capacity() * std::mem::size_of::<u16>()
-                + self
-                    .free
-                    .as_ref()
-                    .map_or(0, |f| {
-                        f.capacity() * std::mem::size_of::<u32>() + std::mem::size_of::<Vec<u32>>()
-                    }),
+                + free_bytes,
         ]
     }
     /// Bits per block of its packed storage, 0 for a single-state section.
