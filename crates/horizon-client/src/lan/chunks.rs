@@ -616,9 +616,8 @@ impl SectionCoder {
     /// LevelChunkSection.write, and its block entity blocks.
     fn wire(&self, section: &Section) -> (Arc<[u8]>, Entities) {
         let (encoded, entities) = self.section(section);
-        let mut w = horizon_protocol::buf::Writer {
-            data: Vec::with_capacity(encoded.wire_size()),
-        };
+        let mut w = horizon_protocol::buf::Writer::new();
+        w.data.reserve(encoded.wire_size());
         encoded.write(&mut w);
         (w.data.into(), entities.into())
     }
@@ -907,9 +906,8 @@ impl TerrainEncoder {
                 let (encoded, mut entities) = self.coder.section(&section);
                 // Even a replacement that has the same entity kind must not expose the original tag.
                 entities.retain(|&(i, state)| original[usize::from(i)] == state);
-                let mut writer = Writer {
-                    data: Vec::with_capacity(encoded.wire_size()),
-                };
+                let mut writer = Writer::new();
+                writer.data.reserve(encoded.wire_size());
                 encoded.write(&mut writer);
                 Some((writer.data.into(), entities.into()))
             })
