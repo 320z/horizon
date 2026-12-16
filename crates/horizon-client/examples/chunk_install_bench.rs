@@ -64,6 +64,12 @@ type Error = Box<dyn std::error::Error>;
 
 const BIOME_MAP: [u16; 3] = [0, 7, 9];
 
+/// Upper bounds for the explicit flags: both feed `Vec::with_capacity`
+/// (packets / samples), so an absurd value must fail with a flag-naming
+/// error instead of an allocation abort or capacity-overflow panic.
+const MAX_CHUNKS: i32 = 1_024;
+const MAX_REPEATS: usize = 10_000;
+
 /// SplitMix64: the bench's only randomness, seeded per chunk so the expected
 /// column of chunk `i` regenerates independently of build order.
 struct Rng(u64);
@@ -343,8 +349,17 @@ fn main() -> Result<(), Error> {
     let seed: u64 = flag(&args, "--seed", 1234)?;
     let chunks: i32 = flag(&args, "--chunks", if small { 2 } else { 8 })?;
     let repeats: usize = flag(&args, "--repeats", if small { 3 } else { 5 })?;
-    if chunks <= 0 || repeats == 0 {
-        return Err("--chunks and --repeats must be positive".into());
+    if chunks <= 0 {
+        return Err("--chunks must be positive".into());
+    }
+    if repeats == 0 {
+        return Err("--repeats must be positive".into());
+    }
+    if chunks > MAX_CHUNKS {
+        return Err(format!("--chunks must be at most {MAX_CHUNKS}, got {chunks}").into());
+    }
+    if repeats > MAX_REPEATS {
+        return Err(format!("--repeats must be at most {MAX_REPEATS}, got {repeats}").into());
     }
     let json_path = match args.iter().position(|a| a == "--json") {
         Some(i) => args
