@@ -4174,6 +4174,9 @@ mod native_kinds_tests {
             ItemFacts {
                 max_stack: 64,
                 max_damage: 0,
+                has_max_damage: false,
+                has_damage: false,
+                has_unbreakable: false,
                 enchantable: Some(8),
             },
         );
