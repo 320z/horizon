@@ -674,7 +674,14 @@ fn main() -> Result<(), Error> {
     let digest_pass = || -> Result<(String, String), Error> {
         let mut enc = Digest::new();
         let mut dec = Digest::new();
-        enc.count(seed as usize);
+        // The fixture only uses `seed as u32` (and world mode uses no seed
+        // at all), so count only that effective value: seeds differing by
+        // 2^32 produce byte-identical output and must hash identically.
+        enc.count(if have_chunks_early {
+            (seed as u32) as usize
+        } else {
+            0
+        });
         if have_chunks_early {
             for c in &chunks {
                 let bytes = nbt::write_named(&encode(c), limits)?;

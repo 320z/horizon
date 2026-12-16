@@ -361,7 +361,10 @@ fn hash_pass(
     let bytes = serialize(&snapshots, registry, biomes);
     let mut enc = Digest::new();
     let mut dec = Digest::new();
-    enc.count(seed as usize);
+    // The fixture only uses `seed % 1000` (see `fixture`), so count that
+    // effective value: seeds differing by a multiple of 1000 produce
+    // byte-identical output and must hash identically.
+    enc.count((seed % 1000) as usize);
     for b in &bytes {
         enc.len_prefixed(b);
     }
