@@ -1881,15 +1881,15 @@ fn canon_holder_set(value: &Tag) -> Tag {
         Tag::List(items) if items.len() == 1 => canon_holder_set(&items[0]),
         Tag::String(id) => {
             let text = id.to_string_lossy();
-            if text.starts_with('#') {
-                value.clone()
-            } else {
-                Tag::String(
-                    horizon_world::datafix::dynamic::namespaced(&text)
-                        .as_str()
-                        .into(),
-                )
-            }
+            // A tag reference namespaces the id after the '#', as
+            // `TagKey.hashedCodec` writes it ("#planks" saves as
+            // "#minecraft:planks").
+            let (prefix, rest) = match text.strip_prefix('#') {
+                Some(rest) => ("#", rest),
+                None => ("", text.as_str()),
+            };
+            let named = horizon_world::datafix::dynamic::namespaced(rest);
+            Tag::String(format!("{prefix}{named}").as_str().into())
         }
         Tag::List(items) => Tag::List(items.iter().map(canon_holder_set).collect()),
         _ => value.clone(),
@@ -2302,6 +2302,14 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                             }
                         }
                     }
+                    // Each list is an optional codec field defaulting to
+                    // empty; an empty list saves nothing.
+                    for name in ["floats", "flags", "strings", "colors"] {
+                        let key = JavaString::from(name);
+                        if matches!(map.get(&key), Some(Tag::List(list)) if list.is_empty()) {
+                            map.remove(&key);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -2466,9 +2474,14 @@ fn normalize_saved_stack(stack: &mut ItemStack) {
     }
     // The saved patch re-encodes modelled raws as their codecs write them;
     // a reloaded stack's raw is that form, so compare in that form too.
+    // The typed value is re-parsed from the canonical raw, so ids and
+    // sounds the codec namespaces do not stay bare beside it.
     if let Some(consumable) = &mut data.consumable {
         let consumable = Arc::make_mut(consumable);
         consumable.raw = canonical_component_value("minecraft:consumable", &consumable.raw);
+        if let Some(reparsed) = ConsumableComponent::new(consumable.raw.clone()) {
+            *consumable = Arc::unwrap_or_clone(reparsed);
+        }
     }
     if let Some(kinetic) = &mut data.kinetic_weapon {
         *kinetic = crate::kinetic_weapon::KineticComponent::new(canonical_component_value(
@@ -2528,6 +2541,19 @@ fn normalize_saved_stack(stack: &mut ItemStack) {
             "minecraft:lodestone_tracker" => canonical_lodestone_tracker(value),
             _ => crate::item_nbt::canonicalize_component_for_comparison(key, value),
         }
+    }
+    // The typed death-protection effects are parsed from the raw in
+    // `other`; re-parse them from its canonical form, as the consumable
+    // above, so namespaced ids and sounds do not stay bare beside it.
+    let death_raw = data
+        .other
+        .iter()
+        .find(|(key, _)| key == "minecraft:death_protection")
+        .map(|(_, value)| value.clone());
+    if let Some(raw) = death_raw
+        && let Ok(effects) = crate::items::parse_death_effects(&consume_effects_json(&raw))
+    {
+        data.death_protection = Some(Arc::new(effects));
     }
     data.other.sort_by(|a, b| a.0.cmp(&b.0));
     stack.tidy();
@@ -4634,9 +4660,9 @@ mod tests {
     }
 
     /// Empty lists that are a codec's default save nothing (`death_effects`,
-    /// `custom_effects`), a template's empty components save nothing, and
-    /// bare holder references (a mob effect id, a potion id, a sound) save
-    /// namespaced.
+    /// `custom_effects`, `custom_model_data`'s), a template's empty
+    /// components save nothing, and bare holder references (a mob effect
+    /// id, a potion id, a sound, a `#tag`) save namespaced.
     #[test]
     fn saved_components_omit_empty_default_lists_and_namespace_bare_ids() {
         let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
@@ -4678,6 +4704,22 @@ mod tests {
             Some(parse(
                 r#"{"minecraft:kinetic_weapon":{sound:"minecraft:entity.generic.eat"}}"#
             ))
+        );
+        assert_eq!(
+            components(r#"{"minecraft:repairable":{items:"#planks"}}"#),
+            Some(parse(
+                r#"{"minecraft:repairable":{items:"#minecraft:planks"}}"#
+            ))
+        );
+        assert_eq!(
+            components(
+                r#"{"minecraft:custom_model_data":{floats:[],flags:[],strings:[],colors:[]}}"#
+            ),
+            Some(parse(r#"{"minecraft:custom_model_data":{}}"#))
+        );
+        assert_eq!(
+            components(r#"{"minecraft:custom_model_data":{floats:[],strings:["a"]}}"#),
+            Some(parse(r#"{"minecraft:custom_model_data":{strings:["a"]}}"#))
         );
     }
 
@@ -4766,6 +4808,28 @@ mod tests {
                 "components",
                 parse(
                     r#"{"minecraft:potion_contents":{custom_color:1b,custom_effects:[{id:"minecraft:speed",show_particles:0.0f}]}}"#,
+                ),
+            ),
+        ]);
+        let stack = crate::item_nbt::item_from_nbt(&tag).unwrap();
+        let saved = crate::item_nbt::item_to_nbt(&stack);
+        let reloaded = crate::item_nbt::item_from_nbt(&saved).unwrap();
+        assert!(stack.matches_saved(&reloaded));
+    }
+
+    /// Bare ids and sounds in a consumable's or death protection's typed
+    /// effects (`speed`, `entity.generic.eat`, a removed effect) save
+    /// namespaced; the planned stack still matches the reloaded one.
+    #[test]
+    fn consumable_and_death_bare_ids_match_after_save() {
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let tag = Tag::compound([
+            ("id", Tag::String("minecraft:stone".into())),
+            ("count", Tag::Int(1)),
+            (
+                "components",
+                parse(
+                    r#"{"minecraft:consumable":{sound:"entity.generic.eat",on_consume_effects:[{type:"minecraft:apply_effects",effects:[{id:"speed",duration:5}]},{type:"minecraft:play_sound",sound:"entity.generic.eat"},{type:"minecraft:remove_effects",effects:"haste"}]},"minecraft:death_protection":{death_effects:[{type:"minecraft:apply_effects",effects:[{id:"speed",amplifier:1,duration:5}]}]}}"#,
                 ),
             ),
         ]);
