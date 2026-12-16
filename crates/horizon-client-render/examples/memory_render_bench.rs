@@ -412,21 +412,70 @@ fn hash_tree_files(label: &str, root: &Path, h: &mut Fnv) -> (u64, u64) {
     (files.len() as u64, total)
 }
 fn hash_listing(root: &Path, h: &mut Fnv) -> u64 {
-    let mut files = Vec::new();
-    collect_files(root, &mut files);
-    for path in &files {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        h.str(&rel);
-        h.u64(fs::metadata(path).map(|m| m.len()).unwrap_or(0));
+    // Stream the walk (sorting only each directory's entries, as
+    // `collect_files` does) instead of holding a PathBuf for every file at
+    // once, so the oracle does not allocate a whole-tree listing.
+    fn walk(dir: &Path, root: &Path, h: &mut Fnv, count: &mut u64) {
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_dir() => walk(&path, root, h, count),
+                Ok(_) => {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    h.str(&rel);
+                    h.u64(fs::metadata(&path).map(|m| m.len()).unwrap_or(0));
+                    *count += 1;
+                }
+                Err(_) => {}
+            }
+        }
     }
-    files.len() as u64
+    let mut count = 0u64;
+    walk(root, root, h, &mut count);
+    count
 }
 
 // -------------------------------------------------------------- phase hashes
+fn hash_neoforge_data(data: Option<horizon_assets::model::NeoforgeData>, h: &mut Fnv) {
+    match data {
+        None => h.u64(0),
+        Some(d) => {
+            h.u64(1);
+            for v in [d.block_light, d.sky_light] {
+                match v {
+                    None => h.u64(0),
+                    Some(x) => {
+                        h.u64(1);
+                        h.u64(u64::from(x));
+                    }
+                }
+            }
+            match d.color {
+                None => h.u64(0),
+                Some(c) => {
+                    h.u64(1);
+                    h.u64(c as u64);
+                }
+            }
+            match d.ambient_occlusion {
+                None => h.u64(0),
+                Some(b) => {
+                    h.u64(1);
+                    h.u64(u64::from(b));
+                }
+            }
+        }
+    }
+}
 fn hash_library(
     library: &horizon_assets::resolve::ModelLibrary,
     names: &[String],
@@ -440,6 +489,79 @@ fn hash_library(
             Ok(m) => {
                 ok += 1;
                 h.u64(1);
+                h.u64(u64::from(m.ambient_occlusion));
+                h.u64(match m.gui_light {
+                    horizon_assets::model::GuiLight::Front => 0,
+                    horizon_assets::model::GuiLight::Side => 1,
+                });
+                for ctx in &m.display.contexts {
+                    match ctx {
+                        horizon_assets::model::DisplayTransform::Inherit => h.u64(0),
+                        horizon_assets::model::DisplayTransform::Explicit(None) => h.u64(1),
+                        horizon_assets::model::DisplayTransform::Explicit(Some(t)) => {
+                            h.u64(2);
+                            for v in t
+                                .rotation
+                                .iter()
+                                .chain(t.translation.iter())
+                                .chain(t.scale.iter())
+                            {
+                                h.f32(*v);
+                            }
+                        }
+                    }
+                }
+                match &m.render_type {
+                    None => h.u64(0),
+                    Some(s) => {
+                        h.u64(1);
+                        h.str(s);
+                    }
+                }
+                h.usize(m.unresolved_textures.len());
+                for name in &m.unresolved_textures {
+                    h.str(name);
+                }
+                match &m.transform {
+                    None => h.u64(0),
+                    Some(t) => {
+                        h.u64(1);
+                        h.u64(u64::from(t.is_identity()));
+                        for row in &t.rows {
+                            for v in row {
+                                h.f32(*v);
+                            }
+                        }
+                    }
+                }
+                h.u64(u64::from(m.uses_item_generator()));
+                match m.loader() {
+                    None => h.u64(0),
+                    Some(horizon_assets::resolve::ResolvedLoader::Composite(children)) => {
+                        h.u64(1);
+                        h.usize(children.len());
+                    }
+                    Some(horizon_assets::resolve::ResolvedLoader::Obj {
+                        model,
+                        flip_v,
+                        shade,
+                        hidden,
+                    }) => {
+                        h.u64(2);
+                        h.u64(u64::from(model.is_some()));
+                        h.u64(u64::from(*flip_v));
+                        h.u64(u64::from(*shade));
+                        h.usize(hidden.len());
+                        for name in hidden {
+                            h.str(name);
+                        }
+                    }
+                    Some(horizon_assets::resolve::ResolvedLoader::Empty) => h.u64(3),
+                    Some(horizon_assets::resolve::ResolvedLoader::Registered(quads)) => {
+                        h.u64(4);
+                        h.usize(quads.len());
+                    }
+                }
                 for (slot, mat) in &m.textures {
                     h.str(slot);
                     h.str(&mat.sprite);
@@ -454,6 +576,45 @@ fn hash_library(
                             for v in e.from.iter().chain(e.to.iter()) {
                                 h.f32(*v);
                             }
+                            h.u64(u64::from(e.light_emission));
+                            match e.shade_direction_override {
+                                None => h.u64(0),
+                                Some(dir) => {
+                                    h.u64(1);
+                                    h.str(dir.name());
+                                }
+                            }
+                            match &e.rotation {
+                                None => h.u64(0),
+                                Some(r) => {
+                                    h.u64(1);
+                                    for v in r.origin {
+                                        h.f32(v);
+                                    }
+                                    h.u64(u64::from(r.rescale));
+                                    match &r.value {
+                                        horizon_assets::model::RotationValue::SingleAxis {
+                                            axis,
+                                            angle,
+                                        } => {
+                                            h.u64(0);
+                                            h.u64(match axis {
+                                                horizon_assets::model::Axis::X => 0,
+                                                horizon_assets::model::Axis::Y => 1,
+                                                horizon_assets::model::Axis::Z => 2,
+                                            });
+                                            h.f32(*angle);
+                                        }
+                                        horizon_assets::model::RotationValue::EulerXyz(angles) => {
+                                            h.u64(1);
+                                            for v in angles {
+                                                h.f32(*v);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            hash_neoforge_data(e.neoforge_data, h);
                             h.u64(e.faces.len() as u64);
                             for (dir, face) in &e.faces {
                                 h.str(dir.name());
@@ -464,6 +625,21 @@ fn hash_library(
                                         h.str(&f.texture);
                                         h.u64(f.tint_index as i64 as u64);
                                         h.u64(u64::from(f.rotation));
+                                        match f.cull {
+                                            None => h.u64(0),
+                                            Some(dir) => {
+                                                h.u64(1);
+                                                h.str(dir.name());
+                                            }
+                                        }
+                                        match f.light_emission {
+                                            None => h.u64(0),
+                                            Some(v) => {
+                                                h.u64(1);
+                                                h.u64(u64::from(v));
+                                            }
+                                        }
+                                        hash_neoforge_data(f.neoforge_data, h);
                                         match f.uv {
                                             None => h.u64(u64::MAX),
                                             Some(uv) => {
@@ -654,9 +830,12 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let st = phase_start();
         overlay_root = packs::resource_root(&fx.vanilla_root, &packs_vec, &fx.cache_dir)
             .expect("resource_root overlay build");
+        // Snapshot before the oracle walk so listing allocations are not
+        // reported as overlay-build gross/peak; `record` uses `post` as the
+        // alloc end, so hashing after this point is outside the phase.
+        let (s, post) = retained_snap();
         let mut h = Fnv::new();
         let n = hash_listing(&overlay_root, &mut h);
-        let (s, post) = retained_snap();
         record(
             &mut phases,
             &mut overall,
@@ -823,6 +1002,13 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
         let mut sprites = Sprites::new(source);
         let (requested, shared) = insert_all(&mut sprites, &fx.many_sprites, "prepared");
         sprites.finish();
+        // Hash the input atlas and the regenerated mip chains before the
+        // phase starts: regeneration allocates like `PreparedTextures::new`
+        // itself, so doing it between `phase_start` and `retained_snap`
+        // would report oracle allocations as measured mip-preparation work.
+        let mut h = Fnv::new();
+        let items = hash_sprites(&sprites, true, &mut h);
+        hash_mip_outputs(&sprites, &mut h);
         let border = vec![255u8; (sprites.size * sprites.size * 4) as usize];
         let st = phase_start();
         let prepared = PreparedTextures::new(
@@ -833,9 +1019,6 @@ fn run_workload(fx: &Fixture) -> (Vec<Phase>, u64) {
             (&border, sprites.size),
         );
         drop(border);
-        let mut h = Fnv::new();
-        let items = hash_sprites(&sprites, true, &mut h);
-        hash_mip_outputs(&sprites, &mut h);
         let (s, post) = retained_snap();
         let mut note = layer_note(requested, shared, items);
         note.push_str(
