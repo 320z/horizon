@@ -2416,6 +2416,9 @@ fn a_swimming_passenger_sits_up_even_when_standing_does_not_fit() {
     // from the pyramid the scene's floor tops out at y = 4.
     let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 3.65, 20.5)).unwrap();
     player.swimming = true;
+    // A real cushion rider is a passenger: the guest turn sets this from
+    // its vehicle and `begin_passenger_tick` sets it for the local rider.
+    player.is_passenger = true;
     player.set_pose(crate::pose::Pose::Swimming).unwrap();
     let mut w = MotionWorld {
         tag_items: None,

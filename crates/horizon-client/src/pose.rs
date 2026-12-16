@@ -337,9 +337,10 @@ impl MotionWorld<'_, '_, '_> {
         posed?;
         // A cushion seat puts the feet in the support block, so even the
         // swimming pose cannot fit and the guard above leaves a prior swim
-        // in place; the seat rider sits up anyway (#4509). A true
-        // passenger keeps the guard's result, as vanilla does.
-        if !was_passenger && self.player.pose == Pose::Swimming && !self.player.sleeping {
+        // in place; the seat rider sits up anyway (#4509). Real cushion
+        // riders are true passengers (`is_passenger` set by the guest turn
+        // or `begin_passenger_tick`), so this must not skip them.
+        if self.player.pose == Pose::Swimming && !self.player.sleeping {
             self.player.set_pose(Pose::Standing)?;
         }
         Ok(())
