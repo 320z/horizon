@@ -55,12 +55,30 @@ fn tile(rng: &mut Noise) -> [Column; 256] {
         if rng.below(9) == 0 {
             // A cave mouth splits the stone run.
             spans.push(span(-64, (height - 20) as i16, 1, biome, 0));
-            spans.push(span((height - 9) as i16, (height - 5) as i16, 4, biome, light));
+            spans.push(span(
+                (height - 9) as i16,
+                (height - 5) as i16,
+                4,
+                biome,
+                light,
+            ));
         } else {
             spans.push(span(-64, (height - 5) as i16, 1, biome, 0));
         }
-        spans.push(span((height - 5) as i16, (height - 1) as i16, 2, biome, light));
-        spans.push(span((height - 1) as i16, height as i16, top_state, biome, light));
+        spans.push(span(
+            (height - 5) as i16,
+            (height - 1) as i16,
+            2,
+            biome,
+            light,
+        ));
+        spans.push(span(
+            (height - 1) as i16,
+            height as i16,
+            top_state,
+            biome,
+            light,
+        ));
         let mut top = height;
         if top_state == 12 {
             spans.push(span(height as i16, (height + 2) as i16, 9, biome, light));

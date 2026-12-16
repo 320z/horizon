@@ -577,7 +577,7 @@ fn reduce_spans_into<'a>(
     let range = (i32::from(hi) - i32::from(lo) + 1) as usize;
     if events.len() >= 128 && (1..=512).contains(&range) {
         let mut starts = [0u32; 512];
-        for event in &events {
+        for event in events.iter() {
             starts[(i32::from(event.y) - i32::from(lo)) as usize] += 1;
         }
         let mut next = 0u32;
@@ -596,7 +596,7 @@ fn reduce_spans_into<'a>(
                 rooted: false,
             },
         );
-        for &event in &events {
+        for &event in events.iter() {
             let slot = &mut starts[(i32::from(event.y) - i32::from(lo)) as usize];
             sorted[*slot as usize] = event;
             *slot += 1;
