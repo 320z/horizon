@@ -800,10 +800,8 @@ fn main() -> Result<(), Error> {
             for z in -4..=4 {
                 for x in -4..=4 {
                     std::hint::black_box(
-                        worker.generate_proto(ChunkPos::new(
-                            center.0 + 64 + x,
-                            center.1 + 64 + z,
-                        ))?,
+                        worker
+                            .generate_proto(ChunkPos::new(center.0 + 64 + x, center.1 + 64 + z))?,
                     );
                 }
             }
