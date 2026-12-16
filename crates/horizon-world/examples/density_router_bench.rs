@@ -16,13 +16,24 @@
 //! order): the process exits non-zero if the two hashes differ, and the
 //! agreed hash is printed in both modes. The timed repeats themselves are
 //! not hashed, so hashing cannot dilute the measured cost.
-use horizon_core::{density::SamplerContext, noise::DensityVolume};
-use horizon_world::worldgen::{
-    density::DensityRegistry,
-    router::{NoiseRouter, RouterField, RouterSamplers},
+use horizon_core::{
+    density::{DensitySampler, SamplerContext},
+    noise::DensityVolume,
+    random::{LegacyRandom, PositionalRandom, RandomSource, XoroshiroRandom},
+};
+use horizon_world::{
+    registry::BlockStateId,
+    worldgen::{
+        aquifer::{
+            AquiferBlockStates, AquiferConfig, AquiferField, AquiferSamplers, GlobalFluidPicker,
+            NoiseBasedAquifer,
+        },
+        density::DensityRegistry,
+        router::{NoiseRouter, RouterField, RouterSamplers},
+    },
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Instant};
 
 #[path = "support/bench_support.rs"]
 mod bench_support;
@@ -71,11 +82,63 @@ fn dimension(name: &str) -> Result<Dimension, Error> {
     }
 }
 
+/// Block-state classification for the setup-only aquifer constructions in
+/// `production_negative_limit`: neither `NoiseBasedAquifer::new` (surface
+/// sampling) nor `air_above_y` (picker levels) consults it, so dummy ids
+/// suffice -- only the derived limit is used. Ids follow the convention
+/// fluid 0, lava 1, air 2.
+struct DummyBlocks;
+impl AquiferBlockStates for DummyBlocks {
+    fn air(&self) -> BlockStateId {
+        BlockStateId(2)
+    }
+    fn lava(&self) -> BlockStateId {
+        BlockStateId(1)
+    }
+    fn is_air(&self, state: BlockStateId) -> bool {
+        state == self.air()
+    }
+    fn is_lava(&self, state: BlockStateId) -> bool {
+        state == self.lava()
+    }
+    fn is_water(&self, state: BlockStateId) -> bool {
+        state == BlockStateId(0)
+    }
+}
+
+/// The `sample_terrain` negative limit production fill passes for one chunk
+/// with a noise-based aquifer (`fill_noise_inner` in terrain.rs:
+/// `air_above_y().unwrap_or(i32::MAX)` for a non-sign-only aquifer). The
+/// aquifer is built over the chunk's own volume because its skip height
+/// depends on the maximum surface level around that volume.
+fn production_negative_limit<R: PositionalRandom>(
+    samplers: &[Arc<dyn DensitySampler>; 6],
+    picker: GlobalFluidPicker,
+    random: R,
+    volume: DensityVolume,
+) -> Result<i32, Error> {
+    let mut context = SamplerContext::cached();
+    let aquifer = NoiseBasedAquifer::new(
+        AquiferSamplers::new(samplers.clone()),
+        picker,
+        random,
+        DummyBlocks,
+        volume,
+        &mut context,
+    )?;
+    Ok(aquifer.air_above_y().unwrap_or(i32::MAX))
+}
+
 /// One compiled router per seed, with a fresh cached sampler context each
 /// (the worker-owned context is reused across chunks, replicated here).
 struct Seeded {
     samplers: RouterSamplers,
     context: SamplerContext,
+    /// Phase A negative limit per chunk, in `chunks` order, precomputed at
+    /// setup (untimed) exactly as production fill derives it: the noise-based
+    /// aquifer's air-above height where the dimension has an aquifer, else
+    /// `i32::MIN` (the sign-only limit of the disabled aquifer).
+    terrain_limits: Vec<i32>,
 }
 
 fn main() -> Result<(), Error> {
@@ -135,15 +198,82 @@ fn main() -> Result<(), Error> {
     for &seed in &seeds {
         let mut definitions = DensityRegistry::from_json(&noises, &densities)?;
         let router = NoiseRouter::from_json(&router_json, &mut definitions)?;
+        // Mirror production decoding (`decode_noise_settings`): the aquifer
+        // config, when the settings carry one, is decoded into the same
+        // registry and compiled into the same compiler as the router, so
+        // its surface-level sampler shares the router's cache namespace.
+        let aquifer_config = setting
+            .get("aquifers")
+            .filter(|v| !v.is_null())
+            .map(|v| AquiferConfig::from_json(&v.to_string(), &mut definitions))
+            .transpose()?;
         let mut compiler = horizon_core::density::graph::DensityCompiler::new_seeded(
             definitions.into_graph(),
             seed,
             legacy,
         );
         let samplers = router.compile(&mut compiler)?;
+        let aquifer_samplers: Option<[Arc<dyn DensitySampler>; 6]> = aquifer_config
+            .map(|config| config.compile(&mut compiler))
+            .transpose()?
+            .map(|samplers| AquiferField::ALL.map(|field| samplers.get(field).clone()));
+        let terrain_limits: Vec<i32> = match &aquifer_samplers {
+            // No aquifer (nether/end): production fills with the disabled,
+            // sign-only aquifer, whose limit is `i32::MIN`.
+            None => vec![i32::MIN; chunks.len()],
+            Some(aquifer_samplers) => {
+                let sea_level: i32 = setting["sea_level"]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .ok_or_else(|| {
+                        format!("no integer sea_level in noise settings for {}", dim.name)
+                    })?;
+                // Dummy state ids: `air_above_y` compares only picker
+                // levels, and at y = i32::MAX the global picker's level is
+                // `sea_level` whatever state it returns.
+                let picker = GlobalFluidPicker::new(
+                    sea_level,
+                    BlockStateId(0),
+                    BlockStateId(1),
+                    BlockStateId(2),
+                );
+                chunks
+                    .iter()
+                    .map(|&(cx, cz)| {
+                        let volume = DensityVolume::new(
+                            [16, dim.height, 16],
+                            [cx.wrapping_shl(4), dim.min_y, cz.wrapping_shl(4)],
+                            [1; 3],
+                        )?;
+                        if legacy {
+                            production_negative_limit(
+                                aquifer_samplers,
+                                picker,
+                                LegacyRandom::new(seed)
+                                    .fork_positional()
+                                    .from_hash_of("minecraft:aquifer")
+                                    .fork_positional(),
+                                volume,
+                            )
+                        } else {
+                            production_negative_limit(
+                                aquifer_samplers,
+                                picker,
+                                XoroshiroRandom::new(seed)
+                                    .fork_positional()
+                                    .from_hash_of("minecraft:aquifer")
+                                    .fork_positional(),
+                                volume,
+                            )
+                        }
+                    })
+                    .collect::<Result<Vec<i32>, Error>>()?
+            }
+        };
         seeded.push(Seeded {
             samplers,
             context: SamplerContext::cached(),
+            terrain_limits,
         });
     }
     eprintln!(
@@ -155,22 +285,25 @@ fn main() -> Result<(), Error> {
 
     // Phase A: production noise-fill shape. Fresh context per repeat pass so
     // caches do not leak timing between repeats (the worker reuses one
-    // context across chunks, so within a pass it is shared, as here).
+    // context across chunks, so within a pass it is shared, as here). The
+    // negative limit is the production fill's per-chunk limit precomputed at
+    // setup (`terrain_limits`): passing `i32::MIN` unconditionally would use
+    // the disabled aquifer's sign-only collapse even for the overworld,
+    // where production exact-samples negative cells at/below the aquifer's
+    // air-above height.
     let run_terrain = |seeded: &mut [Seeded], collect: bool| -> Result<u64, Error> {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let mut buf = vec![0.0f32; (16 * dim.height * 16) as usize];
         for entry in seeded.iter_mut() {
             entry.context = SamplerContext::cached();
             let final_density = entry.samplers.get(RouterField::FinalDensity);
-            for &(cx, cz) in chunks {
+            for (&(cx, cz), &negative_limit) in chunks.iter().zip(&entry.terrain_limits) {
                 let volume = DensityVolume::new(
                     [16, dim.height, 16],
                     [cx.wrapping_shl(4), dim.min_y, cz.wrapping_shl(4)],
                     [1; 3],
                 )?;
-                entry
-                    .context
-                    .sample_terrain(&**final_density, &mut buf, volume, i32::MIN)?;
+                entry.context.sample_terrain(&**final_density, &mut buf, volume, negative_limit)?;
                 if collect {
                     for &value in &buf {
                         fnv(&mut hash, value);

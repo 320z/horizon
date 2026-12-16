@@ -92,9 +92,15 @@ applying the mask to terrain (aquifer/fluid handling and top-material
 repair), not carving tunnels. Callgrind (`--small`, 1 seed x 1 target x
 5 cases): 19,834,122 Ir.
 
-`density_router_bench` (overworld) — final-density whole-chunk volume
-582 µs/chunk and cell-lattice volume 291 µs/chunk, vs the 1.15 ms/chunk
-noise stage in `chunkgen_bench` (the rest is aquifer setup, blending and
-chunk filling around the sampler); climate fields average 85 ns per
-quart sample. Nether (small run): 103 µs/chunk terrain volume.
-Callgrind (`--small`): 235,365,337 Ir.
+`density_router_bench` (overworld) — final-density cell-lattice volume
+291 µs/chunk, vs the 1.15 ms/chunk noise stage in `chunkgen_bench` (the
+rest is aquifer setup, blending and chunk filling around the sampler);
+climate fields average 85 ns per quart sample. Nether (small run):
+103 µs/chunk terrain volume. The whole-chunk phase passes the production
+`NoiseBasedAquifer` air-above limit per chunk (dimensions without an
+aquifer keep the sign-only `i32::MIN`), so negative cells at/below that
+height are exact-sampled as in production fill; the earlier 582 µs/chunk
+whole-chunk figure passed the sign-only limit for the overworld too,
+understated that cost, and should be re-measured before being quoted
+against the 1.15 ms noise stage. Callgrind (`--small`): 235,365,337 Ir
+(also predates the limit fix).
