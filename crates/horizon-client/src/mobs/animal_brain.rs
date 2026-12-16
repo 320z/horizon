@@ -3373,7 +3373,6 @@ fn close_doors(m: &mut Mob, cx: &mut Bx, from: [i32; 3], to: [i32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// `Sniffer.calculateDigPosition` filters its candidates by
     /// `getWorldBorder().isWithinBounds` before the block below is dug: a

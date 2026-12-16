@@ -103,8 +103,12 @@ fn crumbs(game: &mut Game<'_>) -> Vec<([f64; 3], [f64; 3])> {
 /// suppressed by `canSpawnSprintParticle` returning false, tested above),
 /// from the rabbit's own random, while another mob's event 1 leaves none.
 #[test]
+#[ignore = "daily"]
 fn a_rabbit_hop_event_leaves_a_crumb_on_the_local_window() {
-    let Some(mut game) = game() else { return };
+    let mut resources = None;
+    let Some(mut game) = game(&mut resources) else {
+        return;
+    };
     let rabbit = runner(&mut game, 13006, "minecraft:rabbit", 6.5, 6.5);
     let cat = runner(&mut game, 13007, "minecraft:cat", 10.5, 10.5);
     let m = &game.mobs[rabbit];
