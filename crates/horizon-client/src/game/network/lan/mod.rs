@@ -68,6 +68,7 @@ pub(super) struct PlayerKit {
     pose: Option<horizon_client::pose::Pose>,
     mob_player: Option<(u32, u32)>,
     mob_state: Option<(u32, (i32, bool, Option<i32>))>,
+    pub combat: Option<super::combat::CombatTracker>,
 }
 
 pub(super) struct LanHost {
@@ -225,6 +226,7 @@ impl LanHost {
                 .get_mut(&dim)
                 .and_then(|s| s.remove(&id))
                 .map(|s| (id, s)),
+            combat: None,
             guest,
         })
     }
@@ -380,11 +382,16 @@ pub(super) fn baby_index(species: Species) -> Option<u8> {
     }
 }
 
-/// The id of `name` in `registry` under its `minecraft:` prefix, built on
-/// the stack: the names asked for here are short statics (variant names of
+/// The id of `name` in `registry`: a name already carrying a namespace is
+/// asked for as it stands (`pack_variants::qualified`'s rule, for a pack's
+/// or mod's `mypack:ghost`); a bare name gets its `minecraft:` prefix built
+/// on the stack: the names asked for here are short statics (variant names of
 /// the common farm animals, asked once per mob per tick), and a name too
 /// long for the buffer falls back to the allocation it replaces.
 fn sync_named_id(sync: &SyncData, registry: &str, name: &str) -> Option<i32> {
+    if name.contains(':') {
+        return sync.id(registry, name);
+    }
     const PREFIX: &[u8] = b"minecraft:";
     let mut buf = [0u8; 64];
     match buf.get_mut(..PREFIX.len() + name.len()) {
@@ -441,7 +448,7 @@ fn mob_variant_meta(
             // Each registry's default (`define(DATA_VARIANT_ID, ... TEMPERATE)`)
             // stays out of the pairing data, as other default values do.
             let name = horizon_client::mobs::finalize::variant_name(m.species(), e.variant);
-            let name = name.trim_start_matches("minecraft:");
+            let name = horizon_client::mobs::pack_variants::short(name);
             // The default variant's lookup is the defaults one below: asking
             // twice (the common case) only to discard the first answer.
             if name != "temperate"
@@ -790,13 +797,12 @@ pub(super) fn mob_meta_sync(
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
             defaults.push((18, serializer::BYTE, Value::Byte(0)));
-            let (index, registry, name) = if kind == "minecraft:cat" {
-                let v = horizon_client::mobs::tame::CAT_VARIANTS[(e.variant as usize).min(10)];
-                (20, "minecraft:cat_variant", v)
+            let (index, registry) = if kind == "minecraft:cat" {
+                (20, "minecraft:cat_variant")
             } else {
-                let v = horizon_client::mobs::tame::WOLF_VARIANTS[(e.variant as usize).min(8)].0;
-                (23, "minecraft:wolf_variant", v)
+                (23, "minecraft:wolf_variant")
             };
+            let name = horizon_client::mobs::finalize::variant_name(m.species(), e.variant);
             let serializer = if index == 20 {
                 serializer::CAT_VARIANT
             } else {
@@ -889,7 +895,6 @@ pub(super) fn mob_meta_sync(
         }
         // Villager.DATA_VILLAGER_DATA and ZombieVillager's (after Zombie's three).
         "minecraft:villager" | "minecraft:zombie_villager" => {
-            use horizon_client::mobs::render::VILLAGER_TYPES;
             if kind == "minecraft:villager" {
                 unhappy_counter(m, meta, defaults);
             } else {
@@ -899,11 +904,15 @@ pub(super) fn mob_meta_sync(
                 }
                 defaults.push((19, serializer::BOOLEAN, Value::Bool(false)));
             }
-            let villager_type = VILLAGER_TYPES[e.variant as usize % VILLAGER_TYPES.len()];
+            let villager_type = if e.villager_type.is_some() {
+                "minecraft:plains"
+            } else {
+                horizon_client::mobs::villager_types::type_id(m)
+            };
             let profession =
                 horizon_client::mobs::villager::profession_id(e.profession.index().unwrap_or(0));
             if let (Some(t), Some(p)) = (
-                id("minecraft:villager_type", villager_type),
+                sync.id("minecraft:villager_type", villager_type),
                 id("minecraft:villager_profession", profession),
             ) {
                 let index = if kind == "minecraft:villager" { 19 } else { 20 };
@@ -914,6 +923,19 @@ pub(super) fn mob_meta_sync(
                     Value::Ids(vec![t, p, level]),
                 ));
             }
+            use horizon_protocol::entity_data::HORIZON_VILLAGER_TYPE;
+            if let Some(name) = &e.villager_type {
+                meta.push((
+                    HORIZON_VILLAGER_TYPE,
+                    serializer::STRING,
+                    Value::VillagerType(Some(name.clone())),
+                ));
+            }
+            defaults.push((
+                HORIZON_VILLAGER_TYPE,
+                serializer::STRING,
+                Value::VillagerType(None),
+            ));
         }
         // Phantom.ID_SIZE (after Mob's flags).
         "minecraft:phantom" => {
@@ -1617,6 +1639,7 @@ impl Game<'_> {
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
+        self.sync_hub_clocks();
         self.audio.capture = Some(Vec::new());
         Ok(())
     }
@@ -1725,8 +1748,14 @@ impl Game<'_> {
         if let Err(e) = self.enter_level(back) {
             log::error!("could not reopen {}: {e}", back.id());
         }
-        self.save_leaving_pass(false, &mut panic);
-        self.save_leaving_pass(true, &mut panic);
+        // These are shutdown saves, not individual HostEvent::Left disconnects.
+        // Do not advance player inventories past a failed world save on shutdown.
+        if self.save.storage_failure().is_none() {
+            self.save_leaving_pass(false, &mut panic);
+        }
+        if self.save.storage_failure().is_none() {
+            self.save_leaving_pass(true, &mut panic);
+        }
         if let Some(host) = self.lan.as_ref() {
             for guest in host.hub.guests.iter() {
                 if matches!(self.stop_save(guest.uuid), StopSave::Failed { .. }) {
@@ -1750,6 +1779,9 @@ impl Game<'_> {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let count = self.lan.as_ref().map_or(0, |host| host.hub.guests.len());
         for i in 0..count {
+            if self.save.storage_failure().is_some() {
+                break;
+            }
             let Some(guest) = (self.lan.as_ref()).and_then(|host| host.hub.guests.get(i)) else {
                 break;
             };
@@ -2343,9 +2375,16 @@ impl Game<'_> {
                 velocity: [m.velocity.x, m.velocity.y, m.velocity.z],
             };
             let kind = m.kind.id.as_str();
+            // A pending disguise repair forgets the entity from its viewers and drops its
+            // server state, so it must be exported in full (not bare) for the re-pairing;
+            // the range check uses the disguised kind, whose range may be the wider one.
+            let uuid = entity_uuid(m.id);
+            let shown_kind = hub.disguise_of(uuid).unwrap_or(kind);
             let bare = idle
-                && (kept.as_deref_mut()).is_some_and(|k| k.bare(hub, m.id as i32, kind, &place))
-                && !m.needs_sync;
+                && (kept.as_deref_mut())
+                    .is_some_and(|k| k.bare(hub, m.id as i32, shown_kind, &place))
+                && !m.needs_sync
+                && !hub.disguise_repair_pending(uuid);
             let slot = out.as_slice().len();
             let e = out.add(m.id as i32, entity_uuid(m.id), kind);
             e.position = place.position;
@@ -2380,10 +2419,13 @@ impl Game<'_> {
                 on_ground: d.on_ground,
                 velocity: [d.velocity.x, d.velocity.y, d.velocity.z],
             };
+            let uuid = entity_uuid(d.id);
+            let shown_kind = host.hub.disguise_of(uuid).unwrap_or("minecraft:item");
             let bare = idle
                 && (kept.as_deref_mut())
-                    .is_some_and(|k| k.bare(&host.hub, d.id as i32, "minecraft:item", &place))
-                && !d.needs_sync;
+                    .is_some_and(|k| k.bare(&host.hub, d.id as i32, shown_kind, &place))
+                && !d.needs_sync
+                && !host.hub.disguise_repair_pending(uuid);
             let e = out.add(d.id as i32, entity_uuid(d.id), "minecraft:item");
             e.position = place.position;
             (e.yaw, e.pitch, e.head_yaw) = place.rotation;
@@ -2422,6 +2464,7 @@ impl Game<'_> {
             e.idle = idle_at(o.position);
             e.on_ground = o.on_ground;
             e.velocity = [o.velocity.x, o.velocity.y, o.velocity.z];
+            (e.yaw, e.pitch, e.head_yaw) = (o.rotation[0], o.rotation[1], o.rotation[0]);
             // ExperienceOrb.DATA_VALUE.
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }
@@ -3394,6 +3437,9 @@ impl Game<'_> {
             let mut colliders = std::mem::take(&mut host.hub.entity_colliders);
             self.guest_entity_collisions(&mut colliders);
             let spawn = self.world_spawn_position();
+            // Pull shared cross-region hides before `tick_level`'s `sync_hidden`, so local
+            // viewers' `sees_hidden` sets are refreshed before player-list packets go out.
+            self.sync_shared_player_visibility();
             let events = {
                 let clock_rate = self.network_clock_rate();
                 let Some(host) = self.lan.as_mut() else {
@@ -3467,6 +3513,7 @@ impl Game<'_> {
                 }
                 events
             };
+            self.flush_dirty_node_sight();
             self.wake_woken_guests();
             let Some(host) = self.lan.take() else {
                 return;
