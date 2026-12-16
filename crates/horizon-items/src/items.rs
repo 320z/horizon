@@ -2377,17 +2377,25 @@ impl<R: RandomSource> LootContext<'_, R> {
     }
     /// `LootTable.getRandomItemsRaw`.
     fn evaluate(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
-        self.evaluate_inner(table, random).0
-    }
-    /// [`Self::evaluate`] plus the vanilla-throw signal: true when a pick
-    /// would have thrown out of the roll (see `choose`). On a throw the
-    /// stacks already emitted stay (including a nested table's pre-throw
-    /// stacks, with their modifiers applied), and no later pool or roll
-    /// draws -- the partial result stands in for the exception, which
-    /// `evaluate`'s callers cannot receive.
-    fn evaluate_inner(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
-        let ctx = self;
         let mut out = Vec::new();
+        let mut sink = |_random: &mut R, stack: ItemStack, _emitted: bool| -> bool {
+            out.push(stack);
+            false
+        };
+        self.evaluate_inner(table, random, &mut sink);
+        out
+    }
+    /// `LootTable.getRandomItemsRaw` into `sink`: each stack goes to the
+    /// sink as soon as this table's pool and table modifiers have run on
+    /// it (and the next stack is created only after), so modifiers down
+    /// the chain draw in vanilla's order. Returns true when vanilla would
+    /// have thrown out of the roll (see `choose`): stacks already sunk
+    /// stay sunk (including a nested table's pre-throw stacks, with their
+    /// modifiers applied), the throwing stack is discarded, and no later
+    /// pool or roll draws -- the partial result stands in for the
+    /// exception, which `evaluate`'s callers cannot receive.
+    fn evaluate_inner(&self, table: &Value, random: &mut R, sink: &mut LootSink<'_, R>) -> bool {
+        let ctx = self;
         for pool in table["pools"].as_array().into_iter().flatten() {
             if !ctx.conditions(pool, random) {
                 continue;
@@ -2401,38 +2409,32 @@ impl<R: RandomSource> LootContext<'_, R> {
             };
             let rolls = (base + (bonus * ctx.luck).floor() as i32).max(0) as u32;
             for _ in 0..rolls {
-                let mut produced = Vec::new();
-                let aborted = ctx.choose(
-                    pool["entries"].as_array().map_or(&[][..], Vec::as_slice),
-                    random,
-                    &mut produced,
-                );
-                // Stacks produced before a throw (only a nested table
-                // throwing mid-roll produces any) still take this pool's
-                // and table's modifiers and stay emitted, as in vanilla;
-                // the roll then stops without further rolls or pools.
-                for (mut stack, emitted) in produced {
-                    // A throw in this pool's or the table's functions
-                    // unwinds before the stack is accepted: discard it,
-                    // keep only stacks already emitted, and roll no more.
+                // A throw in this pool's or the table's functions unwinds
+                // before the stack is accepted: discard it, roll no more.
+                let mut pool_sink = |random: &mut R, mut stack: ItemStack, emitted: bool| -> bool {
                     if ctx.modifiers(&pool["modifier"], &mut stack, random)
                         || ctx.modifiers(&table["modifier"], &mut stack, random)
                     {
-                        return (out, true);
+                        return true;
                     }
                     if &*stack.item == "minecraft:air" {
                         stack.count = 0;
                     }
                     if stack.count > 0 || (ctx.keep_empty && emitted) {
-                        out.push(stack);
+                        return sink(random, stack, emitted);
                     }
-                }
-                if aborted {
-                    return (out, true);
+                    false
+                };
+                if ctx.choose(
+                    pool["entries"].as_array().map_or(&[][..], Vec::as_slice),
+                    random,
+                    &mut pool_sink,
+                ) {
+                    return true;
                 }
             }
         }
-        (out, false)
+        false
     }
 }
 /// `LootTable.createStackSplitter` (every item is enabled): a stack below its
@@ -2536,6 +2538,10 @@ struct LootContext<'a, R> {
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
 }
+/// Where a finished stack goes, with the roll's random for the modifiers
+/// still to run on it. Returns true when a downstream modifier threw, so
+/// the stack was discarded and the roll must abort without drawing more.
+type LootSink<'s, R> = dyn FnMut(&mut R, ItemStack, bool) -> bool + 's;
 impl<R: RandomSource> LootContext<'_, R> {
     /// Level of an enchantment on the tool / killer's weapon.
     fn enchantment_level(&self, id: &str) -> u32 {
@@ -2994,12 +3000,7 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// "Bound must be positive" before drawing. The caller then aborts
     /// the roll, keeping the stacks emitted before the throw and drawing
     /// nothing for the throwing pick (see `evaluate_inner`).
-    fn choose(
-        &self,
-        entries: &[Value],
-        random: &mut R,
-        produced: &mut Vec<(ItemStack, bool)>,
-    ) -> bool {
+    fn choose(&self, entries: &[Value], random: &mut R, sink: &mut LootSink<'_, R>) -> bool {
         let mut candidates = Vec::new();
         for e in entries {
             self.expand(e, random, &mut candidates);
@@ -3031,7 +3032,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         };
         let (_, mut stack, modifiers, emitted) = candidates.swap_remove(pick);
         if &*stack.item == NESTED {
-            return self.nested(&modifiers, random, produced);
+            return self.nested(&modifiers, random, sink);
         }
         if &*stack.item == TAG {
             for item in self.tag_items(&modifiers["items"]) {
@@ -3045,20 +3046,23 @@ impl<R: RandomSource> LootContext<'_, R> {
                 if self.modifiers(&modifiers["modifier"], &mut stack, random) {
                     return true;
                 }
-                produced.push((stack, true));
+                if sink(random, stack, true) {
+                    return true;
+                }
             }
             return false;
         }
         if self.modifiers(&modifiers, &mut stack, random) {
             return true;
         }
-        produced.push((stack, emitted));
-        false
+        sink(random, stack, emitted)
     }
-    /// `NestedLootTable.createItemStack`: the entry's table rolls in full
-    /// (its pools and its own functions), then the entry's functions apply to
-    /// each stack. A table already rolling further out adds nothing.
-    fn nested(&self, entry: &Value, random: &mut R, produced: &mut Vec<(ItemStack, bool)>) -> bool {
+    /// `NestedLootTable.createItemStack`: the entry's table rolls into
+    /// `sink` wrapped with the entry's functions, so each stack takes the
+    /// entry's functions (and everything downstream of them) before the
+    /// next stack is created, as vanilla's stream does. A table already
+    /// rolling further out adds nothing.
+    fn nested(&self, entry: &Value, random: &mut R, sink: &mut LootSink<'_, R>) -> bool {
         let (name, table) = match &entry["value"] {
             Value::String(name) => (name.as_str(), self.items.loot.get(name.as_str())),
             inline @ Value::Object(_) => ("<inline>", Some(inline)),
@@ -3078,18 +3082,18 @@ impl<R: RandomSource> LootContext<'_, R> {
         if !entered {
             return false;
         }
-        let (stacks, aborted) = self.evaluate_inner(table, random);
-        NESTED_ROLLS.with(|v| v.borrow_mut().pop());
         // Stacks the nested roll emitted before throwing stay emitted
-        // (their entry modifiers were drawn for them as each was created,
-        // as in vanilla and the world engine); the outer roll then aborts
-        // without rolling further.
-        for mut stack in stacks {
+        // (each already took the entry's and downstream modifiers as it
+        // was created, as in vanilla and the world engine); a throw from
+        // any of them unwinds the inner roll and aborts the outer one.
+        let mut entry_sink = |random: &mut R, mut stack: ItemStack, _emitted: bool| -> bool {
             if self.modifiers(&entry["modifier"], &mut stack, random) {
                 return true;
             }
-            produced.push((stack, true));
-        }
+            sink(random, stack, true)
+        };
+        let aborted = self.evaluate_inner(table, random, &mut entry_sink);
+        NESTED_ROLLS.with(|v| v.borrow_mut().pop());
         aborted
     }
     /// An enchantment function's `options` (`HolderSet`): a tag, a list or

@@ -630,3 +630,59 @@ fn nested_table_abort_keeps_pre_throw_stacks() {
     );
     assert_eq!(rng.next_long(), LegacyRandom::new(3).next_long());
 }
+
+/// Vanilla streams each nested stack through the outer entry's and pool's
+/// functions before creating the next stack, so their draws interleave
+/// per stack: entry, pool, entry, pool. Buffering the inner roll first
+/// would draw entry, entry, pool, pool and assign different counts.
+#[test]
+fn nested_stacks_stream_through_outer_modifiers_in_order() {
+    let uniform = json!({"type": "minecraft:uniform", "min": 1, "max": 100});
+    let inner = json!({"pools": [{"rolls": 2, "entries": [
+        {"type": "minecraft:item", "name": "minecraft:stone"},
+    ]}]});
+    let items = data(vec![("minecraft:inner_stream", inner)]);
+    let props = horizon_world::chunk::BlockProperties::new();
+    let ctx = luck_context(&items, &props, 0.0);
+    let outer = json!({"pools": [{
+        "rolls": 1,
+        "modifier": [{"type": "minecraft:set_count", "count": uniform, "add": true}],
+        "entries": [{
+            "type": "minecraft:loot_table",
+            "value": "minecraft:inner_stream",
+            "modifier": [{"type": "minecraft:set_count", "count": uniform}],
+        }],
+    }]});
+    let mut saw_buffered_difference = false;
+    for seed in 0..16_i64 {
+        let mut expected = LegacyRandom::new(seed);
+        let mut want = Vec::new();
+        let mut buffered = Vec::new();
+        let mut draws = Vec::new();
+        for _ in 0..4 {
+            draws.push(1 + expected.next_int_bound(100).unwrap());
+        }
+        for pair in draws.chunks(2) {
+            want.push(pair[0] + pair[1]);
+        }
+        // The buffered order pairs the first entry draw with the first
+        // pool draw drawn after both entry draws.
+        buffered.push(draws[0] + draws[2]);
+        buffered.push(draws[1] + draws[3]);
+        if want != buffered {
+            saw_buffered_difference = true;
+        }
+        let mut rng = LegacyRandom::new(seed);
+        let drops = ctx.evaluate(&outer, &mut rng);
+        assert_eq!(
+            drops.iter().map(|d| d.count).collect::<Vec<_>>(),
+            want.iter().map(|n| *n as u32).collect::<Vec<_>>(),
+            "seed {seed}"
+        );
+        assert_eq!(rng.next_long(), expected.next_long(), "seed {seed}");
+    }
+    assert!(
+        saw_buffered_difference,
+        "test seeds must distinguish streamed from buffered modifier order"
+    );
+}
