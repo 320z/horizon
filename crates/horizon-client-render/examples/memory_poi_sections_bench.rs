@@ -227,7 +227,7 @@ fn run_phase(mode: Mode, cols: usize) -> (Phase, usize) {
                 }
                 let s = ((base - MIN_Y) / 16) as usize;
                 let one = index.get((chunk.x, s as i32, chunk.z), &chunk.sections[s], kind);
-                if &*one != &**pois {
+                if *one != **pois {
                     mismatches += 1;
                 }
             }
