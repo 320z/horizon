@@ -215,31 +215,37 @@ impl Paletted {
                 (usize::BITS - (palette.len() - 1).leading_zeros()) as u8
             };
             let (has_palette, bits) = strategy.configuration(needed, global_bits);
-            let data = if bits == 0 {
-                Vec::new()
-            } else if has_palette {
-                let per = 64 / bits as usize;
-                let mut data = Vec::with_capacity(values.len().div_ceil(per));
-                let (mut last, mut last_id) = (-1i32, 0u64);
-                for word in values.chunks(per) {
-                    let mut w = 0u64;
-                    let mut shift = 0u32;
-                    for &v in word {
-                        if v != last {
-                            (last, last_id) = (v, u64::from(index[v as usize]));
+            // Clear the index table even if packing panics (a `global_bits`
+            // of 64+ makes `64 / bits` zero there), so a caught panic cannot
+            // leave stale palette slots for the next call on this thread.
+            let data = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if bits == 0 {
+                    Vec::new()
+                } else if has_palette {
+                    let per = 64 / bits as usize;
+                    let mut data = Vec::with_capacity(values.len().div_ceil(per));
+                    let (mut last, mut last_id) = (-1i32, 0u64);
+                    for word in values.chunks(per) {
+                        let mut w = 0u64;
+                        let mut shift = 0u32;
+                        for &v in word {
+                            if v != last {
+                                (last, last_id) = (v, u64::from(index[v as usize]));
+                            }
+                            w |= last_id << shift;
+                            shift += u32::from(bits);
                         }
-                        w |= last_id << shift;
-                        shift += u32::from(bits);
+                        data.push(w as i64);
                     }
-                    data.push(w as i64);
+                    data
+                } else {
+                    pack(values, bits, |&v| v as u64)
                 }
-                data
-            } else {
-                pack(values, bits, |&v| v as u64)
-            };
+            }));
             for &v in &palette {
                 index[v as usize] = u32::MAX;
             }
+            let data = data.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
             if bits == 0 {
                 Self {
                     bits: 0,
@@ -624,6 +630,41 @@ mod tests {
             let p = Paletted::read(&mut r, Strategy::Blocks, global).unwrap();
             assert_eq!(p.bits, wire);
         }
+    }
+
+    #[test]
+    fn wire_size_matches_the_written_length() {
+        let mut two = vec![0; BLOCKS];
+        two[100] = 9;
+        let wide: Vec<i32> = (0..BLOCKS as i32).map(|i| i * 7).collect();
+        // Single-entry (bits 0), local-palette, and global-palette containers.
+        for p in [
+            Paletted::from_values(&[7; BLOCKS], Strategy::Blocks, 16),
+            Paletted::from_values(&two, Strategy::Blocks, 16),
+            Paletted::from_values(&wide, Strategy::Blocks, 16),
+        ] {
+            let mut w = Writer::new();
+            p.write(&mut w);
+            assert_eq!(p.wire_size(), w.data.len(), "bits={}", p.bits);
+        }
+    }
+
+    #[test]
+    fn a_packing_panic_leaves_no_stale_index_entries() {
+        // Over 256 distinct blocks take the global palette, where a
+        // `global_bits` of 65 makes the packing divide by `64 / 65 == 0`.
+        let bad: Vec<i32> = (0..BLOCKS as i32).map(|i| i % 300).collect();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Paletted::from_values(&bad, Strategy::Blocks, 65)
+        }));
+        assert!(panicked.is_err());
+        // The next call on this thread must not treat the panicked call's
+        // values as already paletted.
+        let values: Vec<i32> = (0..BLOCKS as i32).map(|i| i % 300).collect();
+        assert_eq!(
+            Paletted::from_values(&values, Strategy::Blocks, 16),
+            Paletted::from_values_slow(&values, Strategy::Blocks, 16)
+        );
     }
 
     #[test]
