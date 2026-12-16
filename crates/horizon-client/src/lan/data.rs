@@ -105,8 +105,8 @@ pub const CORE_PACK: (&str, &str, &str) = ("minecraft", "core", horizon_protocol
 /// Synchronized registries a world's data packs add entries to (or replace
 /// them in). The others stay the game's own: Horizon's gameplay reads them
 /// from the prepared resources only.
-/// Item stacks carry enchantments and trim holders by the ids in these registries,
-/// and mobs their variants (`pack_variants`).
+/// Item stacks carry banner patterns, enchantments, and trim holders
+/// by the ids in these registries, and mobs their variants (`pack_variants`).
 const PACK_REGISTRIES: &[&str] = &[
     "minecraft:banner_pattern",
     "minecraft:dialog",
