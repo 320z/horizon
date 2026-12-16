@@ -44,8 +44,16 @@ fn run(small: bool) -> Outcome {
     let radius: i32 = if small { 10 } else { 40 };
     let leg: i32 = if small { 40 } else { 120 };
     // A small pool of shared chunks: the bench measures map bookkeeping,
-    // not chunk construction, and every key still gets its own entry.
-    let pool: Vec<Arc<Chunk>> = (0..32).map(|_| Arc::new(Chunk::empty(0, 0))).collect();
+    // not chunk construction, and every key still gets its own entry. Half
+    // the pool is fresh (even indices), so both fresh branches of `insert`
+    // run and the fresh set the hash observes is non-empty.
+    let pool: Vec<Arc<Chunk>> = (0..32)
+        .map(|i| {
+            let mut chunk = Chunk::empty(0, 0);
+            chunk.fresh = i % 2 == 0;
+            Arc::new(chunk)
+        })
+        .collect();
     let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ u64::from(radius as u32));
     let mut map = ChunkMap::default();
     let mut hash = FNV_OFFSET;
@@ -113,11 +121,24 @@ fn run(small: bool) -> Outcome {
                 surrounded += 1;
                 mix(&mut hash, map.surrounded(probe) as u64);
             }
-            // Every 16th step, replace the centre column (payload-only path).
+            // Every 16th step, replace the centre column (payload-only path):
+            // first with a fresh chunk, then with a non-fresh one, and mix the
+            // fresh set after each, so dropping the stale-remove for a
+            // non-fresh replacement of a fresh resident changes the hash even
+            // if the column later unloads (which would clear the stale entry).
             if rng.next().is_multiple_of(16) {
-                let chunk = Arc::clone(&pool[(rng.next() % 32) as usize]);
-                mix(&mut hash, map.insert(centre, chunk).is_some() as u64);
+                let fresh_chunk = Arc::clone(&pool[((rng.next() % 16) as usize) * 2]);
+                mix(&mut hash, map.insert(centre, fresh_chunk).is_some() as u64);
                 inserts += 1;
+                let fresh_keys = map.fresh_keys_ordered();
+                mix(&mut hash, fresh_keys.len() as u64);
+                mix(&mut hash, fresh_keys.contains(&centre) as u64);
+                let loaded_chunk = Arc::clone(&pool[((rng.next() % 16) as usize) * 2 + 1]);
+                mix(&mut hash, map.insert(centre, loaded_chunk).is_some() as u64);
+                inserts += 1;
+                let fresh_keys = map.fresh_keys_ordered();
+                mix(&mut hash, fresh_keys.len() as u64);
+                mix(&mut hash, fresh_keys.contains(&centre) as u64);
             }
         }
     }
@@ -126,7 +147,15 @@ fn run(small: bool) -> Outcome {
     let mut keys: Vec<(i32, i32)> = map.keys().copied().collect();
     keys.sort_unstable();
     mix(&mut hash, keys.len() as u64);
-    mix(&mut hash, map.fresh_keys_ordered().len() as u64);
+    // The fresh keys themselves (sorted, so the mix does not depend on map
+    // iteration order), not just their count: a stale or missing entry for
+    // a surviving key changes the hash.
+    let mut fresh_keys = map.fresh_keys_ordered();
+    fresh_keys.sort_unstable();
+    mix(&mut hash, fresh_keys.len() as u64);
+    for &key in &fresh_keys {
+        mix(&mut hash, pack(key));
+    }
     for &key in &keys {
         mix(&mut hash, pack(key));
         surrounded += 1;
