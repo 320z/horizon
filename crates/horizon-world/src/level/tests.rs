@@ -6102,6 +6102,10 @@ fn piston_tnt_duper_respects_disable_tnt_duplication() {
                 w.b().air(),
                 "moving TNT copy must be cancelled when disable_tnt_duplication = true"
             );
+            assert!(
+                w.level.sent_block_updates.contains(&base.offset(3, -1, -1)),
+                "cancelled moving TNT target must sync to remote clients"
+            );
             assert_eq!(
                 (placed, primed),
                 (0, 1),
@@ -6109,6 +6113,54 @@ fn piston_tnt_duper_respects_disable_tnt_duplication() {
             );
         }
     }
+
+    // Early-cancellation path: TNT is primed by an earlier iteration of `to_push.rev()` before
+    // its own `moving_piston` is placed, so `target` stays air and must still call
+    // `send_block_updated(target)` to clear client-side piston-event prediction.
+    let mut w = World::new(f);
+    w.level.disable_tnt_duplication = true;
+    let base = BlockPos::new(0, 4, 0);
+    let piston = w.id("sticky_piston", &[("facing", "east")]);
+    let slime = w.id("slime_block", &[]);
+    let tnt = w.id("tnt", &[]);
+    let torch = w.id("wall_torch", &[("facing", "south")]);
+    let power = w.id("redstone_block", &[]);
+    w.put(base, piston);
+    w.put(base.offset(1, 0, 0), slime);
+    w.put(base.offset(1, -1, 0), tnt);
+    w.put(base.offset(1, -2, 0), power);
+    w.put(base.offset(1, 0, -1), slime);
+    w.put(base.offset(1, 0, -2), slime);
+    w.put(base.offset(1, -1, -2), slime);
+    w.put(base.offset(0, -1, -2), slime);
+    w.put(base.offset(1, -1, -1), torch);
+    w.put(base.offset(-1, 0, 0), power);
+    f.behaviours.handle_neighbor_changed(
+        &mut w.level,
+        &mut w.ticks,
+        base,
+        f.behaviours.block(power),
+    );
+    w.ticks.begin_handling_tick();
+    f.behaviours.run_block_events(&mut w.level, &mut w.ticks);
+    w.ticks.end_handling_tick();
+    for _ in 0..10 {
+        w.level.time += 1;
+        f.behaviours.tick_block_entities(&mut w.level, &mut w.ticks);
+    }
+    let early_target = base.offset(2, -1, 0);
+    assert_eq!(w.get(early_target), w.b().air());
+    assert!(
+        w.level.sent_block_updates.contains(&early_target),
+        "early-cancelled TNT target must call send_block_updated for client sync"
+    );
+    let primed = w
+        .level
+        .events
+        .iter()
+        .filter(|e| matches!(e, LevelEvent::PrimeTnt { .. }))
+        .count();
+    assert_eq!(primed, 1);
 
     // Normal TNT priming via redstone stays unaffected when disable_tnt_duplication = true.
     let mut w = World::new(f);

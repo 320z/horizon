@@ -774,6 +774,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 // Already broken/dropped or primed by an earlier update in this piston move;
                 // do not also materialize a duplicate moving copy at `target`.
                 self.level.discard_carried_block_entity(target);
+                // Remote clients replay `moveBlocks` from the block event and will predict a
+                // moving block at `target`; send the authoritative state so it clears.
+                self.level.send_block_updated(target);
                 to_update.push(state);
                 continue;
             }
