@@ -4706,9 +4706,9 @@ mod tests {
             ))
         );
         assert_eq!(
-            components(r#"{"minecraft:repairable":{items:"#planks"}}"#),
+            components(r##"{"minecraft:repairable":{items:"#planks"}}"##),
             Some(parse(
-                r#"{"minecraft:repairable":{items:"#minecraft:planks"}}"#
+                r##"{"minecraft:repairable":{items:"#minecraft:planks"}}"##
             ))
         );
         assert_eq!(
