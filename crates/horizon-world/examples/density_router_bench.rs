@@ -303,7 +303,9 @@ fn main() -> Result<(), Error> {
                     [cx.wrapping_shl(4), dim.min_y, cz.wrapping_shl(4)],
                     [1; 3],
                 )?;
-                entry.context.sample_terrain(&**final_density, &mut buf, volume, negative_limit)?;
+                entry
+                    .context
+                    .sample_terrain(&**final_density, &mut buf, volume, negative_limit)?;
                 if collect {
                     for &value in &buf {
                         fnv(&mut hash, value);
