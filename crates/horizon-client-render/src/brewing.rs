@@ -252,8 +252,7 @@ impl BrewIngredient {
         let rule = walked
             .rule
             .as_ref()
-            .map(|rule| BrewRule::compile(rule, &walked.set, items))
-            .flatten();
+            .and_then(|rule| BrewRule::compile(rule, &walked.set, items));
         Some(Self {
             items: walked.set.clone(),
             custom: walked.custom.is_some(),
@@ -264,29 +263,23 @@ impl BrewIngredient {
     fn test(&self, stack: &ItemStack) -> bool {
         use mod_api::item::crafting::Shape;
         match &self.children {
-            Some((Shape::CustomDisplay, kids)) => {
-                kids.first().is_some_and(|base| base.test(stack))
-            }
+            Some((Shape::CustomDisplay, kids)) => kids.first().is_some_and(|base| base.test(stack)),
             Some((Shape::Compound, kids)) => kids.iter().any(|kid| kid.test(stack)),
             Some((Shape::Intersection, kids)) => kids.iter().all(|kid| kid.test(stack)),
-            Some((Shape::Difference, kids)) => {
-                kids.first().is_some_and(|first| {
-                    first.test(stack)
-                        && match kids.get(1) {
-                            Some(second) => !second.test(stack),
-                            None => true,
-                        }
-                })
-            }
+            Some((Shape::Difference, kids)) => kids.first().is_some_and(|first| {
+                first.test(stack)
+                    && match kids.get(1) {
+                        Some(second) => !second.test(stack),
+                        None => true,
+                    }
+            }),
             None => {
                 if (!self.custom || !self.items.is_empty())
                     && !self.items.contains(stack.item.as_ref())
                 {
                     return false;
                 }
-                self.rule
-                    .as_ref()
-                    .is_none_or(|rule| rule.matches(stack))
+                self.rule.as_ref().is_none_or(|rule| rule.matches(stack))
             }
         }
     }
@@ -296,7 +289,7 @@ impl BrewIngredient {
 #[derive(Clone, Debug)]
 struct BrewRule {
     expected: ItemStack,
-    patched: Vec<String>,
+    patched: HashSet<String>,
     removed: Vec<String>,
     strict: bool,
     defaults: HashMap<String, (ItemStack, Vec<String>)>,
@@ -469,15 +462,19 @@ impl PotionIngredient {
         }
     }
     pub fn test(&self, stack: &ItemStack) -> bool {
+        let potion_ok = self
+            .potions
+            .as_ref()
+            .is_none_or(|p| stack.potion().is_some_and(|x| p.contains(x)));
+        if !potion_ok {
+            return false;
+        }
         match &self.ingredient {
             // A parsed ingredient tests its concrete stack against the
             // walked tree (component rules included), as the snapshot does.
             Some(ingredient) => ingredient.test(stack),
             None => self.items.contains(&*stack.item),
-        } && self
-            .potions
-            .as_ref()
-            .is_none_or(|p| stack.potion().is_some_and(|x| p.contains(x)))
+        }
     }
 }
 #[derive(Clone, Debug)]
@@ -497,11 +494,10 @@ pub struct Brewing {
 }
 impl Brewing {
     pub fn load(root: &Path, items: &Items, overlay: &PackOverlay) -> Self {
-        let sources =
-            horizon_items::recipe_sources::sources(root, overlay).unwrap_or_else(|e| {
-                log::warn!("Horizon: brewing recipes not loaded: {e}");
-                Vec::new()
-            });
+        let sources = horizon_items::recipe_sources::sources(root, overlay).unwrap_or_else(|e| {
+            log::warn!("Horizon: brewing recipes not loaded: {e}");
+            Vec::new()
+        });
         Self::from_sources(sources, items)
     }
     /// The brewing table of `sources`, one load's recipe files (already
@@ -955,13 +951,9 @@ mod tests {
             )
             .expect("the resolved custom kind brews");
         assert_eq!(found.id, "example:brewing/custom");
-        assert!(
-            recipes.find(
-                &ItemStack::new("minecraft:glass_bottle", 1),
-                &ItemStack::new("minecraft:stone", 1),
-            )
-            .is_none()
-        );
+        let bottle = ItemStack::new("minecraft:glass_bottle", 1);
+        let stone = ItemStack::new("minecraft:stone", 1);
+        assert!(recipes.find(&bottle, &stone).is_none());
     }
 
     #[test]
