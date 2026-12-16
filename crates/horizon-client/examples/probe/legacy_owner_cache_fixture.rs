@@ -63,7 +63,7 @@ pub fn main() -> horizon_client::Result<()> {
             .extra
             .owner
             .map(horizon_client::lan::playerdata::ints_uuid)
-            .map_or_else(|| "null".to_owned(), |id| uuid_string(id));
+            .map_or_else(|| "null".to_owned(), uuid_string);
         let _ = writeln!(out, "{owner}\t{uuid}");
     }
     fs::write(args.get(4).ok_or(usage)?, out)?;
