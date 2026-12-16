@@ -15,7 +15,7 @@ use horizon_client::{
     first_person::Hand,
     items::ItemStack,
     mobs::{Damage, Mob, equine},
-    spear::{HIT_FEEDBACK_TICKS, Kinetic, REACH},
+    spear::{HIT_FEEDBACK_TICKS, Kinetic},
 };
 use horizon_core::{
     geometry::{Aabb, Vec3, traverse_blocks},
@@ -164,23 +164,34 @@ impl Game<'_> {
             .filter(|(_, m)| {
                 m.alive()
                     && !m.removed
-                    && !shares_root_vehicle(&self.mobs, (own, self.riding), (m.id, m.extra.mount))
+                    && !shares_root_vehicle(
+                        &self.mobs,
+                        (own, self.riding),
+                        (m.id, m.extra.mount),
+                    )
             })
             .map(|(i, m)| (i, m.bounds()))
             .collect()
     }
 
-    /// `ProjectileUtil.getHitEntitiesAlong` with the spear's `AttackRange`:
-    /// the mobs, the other players and the redirectable projectiles along the
+    /// `ProjectileUtil.getHitEntitiesAlong` with `LivingEntity.getAttackRangeWith(stack)`
+    /// (`KineticWeapon.damageEntities`, `PiercingWeapon.attack`): the `attack_range`
+    /// of the stack stabbed with — a component patch on the spear replaces the
+    /// builtin reach, and one removed (`!minecraft:attack_range`) falls back to
+    /// `AttackRange.defaultFor` (0 to the entity interaction range, no margin).
+    /// The mobs, the other players and the redirectable projectiles along the
     /// view, nearest first (`PiercingWeapon.canHitEntity` over every entity).
-    fn stab_targets(&self, eye: Vec3, look: Vec3, movement: Vec3) -> Vec<Target> {
-        // AttackRange.effectiveMinRange and effectiveMaxRange for a player.
-        let (min, max) = if self.creative {
-            (REACH.min_creative, REACH.max_creative)
-        } else {
-            (REACH.min, REACH.max)
-        };
-        let reach = (min, max, REACH.hitbox_margin);
+    fn stab_targets(
+        &self,
+        stack: &ItemStack,
+        eye: Vec3,
+        look: Vec3,
+        movement: Vec3,
+    ) -> Vec<Target> {
+        let reach = self
+            .attack_range_component(stack)
+            .map(|range| super::hand::attack_reach(&range, self.creative))
+            .unwrap_or((0.0, self.entity_reach as f32, 0.0));
         let clip = |from, to| self.clip_collider(from, to);
         let mobs = self.mobs.len();
         let players = self.stab_players.len();
@@ -242,7 +253,7 @@ impl Game<'_> {
         let used_hand = super::item_use::hand_of(self.using).unwrap_or(Hand::Main);
         let mut affected = false;
         let mut on_players = Vec::new();
-        for target in self.stab_targets(eye, look, movement) {
+        for target in self.stab_targets(stack, eye, look, movement) {
             let (entity, target_motion) = match target {
                 Target::Mob(i) => (self.mobs[i].id, self.mob_speed(i)),
                 Target::Player(k) => {
@@ -564,7 +575,8 @@ impl Game<'_> {
     /// (Lunge), the hit sound and the swing. Gives the sound of the jab
     /// (`makeSound`), which everyone but the user hears from the server.
     pub(super) fn jab(&mut self) -> Option<&'static str> {
-        let kinetic = self.held().and_then(|s| Kinetic::of(&s.item))?;
+        let stack = self.held()?.clone();
+        let kinetic = Kinetic::of(&stack.item)?;
         let eye = self.eye_position()?;
         let eye = Vec3::new(eye[0], eye[1], eye[2]);
         let look = view_vector(self.yaw, self.pitch);
@@ -574,7 +586,7 @@ impl Game<'_> {
         let movement = self.known_player_movement();
         let mut hit = false;
         let mut on_players = Vec::new();
-        for target in self.stab_targets(eye, look, movement) {
+        for target in self.stab_targets(&stack, eye, look, movement) {
             match target {
                 Target::Mob(i) => hit |= self.stab_mob(i, damage, true, true, false, Hand::Main),
                 Target::Player(k) => on_players.extend(self.queue_player_stab(
