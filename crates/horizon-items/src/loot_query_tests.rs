@@ -514,12 +514,9 @@ fn pool_filters_by_effective_weight() {
     let items = Items::for_tests(HashMap::new());
     let props = horizon_world::chunk::BlockProperties::new();
     let ctx = luck_context(&items, &props, 1.0);
-    let table = |entries: Value, rolls: i32| {
-        json!({"pools": [{"rolls": rolls, "entries": entries}]})
-    };
-    let entry = |name: &str, weight: i32, quality: i32| {
-        json!({"type": "minecraft:item", "name": name, "weight": weight, "quality": quality})
-    };
+    let table =
+        |entries: Value, rolls: i32| json!({"pools": [{"rolls": rolls, "entries": entries}]});
+    let entry = |name: &str, weight: i32, quality: i32| json!({"type": "minecraft:item", "name": name, "weight": weight, "quality": quality});
     fn names(drops: &[ItemStack]) -> Vec<&str> {
         drops.iter().map(|d| &*d.item).collect()
     }
