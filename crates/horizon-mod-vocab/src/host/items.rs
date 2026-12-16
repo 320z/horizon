@@ -96,6 +96,23 @@ pub trait ItemsHost {
     #[access(WorldOnly)]
     fn jukebox_song(&self, stack: &ItemStack) -> Option<JukeboxSongInfo>;
     /// Side: both.
+    /// Encodes an optional [`ItemStack`] as vanilla JSON matching `ItemStack.OPTIONAL_CODEC`
+    /// over `JsonOps`: `None` encodes as `{}`; a non-empty stack writes `"id"`, `"count"`
+    /// (`1..=99`), and `"components"` when non-empty (with `"!id": {}` for explicit removals,
+    /// eliding prototype defaults and transient components). Returns [`ItemJsonError`] when
+    /// unavailable or when the stack cannot be represented by the codec.
+    #[access(WorldOnly)]
+    fn item_to_json(&self, stack: Option<&ItemStack>) -> Result<String, ItemJsonError>;
+    /// Side: both.
+    /// Decodes an optional [`ItemStack`] from vanilla JSON matching `ItemStack.OPTIONAL_CODEC`
+    /// over `JsonOps`: `{}` decodes as `Ok(None)`; a non-empty object requires `"id"` (a valid
+    /// non-air registered item identifier, bare names defaulting to `minecraft:`), optional
+    /// `"count"` (`1..=99`, defaulting to 1; JSON `null` treated as absent), and optional
+    /// `"components"` (with `"!id": {}` for removals). Returns [`ItemJsonError`] naming the
+    /// failing field on decode or validation failure.
+    #[access(WorldOnly)]
+    fn item_from_json(&self, json: &str) -> Result<Option<ItemStack>, ItemJsonError>;
+    /// Side: both.
     /// `ItemStack.getHoverName()` as a text component, in vanilla order: the custom name as
     /// written, else a written book's non-blank title, else the item's own name (potion or
     /// tipped-arrow contents, a shield's base colour, a lodestone compass, a player head's
@@ -417,6 +434,60 @@ pub trait ItemsBackend {
         slot: usize,
         max: u32,
     ) -> Option<(Option<ItemStack>, ItemStack)>;
+    /// Side: both.
+    /// The stacks in one item of `stack`'s configured bundle component, front first (the
+    /// stack the bundle gives back next is slot 0). `Ok(None)` for an item without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_slots_configured(
+        &self,
+        stack: &ItemStack,
+        config: &BundleConfig,
+    ) -> Result<Option<Vec<Option<ItemStack>>>, BundleReadError>;
+    /// Side: both.
+    /// `ResourceHandler.isValid` and `getCapacityAsLong` for a bundle: how many of `item` one
+    /// item of `stack` still takes, by `BundleContents.getMaxAmountToAdd` (weight left, nested
+    /// bundles' weight); `Ok(0)` for an item the bundle refuses, or without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_capacity_configured(
+        &self,
+        stack: &ItemStack,
+        config: &BundleConfig,
+        slot: usize,
+        item: &ItemStack,
+    ) -> Result<u32, BundleReadError>;
+    /// Side: both.
+    /// `ResourceHandler.insert` for a bundle: as much of `item` as the bundle takes goes in at
+    /// the front, as the bundle screen inserts. Gives how many went in and the changed bundle;
+    /// `Ok(None)` without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_insert_slot_configured(
+        &self,
+        stack: &ItemStack,
+        config: &BundleConfig,
+        slot: usize,
+        item: &ItemStack,
+    ) -> Result<Option<(u32, ItemStack)>, BundleReadError>;
+    /// Side: both.
+    /// `ResourceHandler.extract` for a bundle: up to `max` of the front stack (slot 0 only), as
+    /// the bundle screen takes out. Gives the taken stack, if any, and the changed bundle;
+    /// `Ok(None)` without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_extract_configured(
+        &self,
+        stack: &ItemStack,
+        config: &BundleConfig,
+        slot: usize,
+        max: u32,
+    ) -> Result<Option<(Option<ItemStack>, ItemStack)>, BundleReadError>;
+    /// Side: both.
+    /// Fullness and bar metrics computed from `stack`'s configured bundle component.
+    /// `Ok(None)` without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_metrics(
+        &self,
+        stack: &ItemStack,
+        config: &BundleConfig,
+    ) -> Result<Option<BundleMetrics>, BundleReadError>;
     /// Side: server.
     /// How many slots the inventory of entity `entity` in the level in place has, as
     /// `entity_slots` reaches them: none for an entity without one, and on a client.
