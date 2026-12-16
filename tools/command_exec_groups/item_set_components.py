@@ -81,6 +81,18 @@ def cases(cmd, setup):
         modify('{"minecraft:use_remainder":{id:"minecraft:bowl",components:'
                '{"minecraft:map_color":1}}}', expect_result=None),
         modify('{"minecraft:pot_decorations":{back:5}}', expect_result=None),
+        # `ItemStackTemplate.CODEC`: a nested template needs a registered
+        # `id` (compound or bare string) and a `count` in [1;99].
+        modify('{bundle_contents:[{}]}', expect_result=None),
+        modify('{bundle_contents:[{id:"minecraft:not_an_item"}]}', expect_result=None),
+        modify('{bundle_contents:["minecraft:not_an_item"]}', expect_result=None),
+        modify('{bundle_contents:[{id:"compass",count:0}]}', expect_result=None),
+        # `ItemContainerContents.Slot.CODEC`: `slot` in [0;255] and `item`
+        # are both required on every slot record.
+        modify('{"minecraft:container":[{item:{id:"compass"}}]}', expect_result=None),
+        modify('{"minecraft:container":[{slot:0}]}', expect_result=None),
+        modify('{"minecraft:container":[{slot:999,item:{id:"compass"}}]}',
+               expect_result=None),
         # The other transient types are refused set or removed, like
         # map_post_processing above.
         modify('{"minecraft:additional_trade_cost":true}', expect_result=None),

@@ -704,6 +704,87 @@ mod predicate_tests {
     }
 
     #[test]
+    fn inline_set_components_rejects_bad_item_templates_and_container_slots() {
+        let mut reg = Registries::default();
+        reg.items = vec!["minecraft:compass".into(), "minecraft:stone".into()];
+        let decode_modifier = |text: &str| {
+            let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
+            decode("minecraft:item_modifier", &tag, &reg)
+        };
+        // `ItemStackTemplate.CODEC`: the record needs a registered `id`; a
+        // `count` outside [1;99] reports on its own, and a bad string id
+        // joins the record's failure as the either's second branch.
+        for (patch, error) in [
+            (
+                r#"{bundle_contents:[{}]}"#,
+                "Failed to parse either. First: No key id in MapLike[{}]; Second: Not a string \
+                 missed input: {bundle_contents:[{}]}",
+            ),
+            (
+                r#"{bundle_contents:[{id:"minecraft:not_an_item"}]}"#,
+                "Failed to parse either. First: Unknown registry key in \
+                 ResourceKey[minecraft:root / minecraft:item]: minecraft:not_an_item; \
+                 Second: Not a string missed input: \
+                 {bundle_contents:[{id:\"minecraft:not_an_item\"}]}",
+            ),
+            (
+                r#"{bundle_contents:[{id:"compass",count:0}]}"#,
+                "Value must be within range [1;99]: 0 missed input: \
+                 {bundle_contents:[{count:0,id:\"compass\"}]}",
+            ),
+            (
+                r#"{bundle_contents:[{id:"minecraft:not_an_item",count:0}]}"#,
+                "Failed to parse either. First: Value must be within range [1;99]: 0; \
+                 Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: \
+                 minecraft:not_an_item; Second: Not a string missed input: \
+                 {bundle_contents:[{count:0,id:\"minecraft:not_an_item\"}]}",
+            ),
+            (
+                r#"{bundle_contents:["minecraft:not_an_item"]}"#,
+                "Failed to parse either. First: Not a map: \"minecraft:not_an_item\"; \
+                 Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: \
+                 minecraft:not_an_item missed input: {bundle_contents:[\"minecraft:not_an_item\"]}",
+            ),
+        ] {
+            let modifier = format!(r#"{{type:"set_components",components:{patch}}}"#);
+            assert_eq!(decode_modifier(&modifier), Err(error.into()), "{patch}");
+        }
+        assert!(
+            decode_modifier(
+                r#"{type:"set_components",components:{bundle_contents:["compass",{id:"compass",count:2}]}}"#
+            )
+            .is_ok()
+        );
+        // `ItemContainerContents.Slot.CODEC` is a record: `slot` in [0;255]
+        // and `item` are both required.
+        for (patch, error) in [
+            (
+                r#"{"minecraft:container":[{item:{id:"compass"}}]}"#,
+                "No key slot in MapLike[{item:{id:\"compass\"}}] missed input: \
+                 {\"minecraft:container\":[{item:{id:\"compass\"}}]}",
+            ),
+            (
+                r#"{"minecraft:container":[{slot:0}]}"#,
+                "No key item in MapLike[{slot:0}] missed input: \
+                 {\"minecraft:container\":[{slot:0}]}",
+            ),
+            (
+                r#"{"minecraft:container":[{slot:999,item:{id:"compass"}}]}"#,
+                "Value must be within range [0;255]: 999 missed input: \
+                 {\"minecraft:container\":[{item:{id:\"compass\"},slot:999}]}",
+            ),
+            (
+                r#"{"minecraft:container":[{slot:"x",item:{id:"compass"}}]}"#,
+                "Not a number missed input: \
+                 {\"minecraft:container\":[{item:{id:\"compass\"},slot:\"x\"}]}",
+            ),
+        ] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{patch}}}"#);
+            assert_eq!(decode_modifier(&modifier), Err(error.into()), "{patch}");
+        }
+    }
+
+    #[test]
     fn inline_set_components_accepts_registered_and_empty_array_components() {
         // A type the runtime registry holds (a mod's `component_types`
         // registration lands in `persistent_components`) is registered even

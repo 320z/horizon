@@ -39,6 +39,37 @@ fn not_a_list(value: &Tag) -> String {
     format!("Not a list: {}", horizon_client_core::snbt::to_snbt(value))
 }
 
+fn no_key(key: &str, value: &Tag) -> String {
+    format!("No key {key} in MapLike[{}]", horizon_client_core::snbt::to_snbt(value))
+}
+
+fn either(first: String, second: String) -> String {
+    format!("Failed to parse either. First: {first}; Second: {second}")
+}
+
+/// `Item.CODEC` (`BuiltInRegistries.ITEM.holderByNameCodec`): a valid item
+/// identifier naming a registered item. An unpopulated registry (standalone
+/// catalogs) cannot refuse an id, as elsewhere.
+fn item_error(value: &Tag, reg: &Registries) -> Option<String> {
+    let Some(id) = resolvable::identifier(value) else {
+        return Some(match value {
+            Tag::String(raw) => format!("Not a valid resource location: {}", raw.to_string_lossy()),
+            _ => "Not a string".into(),
+        });
+    };
+    let known = reg.ids("minecraft:item");
+    if !known.is_empty() && !known.iter().any(|known| id.matches_str(known)) {
+        let Tag::String(id) = id.to_tag() else {
+            unreachable!("encoded identifier")
+        };
+        return Some(format!(
+            "Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: {}",
+            id.to_string_lossy()
+        ));
+    }
+    None
+}
+
 fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<Compound, String> {
     use horizon_world::datafix::dynamic::namespaced;
 
@@ -91,10 +122,21 @@ fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<
                     }
                     "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
                     "minecraft:container" => map_items(value, |slot| {
-                        // `ItemContainerContents.Slot.CODEC` is a record codec.
+                        // `ItemContainerContents.Slot.CODEC` is a record codec:
+                        // `slot` (an int in [0;255]) and `item` are required.
                         if !matches!(slot, Tag::Compound(_)) {
                             return Err(not_a_map(slot));
                         }
+                        let slot_number = crate::properties::component_int(
+                            slot.get("slot").ok_or_else(|| no_key("slot", slot))?,
+                        )
+                        .ok_or("Not a number")?;
+                        if !(0..=255).contains(&slot_number) {
+                            return Err(format!(
+                                "Value must be within range [0;255]: {slot_number}"
+                            ));
+                        }
+                        slot.get("item").ok_or_else(|| no_key("item", slot))?;
                         map_fields(slot, |key, field| {
                             if key == &JavaString::from("item") {
                                 decode_item(field)
@@ -146,7 +188,10 @@ fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Resu
     // codec as its alternative; anything else fails both.
     match value {
         Tag::Compound(_) => {}
-        Tag::String(_) => return Ok(value.clone()),
+        Tag::String(_) => {
+            return item_error(value, reg)
+                .map_or_else(|| Ok(value.clone()), |second| Err(either(not_a_map(value), second)));
+        }
         other => {
             return Err(format!(
                 "Failed to parse either. First: {}; Second: Not a string",
@@ -154,15 +199,52 @@ fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Resu
             ));
         }
     }
-    map_fields(value, |key, value| {
-        if key == &JavaString::from("components") {
-            // `ItemStackTemplate.CODEC`'s patch field is a dispatched map.
-            match value {
-                Tag::Compound(patch) => decode_patch(patch, persistent, reg).map(Tag::Compound),
-                other => Err(not_a_map(other)),
-            }
+    // The record's fields report last declared first (`components`, then
+    // `count`, then `id`). Only a `count`/`components` failure keeps the
+    // record's partial value on its own; without a valid `id` the string
+    // alternative's failure joins the record's.
+    let components = match value.get("components") {
+        Some(Tag::Compound(patch)) => {
+            decode_patch(patch, persistent, reg).map(Some).map(Tag::Compound)
+        }
+        Some(other) => Err(not_a_map(other)),
+        None => Ok(None),
+    };
+    let count_error = match value.get("count") {
+        Some(count) => match crate::properties::component_int(count) {
+            Some(n) if (1..=99).contains(&n) => None,
+            Some(n) => Some(format!("Value must be within range [1;99]: {n}")),
+            None => Some("Not a number".into()),
+        },
+        None => None,
+    };
+    let id_error = match value.get("id") {
+        Some(id) => item_error(id, reg),
+        None => Some(no_key("id", value)),
+    };
+    let mut first: Vec<String> = Vec::new();
+    if let Err(error) = &components {
+        first.push(error.clone());
+    }
+    if let Some(error) = &count_error {
+        first.push(error.clone());
+    }
+    if let Some(error) = &id_error {
+        first.push(error.clone());
+    }
+    if !first.is_empty() {
+        return if id_error.is_none() {
+            Err(first.join("; "))
         } else {
-            Ok(value.clone())
+            Err(either(first.join("; "), "Not a string".into()))
+        };
+    }
+    map_fields(value, |key, field| {
+        if key == &JavaString::from("components") {
+            // Validated above; the decoded patch replaces the raw one.
+            Ok(components.clone().ok().flatten().unwrap_or_else(|| field.clone()))
+        } else {
+            Ok(field.clone())
         }
     })
 }
