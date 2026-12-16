@@ -124,6 +124,10 @@ fn main() {
     };
     let tiles: usize = arg("--tiles").unwrap_or(if small { 16 } else { 256 });
     let reps: usize = arg("--reps").unwrap_or(if small { 3 } else { 5 });
+    if reps == 0 {
+        eprintln!("--reps must be at least 1");
+        std::process::exit(2);
+    }
 
     let mut rng = Noise(0xC0FF_EE12_3456_789A);
     let tiles: Vec<[Column; 256]> = (0..tiles).map(|_| tile(&mut rng)).collect();
