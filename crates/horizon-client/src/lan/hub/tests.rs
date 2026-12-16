@@ -5603,7 +5603,13 @@ fn virtual_operator_ignored_by_public_chat_and_last_seen() {
 
     // Signed broadcast_chat and deliver_chat must neither queue last_seen on vop nor capture.
     let mut events = Vec::new();
-    hub.broadcast_chat(&signed, &bound, "<RealPlayer> hello".into(), &[], &mut events);
+    hub.broadcast_chat(
+        &signed,
+        &bound,
+        "<RealPlayer> hello".into(),
+        &[],
+        &mut events,
+    );
     hub.deliver_chat(&crate::lan::hub::chat::RegionChat {
         message: signed,
         bound,
