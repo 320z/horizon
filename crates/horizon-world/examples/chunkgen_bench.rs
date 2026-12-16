@@ -316,10 +316,11 @@ fn mad_of(values: &[f64], median: f64) -> f64 {
 }
 
 /// Stable Sha256 over canonical chunk bytes, in snapshot field order:
-/// position, per-section raw block ids (LE), quart biomes, heightmap raw
-/// words, postprocessing offsets, block/fluid tick packs, block-entity NBT
-/// and entity NBT. Chunks are sorted by position first (and block entities /
-/// entities canonicalised within a chunk), so the hash is independent of
+/// position, structure-start references, per-section raw block ids (LE),
+/// quart biomes, heightmap raw words, postprocessing offsets, block/fluid
+/// tick packs, block-entity NBT and entity NBT. Chunks are sorted by
+/// position first (and structure references / block entities / entities
+/// canonicalised within a chunk), so the hash is independent of
 /// generation/decoration completion order and thread count.
 fn hash_chunks(chunks: &[Option<ProtoChunk>]) -> Result<String, Error> {
     if chunks.is_empty() {
@@ -343,6 +344,24 @@ fn hash_chunks(chunks: &[Option<ProtoChunk>]) -> Result<String, Error> {
         hasher.update(pos.x.to_le_bytes());
         hasher.update(pos.z.to_le_bytes());
         hasher.update([chunk.is_decorated() as u8]);
+        // Structure references a piece may place no blocks through (bbox-edge
+        // starts), which the snapshot header includes; omitting them would
+        // let such a change pass while saved references differ.
+        let mut structures = chunk.structures();
+        structures.sort_by_key(|s| (s.0, s.1.x, s.1.z, s.2, s.3));
+        hasher.update((structures.len() as u64).to_le_bytes());
+        for (name, start, min, max) in &structures {
+            hasher.update((name.len() as u64).to_le_bytes());
+            hasher.update(name.as_bytes());
+            hasher.update(start.x.to_le_bytes());
+            hasher.update(start.z.to_le_bytes());
+            for coord in min {
+                hasher.update(coord.to_le_bytes());
+            }
+            for coord in max {
+                hasher.update(coord.to_le_bytes());
+            }
+        }
         let terrain = &chunk.terrain;
         let sections = terrain.height() as usize / 16;
         hasher.update((sections as u64).to_le_bytes());
@@ -759,20 +778,6 @@ fn main() -> Result<(), Error> {
         dump_starts(&generator, seed, [x0, z0, x1, z1], &out)?;
         return Ok(());
     }
-    if small {
-        // One-chunk warmup for a deterministic callgrind profile.
-        let mut worker = generator.worker();
-        std::hint::black_box(worker.generate_proto(ChunkPos::new(center.0, center.1))?);
-    } else if warmup {
-        let mut worker = generator.worker();
-        for z in -4..=4 {
-            for x in -4..=4 {
-                std::hint::black_box(
-                    worker.generate_proto(ChunkPos::new(center.0 + 64 + x, center.1 + 64 + z))?,
-                );
-            }
-        }
-    }
     let count = (size * size) as usize;
     let runs = if check_hash { repeats.max(2) } else { repeats };
     let mut first: Option<RegionRun> = None;
@@ -783,8 +788,26 @@ fn main() -> Result<(), Error> {
         // Fresh generator per repeat so its shared biome/structure caches
         // start cold, as in a fresh process; repeats share only the loaded
         // resources. This also makes --check-hash compare independent runs.
+        // Warmup therefore runs on this generator, not the pre-loop one.
         let run_generator =
             OverworldGenerator::for_dimension(data.clone(), seed, "minecraft:normal", &dimension)?;
+        if small {
+            // One-chunk warmup for a deterministic callgrind profile.
+            let mut worker = run_generator.worker();
+            std::hint::black_box(worker.generate_proto(ChunkPos::new(center.0, center.1))?);
+        } else if warmup {
+            let mut worker = run_generator.worker();
+            for z in -4..=4 {
+                for x in -4..=4 {
+                    std::hint::black_box(
+                        worker.generate_proto(ChunkPos::new(
+                            center.0 + 64 + x,
+                            center.1 + 64 + z,
+                        ))?,
+                    );
+                }
+            }
+        }
         let run = generate_region(
             &run_generator,
             center,
