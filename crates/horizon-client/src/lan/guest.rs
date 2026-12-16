@@ -875,14 +875,12 @@ impl Guest {
 
     /// Creates an opt-in server-side virtual operator actor with permission level 4,
     /// creative abilities, no TCP socket, and a bounded in-memory packet capture sink.
-    #[allow(clippy::too_many_arguments)]
     pub fn virtual_operator(
         conn: u32,
         uuid: u128,
         name: String,
         entity_id: i32,
-        position: [f64; 3],
-        dimension: String,
+        (dimension, position): (String, [f64; 3]),
         motion: Option<PlayerMotion>,
         sink: Arc<super::virtual_op::CaptureSink>,
     ) -> Self {

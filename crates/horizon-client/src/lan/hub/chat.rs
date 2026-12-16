@@ -468,7 +468,11 @@ impl Hub {
     /// `PlayerList.broadcastSystemMessage` to every placed local guest and every
     /// remote player in the shared roster (resident regions).
     pub fn broadcast_system_all(&self, packet: &C) {
-        for g in self.guests.iter().filter(|g| g.placed) {
+        for g in self
+            .guests
+            .iter()
+            .filter(|g| g.placed && g.participates_online())
+        {
             self.send_to(g.conn, packet);
         }
         let others = self.roster_others_list();

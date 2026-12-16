@@ -1969,7 +1969,11 @@ impl Hub {
         if self.hidden.contains_key(&actor) {
             self.system_message_to_guests(
                 content,
-                |g| (g.uuid == actor || self.sees_from(g, actor)) && hears(&g.name),
+                |g| {
+                    g.participates_online()
+                        && (g.uuid == actor || self.sees_from(g, actor))
+                        && hears(&g.name)
+                },
                 |e| {
                     (e.uuid == actor || self.sees(e.permission, actor))
                         && e.info.name.as_deref().is_some_and(&hears)

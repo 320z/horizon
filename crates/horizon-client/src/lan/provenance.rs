@@ -405,6 +405,9 @@ impl Hub {
 
     pub fn provenance_turn_pending(&self, index: usize) -> bool {
         let guest = &self.guests[index];
+        if guest.is_virtual_operator() {
+            return false;
+        }
         !(guest
             .provenance_observation
             .as_ref()
@@ -423,6 +426,9 @@ impl Hub {
             {
                 host.mod_writes.remove(&uuid);
             }
+            return;
+        }
+        if self.guests[index].is_virtual_operator() {
             return;
         }
         let Some(shared) = self.provenance.clone() else {
@@ -488,6 +494,9 @@ impl Hub {
         mint: MintSource,
         mut visit: impl FnMut(&mut View<'_>),
     ) {
+        if self.guests[index].is_virtual_operator() {
+            return;
+        }
         let Some(shared) = self.provenance.clone() else {
             return;
         };

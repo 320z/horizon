@@ -28,7 +28,9 @@ pub(super) struct VirtualOperatorSettings {
 impl Default for VirtualOperatorSettings {
     fn default() -> Self {
         let cfg = VirtualOperatorConfig::default();
-        let uuid = cfg.check().expect("default virtual_operator config is valid");
+        let uuid = cfg
+            .check()
+            .expect("default virtual_operator config is valid");
         Self {
             enabled: false,
             name: cfg.name,
@@ -276,12 +278,7 @@ fn find_vop_collision<'a>(
     None
 }
 
-fn format_vop_status(
-    vop: &Guest,
-    log_capacity: usize,
-    retained: usize,
-    dropped: u64,
-) -> String {
+fn format_vop_status(vop: &Guest, log_capacity: usize, retained: usize, dropped: u64) -> String {
     let menu = match &vop.menu {
         Some(m) => format!(
             "open(window={}, type={}, slots={})",
@@ -400,7 +397,14 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.hub.virtual_operator())
-            .map(|g| (g.conn, g.dead, g.disconnect_pending, g.sender.virtual_sink().cloned()));
+            .map(|g| {
+                (
+                    g.conn,
+                    g.dead,
+                    g.disconnect_pending,
+                    g.sender.virtual_sink().cloned(),
+                )
+            });
         if let Some((conn, dead, kicked, sink)) = existing_state {
             if !dead && !kicked {
                 let sink =
@@ -443,10 +447,7 @@ impl Game<'_> {
                 .shared
                 .roster_others(|c| host.hub.guest(c).is_some());
             let collision = find_vop_collision(
-                host.hub
-                    .guests
-                    .iter()
-                    .map(|g| (g.uuid, g.name.as_str())),
+                host.hub.guests.iter().map(|g| (g.uuid, g.name.as_str())),
                 away.iter().map(|e| (e.uuid, e.info.name.as_deref())),
                 cfg.uuid,
                 &cfg.name,
@@ -489,8 +490,7 @@ impl Game<'_> {
             cfg.uuid,
             cfg.name.clone(),
             entity_u32 as i32,
-            pos,
-            dim_id,
+            (dim_id, pos),
             Some(motion),
             Arc::clone(&sink),
         );
@@ -899,7 +899,9 @@ mod tests {
         assert_eq!(enabled.name, "OpsConsole");
         assert_eq!(enabled.log_capacity, 64);
 
-        assert!(parse_settings("[virtual_operator]\nenabled = true\nname = \"bad name\"\n").is_err());
+        assert!(
+            parse_settings("[virtual_operator]\nenabled = true\nname = \"bad name\"\n").is_err()
+        );
         assert!(parse_settings("[virtual_operator]\nlog_capacity = 4\n").is_err());
     }
 
@@ -960,13 +962,9 @@ mod tests {
     fn find_vop_collision_checks_all_guests_and_away_roster_case_insensitively() {
         let vop_uuid = 0xAAAA_BBBBu128;
         // Exact UUID match on local guest (e.g. unplaced/connecting or fake row).
-        assert!(
-            find_vop_collision([(vop_uuid, "Other")], [], vop_uuid, "VirtualOp").is_some()
-        );
+        assert!(find_vop_collision([(vop_uuid, "Other")], [], vop_uuid, "VirtualOp").is_some());
         // Case-insensitive name match on local guest.
-        assert!(
-            find_vop_collision([(0x1111, "virtualop")], [], vop_uuid, "VirtualOp").is_some()
-        );
+        assert!(find_vop_collision([(0x1111, "virtualop")], [], vop_uuid, "VirtualOp").is_some());
         // UUID match on away/region-held roster entry.
         assert!(
             find_vop_collision([], [(vop_uuid, Some("FarPlayer"))], vop_uuid, "VirtualOp")
@@ -974,8 +972,7 @@ mod tests {
         );
         // Case-insensitive name match on away/region-held roster entry.
         assert!(
-            find_vop_collision([], [(0x2222, Some("VIRTUALOP"))], vop_uuid, "VirtualOp")
-                .is_some()
+            find_vop_collision([], [(0x2222, Some("VIRTUALOP"))], vop_uuid, "VirtualOp").is_some()
         );
         // Distinct guest & away player: no collision.
         assert!(
@@ -997,8 +994,7 @@ mod tests {
             0xDEAD_BEEFu128,
             "VirtualOp".into(),
             9002,
-            [1.0, 64.0, -2.0],
-            "minecraft:overworld".into(),
+            ("minecraft:overworld".into(), [1.0, 64.0, -2.0]),
             None,
             sink,
         );
@@ -1079,10 +1075,7 @@ mod tests {
                         };
                         assert!(
                             player
-                                .tell(
-                                    host,
-                                    mod_api::Text::literal(format!("hello {name}: {msg}"))
-                                )
+                                .tell(host, mod_api::Text::literal(format!("hello {name}: {msg}")))
                                 .unwrap()
                         );
                         assert!(
@@ -1290,7 +1283,8 @@ mod tests {
                     assert_eq!(closed.lock().unwrap().len(), 1);
 
                     // P1-4: gamemode surfaces in `vop status`, spectator refuses clicks cleanly.
-                    let _ = capture_log(|| game.console_vop(&state, "vop run gamemode spectator @s"));
+                    let _ =
+                        capture_log(|| game.console_vop(&state, "vop run gamemode spectator @s"));
                     let status_out = capture_log(|| game.console_vop(&state, "vop status"));
                     assert!(
                         status_out
@@ -1359,7 +1353,9 @@ mod tests {
                         let col_out = capture_log(|| game.console_vop(&state, "vop spawn"));
                         state.virtual_operator.name = orig_name;
                         assert!(
-                            col_out.iter().any(|l| l.contains("collides with active player")),
+                            col_out
+                                .iter()
+                                .any(|l| l.contains("collides with active player")),
                             "expected spawn collision refusal: {col_out:?}"
                         );
                         assert!(game.lan.as_ref().unwrap().hub.virtual_operator().is_none());

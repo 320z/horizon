@@ -2078,7 +2078,7 @@ impl Game<'_> {
     /// live record, independently of the dirty entries sent to their client.
     pub(super) fn save_connected_guest_statistics(&self, host: &LanHost) {
         for guest in &host.hub.guests {
-            if !guest.placed || guest.released {
+            if !guest.placed || guest.released || !guest.participates_in_player_simulation() {
                 continue;
             }
             let Some(uuid) = self.records_uuid(host, guest.uuid) else {

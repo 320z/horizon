@@ -3309,7 +3309,13 @@ impl Game<'_> {
                 self.console_reply(reply);
             }
             // Horizon's own, on the console only: opt-in server-side virtual operator (virtual_op.rs).
-            "vop" => self.console_vop(state, line),
+            "vop" => {
+                let Some(state) = state else {
+                    log("INFO", "vop runs from the console only");
+                    return true;
+                };
+                self.console_vop(state, line);
+            }
             // Horizon's own, on the console only: a performance report (report.rs).
             "horizon-report" | "horizon-trace" => {
                 let Some(state) = state else {

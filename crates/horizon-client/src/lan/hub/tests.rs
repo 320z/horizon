@@ -5019,8 +5019,7 @@ fn virtual_operator_is_hidden_from_players_list_tracking_and_chunks() {
         vop_uuid,
         "VirtualOp".into(),
         vop_entity,
-        [0.5, 64.0, 0.5],
-        "minecraft:overworld".into(),
+        ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
         None,
         Arc::clone(&sink),
     );
@@ -5129,8 +5128,7 @@ fn virtual_operator_opens_clicks_and_closes_native_menus() {
         vop_uuid,
         "VirtualOp".into(),
         9004,
-        [0.5, 64.0, 0.5],
-        "minecraft:overworld".into(),
+        ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
         None,
         Arc::clone(&sink),
     ));
@@ -5196,8 +5194,7 @@ fn virtual_operator_kick_finishes_on_poll() {
         vop_uuid,
         "VirtualOp".into(),
         9011,
-        [0.5, 64.0, 0.5],
-        "minecraft:overworld".into(),
+        ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
         None,
         Arc::clone(&sink),
     ));
@@ -5273,8 +5270,7 @@ fn virtual_operator_stays_pinned_during_region_handoff() {
         0xDEAD_BEEF_CAFE_0020u128,
         "VirtualOp".into(),
         9021,
-        [0.5, 64.0, 0.5],
-        "minecraft:overworld".into(),
+        ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
         None,
         sink,
     ));
@@ -5330,8 +5326,7 @@ fn virtual_operator_displaced_when_real_player_joins_with_same_uuid_or_name() {
             vop_uuid,
             "VirtualOp".into(),
             9031,
-            [0.5, 64.0, 0.5],
-            "minecraft:overworld".into(),
+            ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
             None,
             sink,
         ));
@@ -5389,8 +5384,7 @@ fn virtual_operator_displaced_when_real_player_joins_with_same_uuid_or_name() {
             0xDEAD_BEEF_CAFE_0032u128,
             "AdminBot".into(),
             9033,
-            [0.5, 64.0, 0.5],
-            "minecraft:overworld".into(),
+            ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
             None,
             sink,
         ));
@@ -5446,8 +5440,7 @@ fn virtual_operator_displaced_when_real_player_joins_with_same_uuid_or_name() {
             shared_uuid,
             "VirtualOp".into(),
             9035,
-            [0.5, 64.0, 0.5],
-            "minecraft:overworld".into(),
+            ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
             None,
             sink,
         ));
@@ -5476,4 +5469,55 @@ fn virtual_operator_displaced_when_real_player_joins_with_same_uuid_or_name() {
             "packet_recipient must never misroute an unplaced real player's packets to a vop"
         );
     }
+}
+
+#[test]
+fn virtual_operator_ignored_by_provenance_and_cross_region_broadcasts() {
+    use horizon_core::nbt::Tag;
+    let (mut hub, rx) = hub_with_a_guest();
+    let real_uuid = hub.guests[0].uuid;
+    let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+    let vop_conn = 9040;
+    let vop_uuid = 0xDEAD_BEEF_CAFE_0040u128;
+    hub.guests.push(Guest::virtual_operator(
+        vop_conn,
+        vop_uuid,
+        "VirtualOp".into(),
+        9041,
+        ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
+        None,
+        Arc::clone(&sink),
+    ));
+    let vop_idx = hub.guests.iter().position(|g| g.conn == vop_conn).unwrap();
+
+    // Mutate vop's inventory: provenance_turn_pending must stay false so vop never enters antidupe.
+    hub.guests.update(vop_idx, |g| {
+        g.inventory[0] = Some(crate::lan::hub::ItemStack::new("minecraft:diamond", 1));
+    });
+    assert!(
+        !hub.provenance_turn_pending(vop_idx),
+        "virtual operator inventory changes must not queue provenance transactions"
+    );
+
+    // Cross-region broadcast_system_all must reach online guests, never vop's capture sink.
+    hub.broadcast_system_all(&C::SystemChat(play::SystemChat {
+        content: Tag::String("hello world".into()),
+        overlay: false,
+    }));
+    assert!(
+        sink.since(0).is_empty(),
+        "broadcast_system_all must not pollute vop capture sink"
+    );
+    assert!(
+        rx.try_recv().is_ok(),
+        "broadcast_system_all must still reach online guests"
+    );
+
+    // Hidden-actor system_message_about must also skip vop even though vop has permission 4.
+    hub.hidden.insert(real_uuid, 2);
+    hub.system_message_about(real_uuid, Tag::String("secret event".into()), |_| true);
+    assert!(
+        sink.since(0).is_empty(),
+        "system_message_about must not pollute vop capture sink"
+    );
 }

@@ -664,10 +664,22 @@ mod merge_tests {
         let (issuer, issuer_rx) = mk_guest(1, 101, "IssuerOp");
         let (remote_op, remote_op_rx) = mk_guest(2, 102, "RemoteOp");
         let (remote_plain, remote_plain_rx) = mk_guest(3, 103, "RemotePlain");
+        let vop_sink = Arc::new(horizon_client::lan::virtual_op::CaptureSink::new(16, None));
+        let vop = Guest::virtual_operator(
+            9050,
+            0xDEAD_BEEF_CAFE_0050u128,
+            "VirtualOp".into(),
+            9051,
+            ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
+            None,
+            Arc::clone(&vop_sink),
+        );
 
         region_a.ops.insert(101, 4);
         region_a.ops.insert(102, 4);
+        region_a.ops.insert(vop.uuid, 4);
         region_a.guests.push(issuer);
+        region_a.guests.push(vop);
         region_a.publish_roster();
 
         let mut region_b = region_a.region_shell();
@@ -712,6 +724,10 @@ mod merge_tests {
         assert!(
             drain_sys(&remote_plain_rx).is_empty(),
             "remote non-op does not receive admin feedback"
+        );
+        assert!(
+            vop_sink.since(0).is_empty(),
+            "virtual operator must not receive admin feedback broadcasts"
         );
     }
 }
