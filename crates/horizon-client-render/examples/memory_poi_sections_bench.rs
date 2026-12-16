@@ -296,7 +296,7 @@ fn main() {
             .iter()
             .map(|p| {
                 format!(
-                    "{{\"phase\":\"{}\",\"cols\":{},\"retained_bytes\":{},\"retained_per_column\":{:.1},\"peak_bytes\":{},\"allocs\":{},\"alloc_bytes\":{},\"live_after_index_drop\":{},\"rss_before_kib\":{},\"rss_after_kib\":{},\"hash\":\"{:#x}\"}}}",
+                    "{{\"phase\":\"{}\",\"cols\":{},\"retained_bytes\":{},\"retained_per_column\":{:.1},\"peak_bytes\":{},\"allocs\":{},\"alloc_bytes\":{},\"live_after_index_drop\":{},\"rss_before_kib\":{},\"rss_after_kib\":{},\"hash\":\"{:#x}\"}}",
                     p.name,
                     p.cols,
                     p.retained,
