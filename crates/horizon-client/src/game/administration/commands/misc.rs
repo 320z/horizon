@@ -203,7 +203,9 @@ impl Game<'_> {
             .lan
             .iter()
             .flat_map(|host| host.hub.guests.iter().enumerate())
-            .filter(|(_, g)| g.placed && Some(g.conn) != self.lan_acting)
+            .filter(|(_, g)| {
+                g.placed && g.participates_online() && Some(g.conn) != self.lan_acting
+            })
             .filter(|(_, g)| entity == Target::Guest(g.conn) || same_team(&g.name))
             .map(|(k, g)| (k, entity == Target::Guest(g.conn)))
             .collect();

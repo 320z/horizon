@@ -387,6 +387,9 @@ impl Hub {
         index: usize,
         max_stack: &dyn Fn(&ItemStack) -> u32,
     ) -> Option<Vec<Held>> {
+        if self.guests[index].is_virtual_operator() {
+            return None;
+        }
         let shared = self.provenance.clone()?;
         let host = shared
             .lock()
@@ -398,6 +401,9 @@ impl Hub {
     }
 
     pub fn mark_provenance_mod_write(&mut self, uuid: u128) {
+        if self.virtual_operator().is_some_and(|g| g.uuid == uuid) {
+            return;
+        }
         if let Some(mut host) = self.provenance_lock() {
             host.mod_writes.insert(uuid);
         }

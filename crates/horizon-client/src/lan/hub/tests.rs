@@ -5473,8 +5473,39 @@ fn virtual_operator_displaced_when_real_player_joins_with_same_uuid_or_name() {
 
 #[test]
 fn virtual_operator_ignored_by_provenance_and_cross_region_broadcasts() {
-    use horizon_core::nbt::Tag;
+    use horizon_core::{
+        nbt::Tag,
+        provenance::{Alert, Cause, Census, Flush, Policy, Sink, Transaction, Verdict},
+    };
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+
+    #[derive(Default)]
+    struct CountingSink {
+        next: AtomicU64,
+        transactions: AtomicUsize,
+    }
+    impl Sink for CountingSink {
+        fn policy(&self) -> Policy {
+            let mut p = Policy::default();
+            p.track_stackables = true;
+            p
+        }
+        fn reserve(&self, count: u32) -> std::ops::Range<u64> {
+            let start = 1 + self.next.fetch_add(u64::from(count), Ordering::Relaxed);
+            start..start + u64::from(count)
+        }
+        fn transaction(&self, _: &Transaction<'_>) -> Verdict {
+            self.transactions.fetch_add(1, Ordering::Relaxed);
+            Verdict::Allow
+        }
+        fn census(&self, _: &Census<'_>) {}
+        fn alerts(&self, _: &mut Vec<Alert>) {}
+        fn flush(&self, _: Flush) {}
+    }
+
     let (mut hub, rx) = hub_with_a_guest();
+    let ledger = Arc::new(CountingSink::default());
+    hub.set_provenance(Some(Arc::clone(&ledger) as Arc<dyn Sink>));
     let real_uuid = hub.guests[0].uuid;
     let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
     let vop_conn = 9040;
@@ -5490,13 +5521,26 @@ fn virtual_operator_ignored_by_provenance_and_cross_region_broadcasts() {
     ));
     let vop_idx = hub.guests.iter().position(|g| g.conn == vop_conn).unwrap();
 
-    // Mutate vop's inventory: provenance_turn_pending must stay false so vop never enters antidupe.
+    // Mutate vop's inventory: provenance hooks must ignore vop completely and submit 0 transactions.
+    let max_stack = |_: &crate::lan::hub::ItemStack| 64u32;
     hub.guests.update(vop_idx, |g| {
         g.inventory[0] = Some(crate::lan::hub::ItemStack::new("minecraft:diamond", 1));
     });
     assert!(
+        hub.provenance_player_before(vop_idx, &max_stack).is_none(),
+        "provenance_player_before must return None for virtual operator"
+    );
+    hub.mark_provenance_mod_write(vop_uuid);
+    assert!(
         !hub.provenance_turn_pending(vop_idx),
         "virtual operator inventory changes must not queue provenance transactions"
+    );
+    hub.provenance_turn(vop_idx, &max_stack);
+    hub.provenance_player_after(vop_idx, &max_stack, Cause::Tick, None, &[], false, |_| {});
+    assert_eq!(
+        ledger.transactions.load(Ordering::Relaxed),
+        0,
+        "virtual operator must never submit transactions to the provenance ledger"
     );
 
     // Cross-region broadcast_system_all must reach online guests, never vop's capture sink.
@@ -5519,5 +5563,84 @@ fn virtual_operator_ignored_by_provenance_and_cross_region_broadcasts() {
     assert!(
         sink.since(0).is_empty(),
         "system_message_about must not pollute vop capture sink"
+    );
+}
+
+#[test]
+fn virtual_operator_ignored_by_public_chat_and_last_seen() {
+    use horizon_core::nbt::Tag;
+    let (mut hub, rx) = hub_with_a_guest();
+    let real_uuid = hub.guests[0].uuid;
+    let sink = Arc::new(crate::lan::virtual_op::CaptureSink::new(16, None));
+    let vop_conn = 9042;
+    hub.guests.push(Guest::virtual_operator(
+        vop_conn,
+        0xDEAD_BEEF_CAFE_0042u128,
+        "VirtualOp".into(),
+        9043,
+        ("minecraft:overworld".into(), [0.5, 64.0, 0.5]),
+        None,
+        Arc::clone(&sink),
+    ));
+
+    let before_tracked = hub.virtual_operator().unwrap().last_seen.tracked_count();
+
+    let signed = crate::lan::hub::chat::ChatMessage {
+        sender: real_uuid,
+        index: 0,
+        signature: Some([0xAB; 256]),
+        content: "hello everyone".to_owned(),
+        timestamp: 0,
+        salt: 1,
+        last_seen: Vec::new(),
+        unsigned_content: None,
+    };
+    let bound = play::ChatTypeBound {
+        chat_type: play::ChatTypeHolder::Registry(0),
+        name: Tag::String("RealPlayer".into()),
+        target: None,
+    };
+
+    // Signed broadcast_chat and deliver_chat must neither queue last_seen on vop nor capture.
+    let mut events = Vec::new();
+    hub.broadcast_chat(&signed, &bound, "<RealPlayer> hello".into(), &[], &mut events);
+    hub.deliver_chat(&crate::lan::hub::chat::RegionChat {
+        message: signed,
+        bound,
+        hidden: Vec::new(),
+    });
+
+    // Disguised public chat paths (chat_as, broadcast_source_chat, unsigned broadcast_command_chat).
+    assert!(hub.chat_as(real_uuid, Tag::String("chat_as line".into())));
+    hub.broadcast_source_chat(
+        "say_command",
+        Tag::String("Server".into()),
+        Tag::String("server say".into()),
+        None,
+        &[],
+    );
+    hub.broadcast_command_chat(0, "say_command", None, "player say", &[], &mut events);
+
+    let vop = hub.virtual_operator().expect("vop stays alive");
+    assert_eq!(
+        vop.last_seen.tracked_count(),
+        before_tracked,
+        "public signed chat must never accumulate last_seen entries on virtual operator"
+    );
+    assert_eq!(
+        vop.chat_index, 0,
+        "public signed chat must never advance chat_index on virtual operator"
+    );
+    assert!(
+        !vop.disconnect_pending,
+        "virtual operator must never be kicked by chat traffic"
+    );
+    assert!(
+        sink.since(0).is_empty(),
+        "public chat/say/chat_as must not pollute virtual operator capture sink"
+    );
+    assert!(
+        rx.try_recv().is_ok(),
+        "real online guest must still receive public chat"
     );
 }
