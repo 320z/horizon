@@ -117,7 +117,10 @@ fn catalog() -> Arc<Catalog> {
         } else {
             format!("minecraft:synthetic_{i}")
         };
-        row.insert(name, serde_json::Value::String(bits(2.0 + (i as f64) * 0.25)));
+        row.insert(
+            name,
+            serde_json::Value::String(bits(2.0 + (i as f64) * 0.25)),
+        );
     }
     Arc::new(
         Catalog::from_json(&serde_json::json!({
@@ -152,7 +155,9 @@ fn make_live(catalog: &Arc<Catalog>, hashes: &[i32], active: bool, hash: &mut u6
             )
             .unwrap();
             attrs
-                .edit(&handle, |inst, observer| inst.add_permanent(modifier, observer))
+                .edit(&handle, |inst, observer| {
+                    inst.add_permanent(modifier, observer)
+                })
                 .unwrap();
             fnv_f64(hash, attrs.value_of(name, ValueKind::Computed).unwrap());
             fnv_f64(hash, attrs.value_of(name, ValueKind::Base).unwrap());
