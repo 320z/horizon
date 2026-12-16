@@ -73,7 +73,7 @@ fn kind(v: u32) -> Option<u8> {
     (v == 5 || v == 6).then_some(v as u8)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Zero,
     Sparse,
