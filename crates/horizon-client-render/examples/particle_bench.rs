@@ -223,11 +223,8 @@ fn synthetic_sprite_source() -> ResourceSource {
 }
 
 fn run_once(level: &ParticleLevel, emitters: &[Emitter], ticks: u32) -> Run {
-    let mut engine = ParticleEngine::new(
-        &synthetic_sprite_source(),
-        &HashMap::new(),
-        &HashSet::new(),
-    );
+    let mut engine =
+        ParticleEngine::new(&synthetic_sprite_source(), &HashMap::new(), &HashSet::new());
     engine.camera = [0.5, 66.0, 0.5];
     engine.seed_randoms(0x7061_7274, 0x6c65_7665, 0x7370_656c);
     engine.seed_particle_randoms(0x7365_6564);

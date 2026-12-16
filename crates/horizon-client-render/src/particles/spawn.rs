@@ -79,7 +79,7 @@ impl ParticleEngine {
         } else if self.pending.len() > pending_before {
             // `make` queued a non-quad particle instead of returning one
             // (the elder guardian apparition): it was still made.
-            *self.made.entry(options.ty.name()).or_default() += 1;
+            self.made_counts[options.ty as usize] += 1;
         }
     }
 }
