@@ -152,15 +152,22 @@ impl TerrainTiers {
                 if section.blocks.bits() == 0 || section.blocks.is_compressed() {
                     continue;
                 }
-                if Arc::strong_count(section) != 1 {
-                    stats.held += 1;
-                    continue;
-                }
-                // A fresh `Arc` for the packed form: a cache holding the section by a `Weak`
-                // sees it go and reads the section again, instead of keeping the old address.
-                let mut packed = (**section).clone();
-                if packed.blocks.compress_words() {
-                    *section = Arc::new(packed);
+                // Packed in place first (the containers keep their stamps); only a section that
+                // actually packed earns a fresh `Arc`, moved (not cloned, which would mint new
+                // stamps) so a cache holding it by a `Weak` sees it go and reads it again.
+                let compressed = match sole(section) {
+                    Some(section) => section.blocks.compress_words(),
+                    None => {
+                        stats.held += 1;
+                        continue;
+                    }
+                };
+                if compressed {
+                    let taken = std::mem::take(section);
+                    *section = match Arc::try_unwrap(taken) {
+                        Ok(owned) => Arc::new(owned),
+                        Err(arc) => arc,
+                    };
                     stats.sections_packed += 1;
                     any = true;
                 }
@@ -183,14 +190,23 @@ impl TerrainTiers {
                 if !section.blocks.is_compressed() {
                     continue;
                 }
-                if Arc::strong_count(section) != 1 {
+                // Unpacked in place first (stamps kept), then moved into a fresh `Arc` as in
+                // `pack`, for the caches that remember the section by a `Weak`.
+                match sole(section) {
+                    Some(section) => {
+                        section.blocks.decompress_words();
+                    }
                     // A clone still reads it packed; the next look tries again.
-                    stats.held += 1;
-                    return;
+                    None => {
+                        stats.held += 1;
+                        return;
+                    }
                 }
-                let mut unpacked = (**section).clone();
-                unpacked.blocks.decompress_words();
-                *section = Arc::new(unpacked);
+                let taken = std::mem::take(section);
+                *section = match Arc::try_unwrap(taken) {
+                    Ok(owned) => Arc::new(owned),
+                    Err(arc) => arc,
+                };
                 stats.sections_unpacked += 1;
             }
             stats.columns_unpacked += 1;
