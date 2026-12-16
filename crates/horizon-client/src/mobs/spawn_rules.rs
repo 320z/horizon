@@ -283,19 +283,21 @@ pub fn is_dark_enough<L: SpawnLevel>(
     y: i32,
     z: i32,
 ) -> bool {
-    // The sky light read once serves the roll and the brightness below; the
-    // reads are pure, so the draws keep vanilla's order.
+    // Sky and block light are each read once: the sky read serves the roll
+    // and the brightness below, the block read the limit check and the
+    // brightness; the reads are pure, so the draws keep vanilla's order.
     let sky = l.sky_light(x, y, z);
     if sky > random.next_int_bound(32).unwrap_or(0) {
         return false;
     }
+    let block = l.block_light(x, y, z);
     let dim = l.dimension_type();
     let limit = dim.monster_spawn_block_light_limit;
-    if limit < 15 && l.block_light(x, y, z) > limit {
+    if limit < 15 && block > limit {
         return false;
     }
     let darken = if l.thundering() { 10 } else { l.sky_darken() };
-    let brightness = l.block_light(x, y, z).max(sky - darken);
+    let brightness = block.max(sky - darken);
     brightness <= dim.monster_spawn_light_level.sample(random).unwrap_or(0)
 }
 /// `Animal.isBrightEnoughToSpawn`.
