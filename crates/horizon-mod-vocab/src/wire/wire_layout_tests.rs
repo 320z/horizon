@@ -1045,6 +1045,7 @@ fn every_attachment_error_and_write_case_has_declared_tag_type() {
         AttachmentError::UnsupportedHolder("dragonpart"),
         (8u32, "dragonpart"),
     );
+    fields(AttachmentError::ReadOnlyHolder, (9u32,));
     fields(AttachmentRowError::HolderBusy, (2u32,));
     fields(
         AttachmentRowError::UnsupportedHolder("dragonpart"),
@@ -1382,6 +1383,9 @@ fn a_node_command_is_its_command_bytes_then_its_node() {
             out.put(&"pay <amount:integer>".to_owned());
             out.put(&3u8);
             out.put(&None::<String>);
+            // Then the alias list (empty) and the secret flag (off).
+            out.put(&Vec::<String>::new());
+            out.put(&false);
         })
     );
     let node = PermissionNode {

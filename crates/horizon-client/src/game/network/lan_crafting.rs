@@ -197,7 +197,19 @@ impl Game<'_> {
             maps: None,
             limited_crafting: self.limited_crafting(),
             can_equip: None,
-            known_recipes: Some(&self.level.recipe_book),
+            // A remote session predicts from the server's confirmed book,
+            // not the local settings book (which never learns server
+            // recipes): with limited crafting on, the empty local set
+            // claimed every result slot empty (#21435).
+            known_recipes: match (&self.remote, &self.recipe_ui.book) {
+                (Some(_), Some(book)) => Some(book as &dyn crate::menu::KnownRecipes),
+                (Some(_), None) => {
+                    static EMPTY: std::collections::BTreeSet<String> =
+                        std::collections::BTreeSet::new();
+                    Some(&EMPTY as &dyn crate::menu::KnownRecipes)
+                }
+                (None, _) => Some(&self.level.recipe_book as &dyn crate::menu::KnownRecipes),
+            },
             slot_rules: Some(self),
             item_names: Some(self),
         }
@@ -334,7 +346,7 @@ impl Game<'_> {
                 }
             });
         }
-        self.drop_guest_items(gi, dropped);
+        self.drop_guest_items_thrown(gi, dropped);
         Some(result)
     }
 
@@ -630,7 +642,12 @@ impl Game<'_> {
                     f.items[k] = menu.slot(k).cloned();
                 }
                 // AbstractFurnaceBlockEntity.setItem: only a new input restarts cooking.
-                f.input_clicked(&self.loop_context, world_recipes!(self), items[0].clone());
+                f.input_clicked(
+                    &self.loop_context,
+                    world_recipes!(self),
+                    world_items!(self),
+                    items[0].clone(),
+                );
             }
             // BrewingStandBlockEntity.serverTick notices a new ingredient itself.
             Some(BlockEntity::Brewing(b)) => {
@@ -972,7 +989,12 @@ impl Game<'_> {
                 for k in 0..3 {
                     f.items[k] = menu.slot(k).cloned();
                 }
-                f.input_clicked(&self.loop_context, world_recipes!(self), items[0].clone());
+                f.input_clicked(
+                    &self.loop_context,
+                    world_recipes!(self),
+                    world_items!(self),
+                    items[0].clone(),
+                );
             }
             if changed {
                 self.container_changed(pos);
@@ -1623,12 +1645,13 @@ impl Game<'_> {
         for gi in 0..count {
             let host = self.lan.as_ref().unwrap();
             let g = &host.hub.guests[gi];
-            let Some((t, pos)) =
-                g.menu.as_ref().filter(|_| host.hub.here(g)).and_then(|m| {
-                    match (m.mod_type, m.slots) {
-                        (Some(t), Slots::Block(pos)) if t.links.is_some() => Some((t, pos)),
-                        _ => None,
-                    }
+            let Some((t, pos)) = g
+                .menu
+                .as_ref()
+                .filter(|_| host.hub.here(g) && !self.player_tick_canceled(g.conn))
+                .and_then(|m| match (m.mod_type, m.slots) {
+                    (Some(t), Slots::Block(pos)) if t.links.is_some() => Some((t, pos)),
+                    _ => None,
                 })
             else {
                 continue;
@@ -1715,12 +1738,13 @@ impl Game<'_> {
                 return;
             };
             let g = &host.hub.guests[gi];
-            let Some((t, pos)) =
-                g.menu.as_ref().filter(|_| host.hub.here(g)).and_then(|m| {
-                    match (m.mod_type, m.slots) {
-                        (Some(t), Slots::Block(pos)) if t.crafting.is_some() => Some((t, pos)),
-                        _ => None,
-                    }
+            let Some((t, pos)) = g
+                .menu
+                .as_ref()
+                .filter(|_| host.hub.here(g) && !self.player_tick_canceled(g.conn))
+                .and_then(|m| match (m.mod_type, m.slots) {
+                    (Some(t), Slots::Block(pos)) if t.crafting.is_some() => Some((t, pos)),
+                    _ => None,
                 })
             else {
                 continue;
@@ -1758,6 +1782,7 @@ impl Game<'_> {
                     .find(|g| g.conn == c)
                     .is_some_and(|g| {
                         host.hub.here(g)
+                            && !self.player_tick_canceled(c)
                             && !self
                                 .portable_station_valid(g, window)
                                 .unwrap_or_else(|| self.lan_table_valid(g, pos))

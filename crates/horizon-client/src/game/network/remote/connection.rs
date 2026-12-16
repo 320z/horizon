@@ -893,6 +893,7 @@ impl Game<'_> {
         self.ambience.clear(&mut self.audio);
         self.music.stop_playing(None, &mut self.audio);
         self.audio.stop_all();
+        self.audio.unplace_mod_audio_streams();
         self.mod_sounds.clear();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
@@ -907,6 +908,7 @@ impl Game<'_> {
             self.native_client_disconnecting();
         }
         if let Some(mut r) = self.remote.take() {
+            self.sky_darken_memo.set(None);
             r.session.disconnect();
         }
         self.set_server_items(None);

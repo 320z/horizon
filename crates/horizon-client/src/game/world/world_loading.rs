@@ -387,6 +387,9 @@ impl WorldRequest {
         let mut world = Game::world_for_mods(res.facts().air, level.seed);
         world.attachments = save.load_attachments();
         world.shape = shape;
+        world.set_alias(horizon_core::chunk_alias::LevelAlias::new(
+            super::chunk_alias::level_chunk_alias_for(dim.id(), level.seed),
+        ));
         world.generator_type = Some(generator_type);
         world.fast_lava = horizon_world::dimension_type::DimensionFacts::of_level(
             horizon_core::LevelKey::parse(dim.id()).unwrap_or(horizon_core::LevelKey::OVERWORLD),
@@ -1047,15 +1050,16 @@ fn set_level_types(
     #[cfg(test)]
     let _facts_lock = dimension_facts_test_lock();
     use horizon_core::LevelKey;
-    let levels = [
+    let levels: Vec<&str> = [
         "minecraft:overworld",
         "minecraft:the_nether",
         "minecraft:the_end",
     ]
     .into_iter()
-    .chain(shapes.extra.iter().map(|level| level.id));
+    .chain(shapes.extra.iter().map(|level| level.id))
+    .collect();
     let mut facts = Vec::new();
-    for level in levels {
+    for level in &levels {
         match overrides.level_facts(level) {
             Some(Ok(found)) => facts.extend(LevelKey::parse(level).ok().map(|key| (key, found))),
             Some(Err(why)) => log::warn!(
@@ -1065,15 +1069,16 @@ fn set_level_types(
         }
     }
     horizon_world::dimension_type::DimensionFacts::set_levels(facts);
-    // The attributes and timelines (the sky, fog and cloud over the day) of the levels a mod or a
-    // pack added.
-    let attributes = shapes
-        .extra
+    // The attributes and timelines (the sky, fog and cloud over the day) of every level whose
+    // dimension type a mod or a pack changed, the built-in three included: a pack that permits
+    // respawn anchors in the Overworld sets them in that type's attributes, and gameplay reads
+    // this table through `Environment::for_level` like it reads the facts above.
+    let attributes = levels
         .iter()
         .filter_map(|level| {
-            let (_, json) = overrides.level_type_json(level.id)?;
+            let (_, json) = overrides.level_type_json(level)?;
             let named = json.get("attributes").is_some() || json.get("timelines").is_some();
-            named.then(|| (level.id.to_owned(), json))
+            named.then(|| (level.to_string(), json))
         })
         .collect();
     horizon_client::environment::Environment::set_level_attributes(attributes);
@@ -1173,7 +1178,7 @@ fn mod_terrain(
         generators,
         mod_biome_sources(),
         terrain_resources.registry,
-        |biome| biomes.contains(biome).then(|| biomes.id(biome)),
+        biomes.index.clone(),
         shape,
         seed,
     )
