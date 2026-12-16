@@ -4087,7 +4087,9 @@ mod native_kinds_tests {
     #[test]
     fn negative_wrapped_total_aborts_roll_without_draw() {
         let entry = |name: &str| serde_json::json!({"type": "minecraft:item", "name": name});
-        let big = |name: &str| serde_json::json!({"type": "minecraft:item", "name": name, "weight": i32::MAX});
+        let big = |name: &str| {
+            serde_json::json!({"type": "minecraft:item", "name": name, "weight": i32::MAX})
+        };
         let data = table(
             "negative_total",
             &serde_json::json!({"pools": [
