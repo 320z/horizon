@@ -191,9 +191,7 @@ fn resident_palettes_stay_exact_or_within_one_growth_block_of_their_len() {
     // Bulk builds store the palette exact: 200 distinct values at 8 bits are
     // 512 words (4096 B) plus 200 palette entries (800 B), not the doubling
     // capacity push-growth would leave behind.
-    let values: Vec<u32> = (0..4096)
-        .map(|i| 1000 + (i as u32 * 37) % 200)
-        .collect();
+    let values: Vec<u32> = (0..4096).map(|i| 1000 + (i as u32 * 37) % 200).collect();
     let bulk = PalettedContainer::from_values(BLOCKS, &values);
     assert_eq!(capacity(&bulk), (200, 200));
     assert_eq!(bulk.heap_bytes(), 4896);
