@@ -402,7 +402,7 @@ struct GameLevel<'w> {
     environment: &'w Environment,
     /// The named clocks' total ticks this tick (`ClockManager.getTotalTicks`),
     /// for the level's timeline environment attributes.
-    clock_times: std::collections::HashMap<String, i64>,
+    clock_times: Vec<(&'w str, i64)>,
     raining: bool,
     thundering: bool,
     /// The world's enabled feature flags as this side knows them (`LevelReader.enabledFeatures`).
@@ -2316,7 +2316,8 @@ struct Game<'a> {
     /// Boolean node answers kept per player for their command tree and what they see of players
     /// hidden by a node, until a resend or an operator change drops them.
     node_answers: node_answers::NodeAnswerCache,
-    /// Players `player_hide_node` hid, by UUID, and the node that lets a viewer see them.
+    /// Players `player_hide_node` hid, by UUID, and the node that lets a viewer see them. Mirrored
+    /// from `Hub::node_hidden` (shared across hubs via `SharedNames`).
     node_hidden: std::collections::HashMap<u128, mod_api::PermissionNode>,
     /// State of `/spectate`, `/posteffect`, `/debug`, `/waypoint` and friends.
     cmds: commands::extra::CommandExtras,
@@ -3430,8 +3431,8 @@ impl Game<'_> {
                 (b.min_position().components(), b.max_position().components())
             })
             .collect();
-        let guest_boxes = if players {
-            self.lan_block_trigger_boxes()
+        let (guest_boxes, guest_fire, guest_hooks, guest_containers) = if players {
+            self.lan_level_guests()
         } else {
             Default::default()
         };
@@ -3444,22 +3445,14 @@ impl Game<'_> {
             .iter()
             .filter(|_| !spectator)
             .map(|p| [p.position.x, p.position.y, p.position.z])
-            .chain(self.lan.iter().filter(|_| players).flat_map(|h| {
-                h.hub
-                    .guests
-                    .simulation_iter()
-                    .filter(|g| h.hub.here(g) && !g.spectator())
-                    .map(|g| g.position)
-            }))
+            .chain(guest_fire)
             .collect();
         let mut trigger_hooks: Vec<(Aabb, bool)> = self
             .hook
             .iter()
             .map(|h| (h.bounds(), h.applies_block_effects()))
             .collect();
-        if players {
-            self.lan_hook_triggers(&mut trigger_hooks);
-        }
+        trigger_hooks.extend(guest_hooks);
         // EntityType.LIGHTNING_BOLT: 0 x 0.
         let trigger_extras: Vec<Aabb> = self
             .bolts
@@ -3474,18 +3467,12 @@ impl Game<'_> {
         // double chest answers for both halves (`ChestBlockEntity$1` takes a
         // `CompoundContainer`), and a spectator's menu counts for nothing.
         let mut open_containers: Vec<(i32, i32, i32)> = Vec::new();
-        for key in self.container.into_iter().filter(|_| !spectator).chain(
-            self.lan
-                .iter()
-                .filter(|_| players)
-                .flat_map(|h| {
-                    h.hub
-                        .guests
-                        .simulation_iter()
-                        .filter(|g| h.hub.here(g) && !g.spectator())
-                })
-                .filter_map(|g| g.menu.as_ref().and_then(|m| m.pos)),
-        ) {
+        for key in self
+            .container
+            .into_iter()
+            .filter(|_| !spectator)
+            .chain(guest_containers)
+        {
             open_containers.push(key);
             if let Some(other) = self.chest_other_half(key) {
                 open_containers.push(other);
@@ -3501,17 +3488,21 @@ impl Game<'_> {
         let environment = self.res.environment_of(&self.dimension_type().id);
         // The clocks a timeline layer may read: the active and End clocks and
         // every clock this world has met, at this tick's totals.
-        let mut clock_times: std::collections::HashMap<String, i64> = Default::default();
-        for name in [
-            self.active_clock().to_owned(),
-            "minecraft:the_end".to_owned(),
-        ] {
-            let total = self.named_clock_time(&name);
-            clock_times.insert(name, total);
-        }
+        let mut clock_times: Vec<(&str, i64)> =
+            Vec::with_capacity(self.ui.command_clocks.len() + 2);
+        let active = if self.ui.active_clock.is_empty() {
+            // `OVERWORLD_CLOCK` (game/interface/chat.rs).
+            "minecraft:overworld"
+        } else {
+            &self.ui.active_clock
+        };
+        clock_times.push((active, self.named_clock_time(active)));
+        clock_times.push((
+            "minecraft:the_end",
+            self.named_clock_time("minecraft:the_end"),
+        ));
         for name in self.ui.command_clocks.keys() {
-            let total = self.named_clock_time(name);
-            clock_times.insert(name.clone(), total);
+            clock_times.push((name, self.named_clock_time(name)));
         }
         let other_entities = entity::entity_lists_of!(self, without_carts);
         let mut level = GameLevel {
@@ -7307,6 +7298,10 @@ impl Game<'_> {
             // Shift no longer counts.
             let sneaking = self.keys.held(Mapping::Sneak);
             let creative = self.creative;
+            // A lit campfire at either place the pour can land, before the
+            // water puts it out (`CampfireBlock.placeLiquid`).
+            let douse_target = self.lit_campfire_signal(target);
+            let douse_beside = self.lit_campfire_signal(hit.beside());
             let emptied = self.with_level(|b, level, ticks| {
                 b.bucket_empty(
                     level, ticks, pos, beside, content, sound, sneaking, creative,
@@ -7318,6 +7313,27 @@ impl Game<'_> {
             };
             if self.dimension_type().water_evaporates && content.is_water() {
                 self.evaporation_smoke([emptied.x, emptied.y, emptied.z]);
+            }
+            // `CampfireBlock.douse` draws its twenty puffs on the pouring
+            // player's own client only (a guest's client predicts them on
+            // its DryLevel, as the shovel's are drawn in
+            // `use_campfire_douse`); where water evaporates the pour hisses
+            // away instead and puts nothing out.
+            if self.lan_acting.is_none()
+                && content.is_water()
+                && !self.dimension_type().water_evaporates
+            {
+                let at = [emptied.x, emptied.y, emptied.z];
+                let signal = if at == target {
+                    douse_target
+                } else if at == hit.beside() {
+                    douse_beside
+                } else {
+                    None
+                };
+                if let Some(signal) = signal {
+                    self.campfire_douse_puffs(at, signal);
+                }
             }
             // `BucketItem.emptyContents` uses `playSound(player, …)`: the
             // actor's client already played the empty / evaporate sound from
@@ -8016,8 +8032,9 @@ impl Game<'_> {
             self.wake_guests();
             // The resident regions wake their players on their next tick.
             if let Some(h) = self.lan.as_mut() {
-                h.hub.wake_request = true;
-                h.hub.away_sleep = (0, 0, 0);
+                let dim = self.dim.id();
+                h.hub.request_wake(dim);
+                h.hub.set_away_sleep(dim, (0, 0, 0));
             }
             // SleepStatus.removeAllSleepers: waking everyone is not announced.
             self.sleep_seen.1 = 0;
@@ -8255,9 +8272,10 @@ impl Game<'_> {
         let deadline = self
             .server_tick_deadline
             .unwrap_or_else(|| Instant::now() + self.clock.tick_duration());
-        // The records queued below capture this snapshot: install the live
-        // claims once for the batch, not the previous save's.
-        self.install_poi_claim_snapshot();
+        // The records queued below carry this batch's live villager claim snapshot directly,
+        // without mutating a shared global slot across concurrent regions.
+        let poi_claims = self.poi_claim_snapshot();
+        let fence = self.regions.abandoned.as_deref();
         let mut modified = std::mem::take(&mut self.world.modified);
         modified.save_eagerly(
             Instant::now(),
@@ -8270,10 +8288,13 @@ impl Game<'_> {
                     return false;
                 };
                 let chunks = self.with_entities([chunk]);
-                match self
-                    .save
-                    .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))
-                {
+                match self.save.save_later_with_poi_claims(
+                    &chunks,
+                    self.pack.assets.registry,
+                    world_biomes!(self),
+                    fence,
+                    Some(poi_claims.clone()),
+                ) {
                     Ok(_) => true,
                     Err(e) => {
                         log::warn!("Horizon: failed to save changed chunks: {e}");
