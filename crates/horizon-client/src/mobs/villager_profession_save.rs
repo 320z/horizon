@@ -51,8 +51,7 @@ pub fn decode_villager_data(data: &Tag) -> Option<DecodedVillagerData> {
     }
     let type_id = identifier_field(data, "type");
     let profession_id = identifier_field(data, "profession");
-    let level = crate::save::number(data.get("level"))
-        .map_or(1, |n| n.clamp(1, i64::from(i32::MAX)) as i32);
+    let level = crate::save::number(data.get("level")).map_or(1, |n| (n as i32).max(1));
     Some(DecodedVillagerData {
         type_id,
         profession_id,

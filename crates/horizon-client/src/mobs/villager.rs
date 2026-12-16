@@ -419,10 +419,17 @@ pub fn memory_dimension(m: &Mob, key: &str) -> &'static str {
         .and_then(|i| ext(m).and_then(|e| e.memory_dimensions[i]))
         .unwrap_or("minecraft:overworld")
 }
-/// Record the dimension of a `GlobalPos` memory read from a save.
+/// Record the dimension of a `GlobalPos` memory read or carried over.
 pub fn set_memory_dimension(m: &mut Mob, key: &str, dimension: &'static str) {
     if let Some(i) = memory_dimension_slot(key) {
         ext_mut(m).memory_dimensions[i] = Some(dimension);
+    }
+}
+/// Forget a `GlobalPos` memory's dimension: one cleared or remade here is
+/// in the overworld, not the dimension it was loaded with.
+pub fn clear_memory_dimension(m: &mut Mob, key: &str) {
+    if let Some(i) = memory_dimension_slot(key) {
+        ext_mut(m).memory_dimensions[i] = None;
     }
 }
 /// The raid where the villager stands (`RAID_NONE` ... `RAID_LOSS`).
