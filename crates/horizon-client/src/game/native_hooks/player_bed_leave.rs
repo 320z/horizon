@@ -387,7 +387,7 @@ mod player_bed_leave_tests {
                 .unwrap();
             game.world.set(5, 64, 5, bed).unwrap();
             game.world.day_time = 6000;
-            assert!(!game.bed_can_sleep_now());
+            assert!(!game.bed_can_sleep_now([5, 64, 5]));
             game.player = Some(
                 horizon_client::motion::PlayerMotion::new(
                     game.motion,
