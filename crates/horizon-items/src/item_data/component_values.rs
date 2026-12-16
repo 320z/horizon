@@ -205,7 +205,7 @@ fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Resu
     // alternative's failure joins the record's.
     let components = match value.get("components") {
         Some(Tag::Compound(patch)) => {
-            decode_patch(patch, persistent, reg).map(Some).map(Tag::Compound)
+            decode_patch(patch, persistent, reg).map(|compound| Some(Tag::Compound(compound)))
         }
         Some(other) => Err(not_a_map(other)),
         None => Ok(None),
