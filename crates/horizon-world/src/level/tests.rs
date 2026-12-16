@@ -6162,6 +6162,65 @@ fn piston_tnt_duper_respects_disable_tnt_duplication() {
         .count();
     assert_eq!(primed, 1);
 
+    // Deletion-loop priming path: a pushed neighbor removed earlier in `delete_after`
+    // triggers `affect_neighbors_after_removal` while a powered observer still powers the TNT,
+    // priming the TNT mid-deletion-loop.
+    for disable_dupe in [false, true] {
+        let mut w = World::new(f);
+        w.level.disable_tnt_duplication = disable_dupe;
+        let base = BlockPos::new(0, 2, 0);
+        let piston = w.id("sticky_piston", &[("facing", "east")]);
+        let slime = w.id("slime_block", &[]);
+        let tnt = w.id("tnt", &[]);
+        let rod = w.id("lightning_rod", &[("facing", "up"), ("powered", "true")]);
+        let observer = w.id("observer", &[("facing", "north"), ("powered", "true")]);
+        let power = w.id("redstone_block", &[]);
+        w.put(base, piston);
+        w.put(base.offset(1, 0, 0), slime);
+        w.put(base.offset(2, 0, 0), slime);
+        w.put(base.offset(2, 1, 0), slime);
+        w.put(base.offset(2, -1, 0), slime);
+        w.put(base.offset(2, -1, -1), tnt);
+        w.put(base.offset(2, 1, -1), rod);
+        w.put(base.offset(2, -1, -2), observer);
+        w.put(base.offset(-1, 0, 0), power);
+        f.behaviours.handle_neighbor_changed(
+            &mut w.level,
+            &mut w.ticks,
+            base,
+            f.behaviours.block(power),
+        );
+        w.ticks.begin_handling_tick();
+        f.behaviours.run_block_events(&mut w.level, &mut w.ticks);
+        w.ticks.end_handling_tick();
+        for _ in 0..10 {
+            w.level.time += 1;
+            f.behaviours.tick_block_entities(&mut w.level, &mut w.ticks);
+        }
+        let target = base.offset(3, -1, -1);
+        let tnt_block = w.b().block(tnt);
+        let placed = w
+            .level
+            .blocks
+            .values()
+            .filter(|&&s| w.b().block(s) == tnt_block)
+            .count();
+        let primed = w
+            .level
+            .events
+            .iter()
+            .filter(|e| matches!(e, LevelEvent::PrimeTnt { .. }))
+            .count();
+        if !disable_dupe {
+            assert_eq!(w.get(target), tnt);
+            assert_eq!((placed, primed), (1, 1));
+        } else {
+            assert_eq!(w.get(target), w.b().air());
+            assert!(w.level.sent_block_updates.contains(&target));
+            assert_eq!((placed, primed), (0, 1));
+        }
+    }
+
     // Normal TNT priming via redstone stays unaffected when disable_tnt_duplication = true.
     let mut w = World::new(f);
     w.level.disable_tnt_duplication = true;

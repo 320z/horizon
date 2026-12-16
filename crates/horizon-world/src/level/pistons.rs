@@ -840,16 +840,19 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 },
             );
         }
-        for (src, dst, expected) in moved_guarded {
-            if b.block(self.state(src)) != expected {
-                self.cancel_broken_moving_piston(dst);
-            }
-        }
         let air = b.air();
         let entries: Vec<(BlockPos, BlockStateId)> =
             delete_after.entries().map(|(k, v)| (k.0, *v)).collect();
         for (pos, _) in &entries {
+            if !moved_guarded.is_empty() {
+                self.cancel_if_source_broke(&mut moved_guarded, *pos);
+            }
             self.set_block(*pos, air, 82);
+        }
+        for (src, dst, expected) in moved_guarded {
+            if b.block(self.state(src)) != expected {
+                self.cancel_broken_moving_piston(dst);
+            }
         }
         for (pos, old) in &entries {
             self.update_indirect_neighbour_shapes(*old, *pos, 2, super::flags::UPDATE_LIMIT);
