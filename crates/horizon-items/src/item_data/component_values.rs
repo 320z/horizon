@@ -242,7 +242,10 @@ fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Resu
     map_fields(value, |key, field| {
         if key == &JavaString::from("components") {
             // Validated above; the decoded patch replaces the raw one.
-            Ok(components.clone().ok().flatten().unwrap_or_else(|| field.clone()))
+            match &components {
+                Ok(tag) => Ok(tag.clone().unwrap_or_else(|| field.clone())),
+                Err(_) => Ok(field.clone()),
+            }
         } else {
             Ok(field.clone())
         }
