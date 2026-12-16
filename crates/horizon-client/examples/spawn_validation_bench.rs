@@ -133,7 +133,7 @@ impl Level {
             STONE
         } else if y == h - 1 {
             GRASS
-        } else if y == h && column % 5 == 0 {
+        } else if y == h && column.is_multiple_of(5) {
             LEAVES
         } else {
             AIR
@@ -363,8 +363,10 @@ fn surface(chunks: u32) -> u64 {
                     }
                 }
             }
-            let mut section = Section::default();
-            section.blocks = Section::from_blocks(&values);
+            let section = Section {
+                blocks: Section::from_blocks(&values),
+                ..Default::default()
+            };
             sections.push(section);
         }
         built.push(Chunk::from_sections(
