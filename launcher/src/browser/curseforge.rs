@@ -9,6 +9,7 @@ use super::{
     FileRef, Kind, Project, Query, Source, SourceId, Version, GAME,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 const API: &str = "https://api.curseforge.com/v1";
 /// Minecraft's game id on CurseForge.
@@ -78,6 +79,59 @@ impl CurseForge {
             .into_json()
             .map_err(|e| format!("CurseForge's answer wasn't readable: {e}"))
     }
+
+    fn post(&self, url: &str, body: Value) -> Result<Value, String> {
+        let response = super::download::agent(url)
+            .post(url)
+            .set("x-api-key", &self.key)
+            .set("Accept", "application/json")
+            .send_json(body)
+            .map_err(|e| match e {
+                ureq::Error::Status(403, _) => "CurseForge refused the launcher's API key.".into(),
+                ureq::Error::Status(code, _) => format!("CurseForge answered {code}."),
+                ureq::Error::Transport(t) => format!("No connection to CurseForge: {t}"),
+            })?;
+        response
+            .into_json()
+            .map_err(|e| format!("CurseForge's answer wasn't readable: {e}"))
+    }
+
+    /// Resolves CurseForge numeric mod IDs to their display titles in one batch call.
+    fn mod_titles(&self, ids: &[u64]) -> HashMap<String, String> {
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let mut unique = Vec::with_capacity(ids.len());
+        for &id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        let Ok(v) = self.post(
+            &format!("{API}/mods"),
+            serde_json::json!({ "modIds": unique }),
+        ) else {
+            return HashMap::new();
+        };
+        parse_mod_titles(&v)
+    }
+}
+
+pub(super) fn parse_mod_titles(v: &Value) -> HashMap<String, String> {
+    v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m["id"].as_u64()?.to_string();
+            let name = m["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| m["slug"].as_str().filter(|s| !s.is_empty()))?
+                .to_owned();
+            Some((id, name))
+        })
+        .collect()
 }
 
 pub(super) fn search_url(query: &Query) -> String {
@@ -285,7 +339,19 @@ impl Source for CurseForge {
         if let Ok(versions) = self.versions(project) {
             let picked = super::pick(project.kind, &versions, true).or_else(|| versions.first());
             if let Some(version) = picked {
-                out.dependencies = version.dependencies.clone();
+                let mut deps = version.dependencies.clone();
+                let dep_ids: Vec<u64> = deps
+                    .iter()
+                    .filter(|d| d.name.is_none())
+                    .filter_map(|d| d.id.parse::<u64>().ok())
+                    .collect();
+                let titles = self.mod_titles(&dep_ids);
+                for dep in &mut deps {
+                    if dep.name.is_none() {
+                        dep.name = titles.get(&dep.id).cloned();
+                    }
+                }
+                out.dependencies = deps;
             }
         }
         Ok(out)
@@ -330,5 +396,19 @@ mod dependency_tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn parses_batch_mod_titles() {
+        let titles = parse_mod_titles(&json!({
+            "data": [
+                {"id": 100, "name": "Fabric API", "slug": "fabric-api"},
+                {"id": 200, "name": "", "slug": "cloth-config"},
+                {"id": 300}
+            ]
+        }));
+        assert_eq!(titles.get("100").map(String::as_str), Some("Fabric API"));
+        assert_eq!(titles.get("200").map(String::as_str), Some("cloth-config"));
+        assert!(!titles.contains_key("300"));
     }
 }

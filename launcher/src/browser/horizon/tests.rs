@@ -355,6 +355,111 @@ fn removing_native_mod_does_not_remove_a_separate_content_file() {
 }
 
 #[test]
+fn companions_group_under_their_primary_card() {
+    let mut index = sample();
+    {
+        let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+        glow.companion_of = Some("coords_hud".into());
+        glow.downloads = 30;
+    }
+    index
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .downloads = 70;
+    // The primary's kind lists one card, with the group's downloads.
+    let found = search(&index, &Query::new("", Kind::Mod));
+    assert_eq!(
+        found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["coords_hud"]
+    );
+    assert_eq!(found[0].downloads, 100);
+    // The companion's kind lists none of its own, even showing everything.
+    assert!(search(&index, &Query::new("", Kind::Shader)).is_empty());
+    let mut everything = Query::new("", Kind::Shader);
+    everything.everything = true;
+    assert!(search(&index, &everything).is_empty());
+    // The companion's own words find the primary's card in its kind.
+    assert_eq!(
+        search(&index, &Query::new("glow", Kind::Mod))
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["coords_hud"]
+    );
+    // Each companion is still its own project, looked up by id as before.
+    assert_eq!(
+        companion_projects_in(&index, "coords_hud")
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["glow"]
+    );
+    let body = details_body(&index, index.project("coords_hud").unwrap());
+    assert!(body.contains("## Components"), "{body}");
+    assert!(body.contains("Soft Glow (shader) 1.0.0 for 26.3"), "{body}");
+    let body = details_body(&index, index.project("glow").unwrap());
+    assert!(body.starts_with("Part of Coordinates HUD."), "{body}");
+    // A group stays listed while any member supports the game: with the
+    // primary's only version gone, the companion's keeps the card.
+    let mut unavailable = sample();
+    unavailable
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .versions
+        .clear();
+    unavailable
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "glow")
+        .unwrap()
+        .companion_of = Some("coords_hud".into());
+    assert_eq!(
+        search(&unavailable, &Query::new("", Kind::Mod))
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["coords_hud"]
+    );
+    // A primary whose version for this game is taken down still lists the
+    // group when a companion installs; the card reads as usable.
+    with_game(&["0.2"], || {
+        let mut taken_down = sample();
+        taken_down
+            .projects
+            .iter_mut()
+            .find(|p| p.id == "glow")
+            .unwrap()
+            .companion_of = Some("coords_hud".into());
+        let sha = taken_down
+            .projects
+            .iter()
+            .find(|p| p.id == "coords_hud")
+            .unwrap()
+            .versions[0]
+            .file
+            .sha256
+            .clone();
+        taken_down.revoked.push(index::Revoked {
+            id: "coords_hud".into(),
+            sha256: Some(sha),
+            reason: "Test.".into(),
+            date: String::new(),
+        });
+        let found = search(&taken_down, &Query::new("", Kind::Mod));
+        assert_eq!(
+            found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["coords_hud"]
+        );
+        assert!(found[0].support().installable(), "{:?}", found[0].support());
+        assert!(found[0].blocked.is_none(), "{:?}", found[0].blocked);
+    });
+}
+
+#[test]
 fn searches_by_category_and_tag() {
     let mut index = sample();
     let glow = index.projects.iter().position(|p| p.id == "glow").unwrap();
@@ -2356,7 +2461,9 @@ fn a_published_mod_installs_its_required_manifest_dependency_first() {
     overlay.name = "Overlay".into();
     overlay.key = None;
     let v = &mut overlay.versions[0];
-    v.dependencies = index::inspect(&overlay.kind, &archive).unwrap().dependencies;
+    v.dependencies = index::inspect(&overlay.kind, &archive)
+        .unwrap()
+        .dependencies;
     v.file = index::File {
         name: "overlay.hmod".into(),
         url: format!("file://{}", archive.display()),
@@ -2435,10 +2542,11 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
         }]
     );
 
-    // 2. Skip already-installed dependency only when version, digest, and file match.
+    // 2. Skip already-installed dependency only when version, digest, file, and enabled state match.
     let core_file = home.join("horizon-mods/core.hmod");
     fs::create_dir_all(core_file.parent().unwrap()).unwrap();
     fs::copy(fixtures().join("coords_hud-0.1.0.hmod"), &core_file).unwrap();
+    java::set_enabled(&home, "core", true).unwrap();
     let core_sha = index.project("core").unwrap().versions[0]
         .file
         .sha256
@@ -2640,15 +2748,45 @@ fn plan_install_honours_a_mods_version_requirement() {
     );
     fs::remove_dir_all(&home).unwrap();
 
-    // An installed version satisfying the requirement is kept, not replaced by the newest.
+    // An installed, enabled version satisfying the requirement is kept, not replaced by the newest.
     let home = scratch("dep-req-installed");
     with_core_file(&home);
+    java::set_enabled(&home, "core", true).unwrap();
     let already = installed::Installed {
         entries: vec![installed_entry("1.5.0")],
     };
     assert_eq!(
         planned(&index, &already, &home),
         [("app".into(), "1.0.0".into())]
+    );
+    // When the installed satisfying dependency is switched off, the planner schedules it so
+    // installation turns it back on instead of leaving the dependent broken.
+    java::set_enabled(&home, "core", false).unwrap();
+    assert_eq!(
+        planned(&index, &already, &home),
+        [
+            ("core".into(), "1.5.0".into()),
+            ("app".into(), "1.0.0".into()),
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // Short version strings like "1.5" satisfy "^1" just like `parse_version` in manifests.
+    let short_index = {
+        let mut i = base.clone();
+        i.projects = vec![
+            mod_with("app", &["1.0.0"], &[("core", "^1")]),
+            mod_with("core", &["2", "1.5"], &[]),
+        ];
+        i
+    };
+    let home = scratch("dep-req-short-ver");
+    assert_eq!(
+        planned(&short_index, &empty, &home),
+        [
+            ("core".into(), "1.5".into()),
+            ("app".into(), "1.0.0".into()),
+        ]
     );
     fs::remove_dir_all(&home).unwrap();
 
@@ -2666,6 +2804,7 @@ fn plan_install_honours_a_mods_version_requirement() {
     };
     let home = scratch("dep-req-selected");
     with_core_file(&home);
+    java::set_enabled(&home, "core", true).unwrap();
     assert_eq!(
         planned(&index, &already, &home),
         [
@@ -2693,4 +2832,42 @@ fn plan_install_honours_a_mods_version_requirement() {
         );
         fs::remove_dir_all(&home).unwrap();
     }
+}
+
+#[test]
+fn details_dependencies_uses_newest_installable_version() {
+    let mut index = sample();
+    let template = index.project("coords_hud").unwrap().clone();
+    let mut core = template.clone();
+    core.id = "core".into();
+    core.name = "Core Lib".into();
+    let mut new_lib = template.clone();
+    new_lib.id = "new_lib".into();
+    new_lib.name = "New Lib".into();
+
+    let mut app = template.clone();
+    app.id = "app".into();
+    app.name = "App".into();
+    let mut v2_other_game = template.versions[0].clone();
+    v2_other_game.version = "2.0.0".into();
+    v2_other_game.game = "99.9".into();
+    v2_other_game.dependencies = vec![index::Requirement {
+        id: "new_lib".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    let mut v1_installable = template.versions[0].clone();
+    v1_installable.version = "1.0.0".into();
+    v1_installable.dependencies = vec![index::Requirement {
+        id: "core".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    app.versions = vec![v2_other_game, v1_installable];
+    index.projects = vec![app, core, new_lib];
+
+    let deps = details_dependencies(&index, index.project("app").unwrap());
+    assert_eq!(deps.len(), 1);
+    assert_eq!(deps[0].id, "core");
+    assert_eq!(deps[0].name.as_deref(), Some("Core Lib"));
 }

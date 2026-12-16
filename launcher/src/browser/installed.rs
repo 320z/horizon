@@ -560,10 +560,30 @@ pub(super) fn put(
 
 /// Removes what the browser installed for `name` (a project id or slug): its file and its entry.
 pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
+    remove_matching(home, |e| e.project == name || e.slug == name, name)
+}
+
+/// Removes the entry `source` owns for `project`: never another source's entry that happens
+/// to share its name or slug (a browser resource pack and a Horizon dependency called `lib`).
+pub fn remove_owned(home: &Path, source: SourceId, project: &str) -> Result<Entry, String> {
+    remove_matching(
+        home,
+        move |e| e.source == source && e.project == project,
+        project,
+    )
+}
+
+fn remove_matching(
+    home: &Path,
+    want: impl Fn(&Entry) -> bool,
+    name: &str,
+) -> Result<Entry, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let mut installed = Installed::load(home)?;
     let entry = installed
-        .lookup(name)
+        .entries
+        .iter()
+        .find(|e| want(e))
         .cloned()
         .ok_or_else(|| format!("{name} wasn't installed by the browser."))?;
     // A ported mod is a folder in horizon-mods/; everything else listed is a
@@ -742,6 +762,8 @@ pub struct DependencyStatus {
 /// Summary of one installed mod used to compute reverse and missing dependencies.
 #[derive(Clone, Debug)]
 pub struct InstalledModDeps {
+    /// Mod source namespace so identical slugs/IDs from different sources do not collide.
+    pub source: SourceId,
     /// Identifiers other mods may reference (project id, slug, manifest mod id).
     pub ids: Vec<String>,
     /// Display name shown in "Needed by {mods}" and removal warnings.
@@ -753,16 +775,17 @@ pub struct InstalledModDeps {
 }
 
 /// Computes `required_by` and `missing_deps` for each mod in `mods`.
-/// `resolve_name` optionally turns an unknown dependency id into a display title.
+/// `resolve_name` optionally turns an unknown dependency `(source, id)` into a display title.
 pub fn compute_dependency_status(
     mods: &[InstalledModDeps],
-    resolve_name: &dyn Fn(&str) -> Option<String>,
+    resolve_name: &dyn Fn(SourceId, &str) -> Option<String>,
 ) -> Vec<DependencyStatus> {
-    let mut by_id: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut by_id: std::collections::HashMap<(SourceId, &str), usize> =
+        std::collections::HashMap::new();
     for (idx, m) in mods.iter().enumerate() {
         for id in &m.ids {
             if !id.is_empty() {
-                by_id.entry(id.as_str()).or_insert(idx);
+                by_id.entry((m.source, id.as_str())).or_insert(idx);
             }
         }
     }
@@ -772,7 +795,7 @@ pub fn compute_dependency_status(
             if req.is_empty() || m.ids.iter().any(|id| id == req) {
                 continue;
             }
-            if let Some(&target_idx) = by_id.get(req.as_str()) {
+            if let Some(&target_idx) = by_id.get(&(m.source, req.as_str())) {
                 if target_idx == i {
                     continue;
                 }
@@ -790,7 +813,7 @@ pub fn compute_dependency_status(
                     }
                 }
             } else {
-                let dep_name = resolve_name(req).unwrap_or_else(|| req.clone());
+                let dep_name = resolve_name(m.source, req).unwrap_or_else(|| req.clone());
                 if !out[i].missing_deps.contains(&dep_name) {
                     out[i].missing_deps.push(dep_name);
                 }
@@ -865,6 +888,7 @@ pub fn entries_dependency_status(
                 super::horizon::mod_id(e).is_some_and(|id| super::java::is_enabled(home, id))
             };
             InstalledModDeps {
+                source: e.source,
                 ids,
                 title: e.title.clone(),
                 active: on && !missing,
@@ -872,10 +896,12 @@ pub fn entries_dependency_status(
             }
         })
         .collect();
-    compute_dependency_status(&mods, &|id| {
-        index
-            .as_ref()
-            .and_then(|idx| idx.project(id).map(|p| p.name.clone()))
+    compute_dependency_status(&mods, &|source, id| {
+        (source == SourceId::Horizon).then(|| {
+            index
+                .as_ref()
+                .and_then(|idx| idx.project(id).map(|p| p.name.clone()))
+        })?
     })
 }
 
