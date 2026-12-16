@@ -117,6 +117,8 @@ pub(crate) struct TestLevel {
     pub disable_rail_duplication: bool,
     /// `server.toml` `[exploits] disable_carpet_duplication`.
     pub disable_carpet_duplication: bool,
+    /// `server.toml` `[exploits] disable_tnt_duplication`.
+    pub disable_tnt_duplication: bool,
 }
 impl TestLevel {
     pub(super) fn new(b: &Behaviours) -> Self {
@@ -177,6 +179,7 @@ impl TestLevel {
             creaking_active: None,
             disable_rail_duplication: false,
             disable_carpet_duplication: false,
+            disable_tnt_duplication: false,
         }
     }
 }
@@ -190,6 +193,9 @@ impl LevelAccess for TestLevel {
     }
     fn disable_carpet_duplication(&self) -> bool {
         self.disable_carpet_duplication
+    }
+    fn disable_tnt_duplication(&self) -> bool {
+        self.disable_tnt_duplication
     }
     fn cake_can_eat(&self, vanilla: bool) -> bool {
         self.cake_asks.set(self.cake_asks.get() + 1);
@@ -6033,6 +6039,117 @@ fn tnt_duper_works_with_rail_and_carpet_duplication_disabled() {
     assert_eq!(
         primed, 1,
         "TNT entity duper must keep working with rail/carpet duplication disabled"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn piston_tnt_duper_respects_disable_tnt_duplication() {
+    let f = fixture();
+    for disable_dupe in [false, true] {
+        let mut w = World::new(f);
+        w.level.disable_tnt_duplication = disable_dupe;
+        let base = BlockPos::new(0, 2, 0);
+        let piston = w.id("sticky_piston", &[("facing", "east")]);
+        let slime = w.id("slime_block", &[]);
+        let tnt = w.id("tnt", &[]);
+        let torch = w.id("wall_torch", &[("facing", "north")]);
+        let power = w.id("redstone_block", &[]);
+        w.put(base, piston);
+        w.put(base.offset(1, 0, 0), slime);
+        w.put(base.offset(2, 0, 0), slime);
+        w.put(base.offset(2, -1, 0), slime);
+        w.put(base.offset(2, -1, -1), tnt);
+        w.put(base.offset(2, 0, -1), torch);
+        w.put(base.offset(2, -1, -2), power);
+        w.put(base.offset(-1, 0, 0), power);
+        f.behaviours.handle_neighbor_changed(
+            &mut w.level,
+            &mut w.ticks,
+            base,
+            f.behaviours.block(power),
+        );
+        w.ticks.begin_handling_tick();
+        f.behaviours.run_block_events(&mut w.level, &mut w.ticks);
+        w.ticks.end_handling_tick();
+        for _ in 0..10 {
+            w.level.time += 1;
+            f.behaviours.tick_block_entities(&mut w.level, &mut w.ticks);
+        }
+        let tnt_block = w.b().block(tnt);
+        let placed = w
+            .level
+            .blocks
+            .values()
+            .filter(|&&s| w.b().block(s) == tnt_block)
+            .count();
+        let primed = w
+            .level
+            .events
+            .iter()
+            .filter(|e| matches!(e, LevelEvent::PrimeTnt { .. }))
+            .count();
+        if !disable_dupe {
+            assert_eq!(
+                w.get(base.offset(3, -1, -1)),
+                tnt,
+                "vanilla TNT duplication stays intact when disable_tnt_duplication = false"
+            );
+            assert_eq!((placed, primed), (1, 1));
+        } else {
+            assert_eq!(
+                w.get(base.offset(3, -1, -1)),
+                w.b().air(),
+                "moving TNT copy must be cancelled when disable_tnt_duplication = true"
+            );
+            assert_eq!(
+                (placed, primed),
+                (0, 1),
+                "total TNT must be conserved when disable_tnt_duplication = true (placed={placed}, primed={primed})"
+            );
+        }
+    }
+
+    // Normal TNT priming via redstone stays unaffected when disable_tnt_duplication = true.
+    let mut w = World::new(f);
+    w.level.disable_tnt_duplication = true;
+    let tnt = w.id("tnt", &[]);
+    let power = w.id("redstone_block", &[]);
+    let tnt_pos = BlockPos::new(0, 2, 0);
+    w.set(tnt_pos, tnt);
+    w.set(tnt_pos.offset(1, 0, 0), power);
+    assert_eq!(w.get(tnt_pos), w.b().air());
+    let primed = w
+        .level
+        .events
+        .iter()
+        .filter(|e| matches!(e, LevelEvent::PrimeTnt { pos, .. } if *pos == tnt_pos))
+        .count();
+    assert_eq!(primed, 1, "normal redstone TNT priming must still work");
+
+    // Normal pushing of an unprimed TNT block stays unaffected when disable_tnt_duplication = true.
+    let mut w = World::new(f);
+    w.level.disable_tnt_duplication = true;
+    let piston = w.id("piston", &[("facing", "east")]);
+    let tnt = w.id("tnt", &[]);
+    let power = w.id("redstone_block", &[]);
+    w.set(BlockPos::new(0, 2, 0), piston);
+    w.set(BlockPos::new(1, 2, 0), tnt);
+    w.set(BlockPos::new(-1, 2, 0), power);
+    for _ in 0..6 {
+        w.full_tick();
+    }
+    assert_eq!(
+        w.get(BlockPos::new(2, 2, 0)),
+        tnt,
+        "unprimed TNT must still move normally when pushed by a piston"
+    );
+    assert!(
+        !w.level
+            .events
+            .iter()
+            .any(|e| matches!(e, LevelEvent::PrimeTnt { .. })),
+        "pushing unprimed TNT must not prime it"
     );
 }
 
