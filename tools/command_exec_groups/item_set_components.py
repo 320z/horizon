@@ -74,6 +74,37 @@ def cases(cmd, setup):
         modify('{"minecraft:container":[5]}', expect_result=None),
         modify('{bundle_contents:[{id:"compass",components:{"minecraft:map_color":1}}]}',
                expect_result=None),
+        modify('{bundle_contents:[{id:"compass",components:{"!minecraft:map_color":{}}}]}',
+               expect_result=None),
+        modify('{"minecraft:container":[{slot:0,item:{id:"compass",components:'
+               '{"minecraft:map_color":1}}}]}', expect_result=None),
+        modify('{"minecraft:use_remainder":{id:"minecraft:bowl",components:'
+               '{"minecraft:map_color":1}}}', expect_result=None),
+        modify('{"minecraft:pot_decorations":{back:5}}', expect_result=None),
+        # The other transient types are refused set or removed, like
+        # map_post_processing above.
+        modify('{"minecraft:additional_trade_cost":true}', expect_result=None),
+        modify('{"!minecraft:additional_trade_cost":{}}', expect_result=None),
+        modify('{"minecraft:creative_slot_lock":{}}', expect_result=None),
+        modify('{"!minecraft:creative_slot_lock":{}}', expect_result=None),
+        # List-valued and record-valued components refuse the wrong tag
+        # kind, and a list slot is not a slot record; the valid map slot
+        # and valid bundle contents above are the controls.
+        modify('{"minecraft:bundle_contents":{}}', expect_result=None),
+        modify('{"minecraft:container":[[1]]}', expect_result=None),
+        modify('{"minecraft:use_remainder":[]}', expect_result=None),
+        cmd(f'/item modify {target} {{type:"minecraft:set_components",components:5}}',
+            expect_result=None),
+        cmd(f'/item modify {target} {{type:"minecraft:sequence",functions:['
+            '{type:"minecraft:set_components",components:{"minecraft:map_color":255}}]}',
+            expect_result=None),
+        cmd(f'{selected}.components', expect_result=1),
+        # Valid counterparts: a removal's map contents are ignored, and a
+        # sided map is the pot_decorations record form.
+        modify('{"!minecraft:custom_name":{anything:1}}'),
+        modify('{"minecraft:pot_decorations":{back:{id:"minecraft:brick"}}}'),
+        cmd(f'{selected}.components."minecraft:pot_decorations"'),
+        modify('{"!minecraft:pot_decorations":{}}'),
         cmd(f'{selected}.components', expect_result=1),
         *setup('/clear @s'),
     ]
