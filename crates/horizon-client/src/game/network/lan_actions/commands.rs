@@ -9,7 +9,7 @@ impl Game<'_> {
         conn: u32,
         command: &str,
         signed: Option<Vec<(String, horizon_client::lan::hub::chat::ChatMessage)>>,
-    ) {
+    ) -> bool {
         // The mods hear every command first, and may stop it.
         let mut canceled = false;
         let mut replies = Vec::new();
@@ -22,7 +22,7 @@ impl Game<'_> {
             self.native_player_command(uuid, &name, command, &mut canceled, &mut replies);
         }
         let Some(host) = self.lan.as_ref() else {
-            return;
+            return false;
         };
         for line in replies {
             host.hub.send_to(
@@ -34,10 +34,10 @@ impl Game<'_> {
             );
         }
         if canceled {
-            return;
+            return false;
         }
         if self.guest_message_command(conn, command, signed.as_ref()) {
-            return;
+            return true;
         }
         // ListPlayersCommand needs no permission and lists every player. A mod that took `list`
         // over (`replace_vanilla_commands`) answers it instead, as every other path asks.
@@ -58,7 +58,7 @@ impl Game<'_> {
         {
             self.sync_shared_player_visibility();
             let Some(host) = self.lan.as_ref() else {
-                return;
+                return false;
             };
             let allowed = self.options.dedicated.is_some() || self.allow_commands();
             // Operators keep `list` even at permission level zero (an ops.json
@@ -84,10 +84,10 @@ impl Game<'_> {
                         overlay: false,
                     }),
                 );
-                return;
+                return true;
             }
             let Some(viewer) = host.hub.guest(conn) else {
-                return;
+                return false;
             };
             let content = host.hub.list_reply_for(Some(viewer), words.len() == 2);
             host.hub.send_to(
@@ -97,16 +97,16 @@ impl Game<'_> {
                     overlay: false,
                 }),
             );
-            return;
+            return true;
         }
         if self.lan.is_none() {
-            return;
+            return false;
         }
         // A native mod's command, for every player its level allows,
         // whether the world allows commands or not (game/modding/native_server.rs).
         let allowed = self.is_logical_server() || self.allow_commands();
         let Some(host) = self.lan.as_mut() else {
-            return;
+            return false;
         };
         let integrated = host.hub.config.integrated;
         if let Some(level) = self.native_commands.level(command)
@@ -120,7 +120,7 @@ impl Game<'_> {
                     integrated,
                     quiet: false,
                 });
-                return;
+                return true;
             }
             // `Command::denied_message`: a player below the root's level gets the mod's text, not
             // vanilla's unknown-command answer.
@@ -132,7 +132,7 @@ impl Game<'_> {
                         overlay: false,
                     }),
                 );
-                return;
+                return true;
             }
         }
         // An integrated server runs every player's commands at their own
@@ -147,12 +147,12 @@ impl Game<'_> {
                     overlay: false,
                 }),
             );
-            return;
+            return true;
         }
         // The guest's own level (Commands.performCommand with the player's
         // source): an operator's on a dedicated server, never the host's.
         let Some(permission) = host.hub.guest(conn).map(|g| g.permission) else {
-            return;
+            return false;
         };
         host.commands.push(GuestCommand {
             conn,
@@ -161,6 +161,7 @@ impl Game<'_> {
             integrated,
             quiet: false,
         });
+        true
     }
 
     /// The guests' queued commands, run with the hub in `self.lan` so that

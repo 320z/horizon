@@ -476,6 +476,10 @@ impl Tasks {
         });
     }
 
+    pub(in crate::game) fn pending_gathers_len(&self) -> usize {
+        lock(&self.gathers).len()
+    }
+
     /// The gathered commands that have every answer, or have waited long enough, with what came in.
     fn finished_gathers(&self) -> Vec<(Finish, Outcome, Vec<Outcome>)> {
         let now = self.now();

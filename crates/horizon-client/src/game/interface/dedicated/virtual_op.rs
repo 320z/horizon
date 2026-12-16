@@ -359,6 +359,16 @@ impl Game<'_> {
             return false;
         };
         if let Some(host) = self.lan.as_mut() {
+            // Mark leaving before firing `menu_closed` so a close hook cannot reopen a replacement
+            // menu on the despawning virtual operator.
+            if let Some(i) = host
+                .hub
+                .guests
+                .iter()
+                .position(|g| g.conn == conn && g.is_virtual_operator())
+            {
+                host.hub.guests.update(i, |g| g.disconnect_pending = true);
+            }
             host.hub.close_container(conn);
         }
         self.run_native_menu_events();
@@ -586,7 +596,21 @@ impl Game<'_> {
     }
 
     fn vop_despawn(&mut self) {
+        let sink_before = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.virtual_operator())
+            .and_then(|g| g.sender.virtual_sink().cloned())
+            .map(|sink| {
+                let seq = sink.next_seq();
+                (sink, seq)
+            });
         if self.despawn_virtual_operator() {
+            if let Some((sink, seq_before)) = sink_before {
+                for event in sink.since(seq_before) {
+                    log("INFO", &event.kind.format_line());
+                }
+            }
             log("INFO", "[vop] despawned");
         } else {
             log("INFO", "[vop] not active");
@@ -653,14 +677,27 @@ impl Game<'_> {
             .and_then(|host| host.hub.guest(conn))
             .map(|g| Dim::from_name(g.dimension))
             .unwrap_or(Dim::Overworld);
-        let back = self.enter_command_level(vop_dim);
+        let back = if self.dim != vop_dim {
+            let prev = self.dim;
+            if let Err(e) = self.enter_level(vop_dim) {
+                log(
+                    "WARN",
+                    &format!("[vop] could not enter dimension {}: {e}", vop_dim.id()),
+                );
+                return;
+            }
+            Some(prev)
+        } else {
+            None
+        };
 
         // Route through the exact real guest command path (PlayerCommand hooks, /list, native
         // mod commands, and vanilla Brigadier commands) and execute queued entries for `conn`
         // synchronously so console/RCON/control API callers get immediate captured output.
-        self.guest_command(conn, command, None);
+        let gathers_before = self.regions.tasks.pending_gathers_len();
+        let accepted = self.guest_command(conn, command, None);
         let mut ran_any = false;
-        let mut all_ok = true;
+        let mut all_ok = accepted;
         loop {
             let next = self.lan.as_mut().and_then(|host| {
                 let pos = host.commands.iter().position(|c| c.conn == conn)?;
@@ -670,8 +707,9 @@ impl Game<'_> {
                 break;
             };
             ran_any = true;
-            if let Some((ok, _)) = self.run_guest_command_told(queued) {
-                all_ok = all_ok && ok;
+            match self.run_guest_command_told(queued) {
+                Some((ok, _)) => all_ok = all_ok && ok,
+                None => all_ok = false,
             }
         }
         self.run_native_menu_events();
@@ -680,16 +718,28 @@ impl Game<'_> {
             let _ = self.enter_level(back);
         }
 
+        let pending_regions = self.regions.tasks.pending_gathers_len() > gathers_before;
+        // Run terminal cleanup before reading the sink so any `menu_closed` hook output emitted
+        // during despawn is still delivered to the caller.
+        self.cleanup_vop_if_terminated(conn);
         let captured = sink.since(seq_before);
         if captured.is_empty() {
-            let status = if !ran_any || all_ok { "ok" } else { "failed" };
-            log("INFO", &format!("[vop] ({status}, no output)"));
+            if !accepted {
+                log("INFO", "[vop] (canceled, no output)");
+            } else if pending_regions {
+                log(
+                    "INFO",
+                    "[vop] (pending in worker region; run 'vop log' to read output)",
+                );
+            } else {
+                let status = if !ran_any || all_ok { "ok" } else { "failed" };
+                log("INFO", &format!("[vop] ({status}, no output)"));
+            }
         } else {
             for event in captured {
                 log("INFO", &event.kind.format_line());
             }
         }
-        self.cleanup_vop_if_terminated(conn);
     }
 
     fn vop_menu(&self) {
@@ -797,6 +847,9 @@ impl Game<'_> {
             let _ = host.hub.prepare_click(conn, &click, &self.world);
         }
         self.run_native_menu_events();
+        // Run terminal cleanup before reading the sink so any `menu_closed` hook output emitted
+        // during despawn is still delivered to the caller.
+        self.cleanup_vop_if_terminated(conn);
         let captured = sink.since(seq_before);
         if captured.is_empty() {
             log(
@@ -810,7 +863,6 @@ impl Game<'_> {
                 log("INFO", &event.kind.format_line());
             }
         }
-        self.cleanup_vop_if_terminated(conn);
     }
 
     fn vop_close(&mut self) {
@@ -1300,13 +1352,27 @@ mod tests {
                     );
                     let _ = capture_log(|| game.console_vop(&state, "vop close"));
 
-                    // P1-2: advancement grants while vop is acting never queue public announcements.
+                    // P1-2: advancement grants while vop is acting succeed and never queue public announcements.
                     let adv_out = capture_log(|| {
                         game.console_vop(
                             &state,
                             "vop run advancement grant @s only minecraft:story/mine_stone",
                         )
                     });
+                    let mine_stone = game
+                        .adv
+                        .tree
+                        .list
+                        .iter()
+                        .find(|a| a.id == "minecraft:story/mine_stone")
+                        .expect("minecraft:story/mine_stone exists in advancement tree");
+                    assert!(
+                        game.lan
+                            .as_ref()
+                            .and_then(|h| h.hub.virtual_operator())
+                            .is_some_and(|v| v.advancements.done(mine_stone)),
+                        "expected advancement grant to succeed on virtual operator: {adv_out:?}"
+                    );
                     assert!(
                         !adv_out.iter().any(|l| l.contains("System chat:")),
                         "vop advancement leaked into System chat: {adv_out:?}"

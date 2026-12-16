@@ -2206,7 +2206,8 @@ impl Game<'_> {
             // Hidden virtual operators stay pinned to the server hub and never enter server_trips or
             // region handoffs; update their position/dimension locally instead.
             if host.hub.guests[i].is_virtual_operator() {
-                let dim_changed = host.hub.guests[i].dimension.as_str() != t.dim.id();
+                let old_dim = Dim::from_name(host.hub.guests[i].dimension);
+                let dim_changed = old_dim != t.dim;
                 host.hub.guests.update(i, |g| {
                     g.position = t.at;
                     g.last_reported.0 = t.at;
@@ -2221,6 +2222,17 @@ impl Game<'_> {
                 });
                 if dim_changed {
                     host.hub.close_container(t.conn);
+                    let prev = self.dim;
+                    if prev != t.dim {
+                        if let Err(e) = self.enter_level(t.dim) {
+                            log::error!("could not open {}: {e}", t.dim.id());
+                            continue;
+                        }
+                    }
+                    self.tell_mods_changed_dimension(t.conn, Some(old_dim), t.dim);
+                    if prev != t.dim {
+                        let _ = self.enter_level(prev);
+                    }
                 }
                 continue;
             }
