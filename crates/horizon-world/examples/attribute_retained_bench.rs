@@ -31,12 +31,12 @@ static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 struct Counting;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let size = layout.size() as u64;
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-            let live = LIVE.fetch_add(layout.size() as u64, Ordering::Relaxed)
-                + layout.size() as u64;
+            ALLOC_BYTES.fetch_add(size, Ordering::Relaxed);
+            let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
             PEAK.fetch_max(live, Ordering::Relaxed);
         }
         ptr
@@ -50,8 +50,10 @@ unsafe impl GlobalAlloc for Counting {
         if !new_ptr.is_null() {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
-            let delta = new_size as i64 - layout.size() as i64;
-            let live = (LIVE.load(Ordering::Relaxed) as i64 + delta) as u64;
+            let live = LIVE
+                .load(Ordering::Relaxed)
+                .wrapping_add(new_size as u64)
+                .wrapping_sub(layout.size() as u64);
             LIVE.store(live, Ordering::Relaxed);
             PEAK.fetch_max(live, Ordering::Relaxed);
         }
@@ -115,7 +117,7 @@ fn catalog() -> Arc<Catalog> {
         } else {
             format!("minecraft:synthetic_{i}")
         };
-        row.insert(name, serde_json::Value::String(bits(2.0 + i as f64 * 0.25)));
+        row.insert(name, serde_json::Value::String(bits(2.0 + (i as f64) * 0.25)));
     }
     Arc::new(
         Catalog::from_json(&serde_json::json!({
@@ -199,7 +201,7 @@ fn phase(
         "n": n,
         "active": active,
         "retained_bytes": retained,
-        "retained_per_entity": retained / n.max(1) as u64,
+        "retained_per_entity": retained / (n.max(1) as u64),
         "peak_bytes": peak,
         "alloc_count": alloc_count,
         "alloc_bytes": alloc_bytes,
