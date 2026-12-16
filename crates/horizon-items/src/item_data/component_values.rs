@@ -40,7 +40,10 @@ fn not_a_list(value: &Tag) -> String {
 }
 
 fn no_key(key: &str, value: &Tag) -> String {
-    format!("No key {key} in MapLike[{}]", horizon_client_core::snbt::to_snbt(value))
+    format!(
+        "No key {key} in MapLike[{}]",
+        horizon_client_core::snbt::to_snbt(value)
+    )
 }
 
 fn either(first: String, second: String) -> String {
@@ -189,8 +192,10 @@ fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Resu
     match value {
         Tag::Compound(_) => {}
         Tag::String(_) => {
-            return item_error(value, reg)
-                .map_or_else(|| Ok(value.clone()), |second| Err(either(not_a_map(value), second)));
+            return item_error(value, reg).map_or_else(
+                || Ok(value.clone()),
+                |second| Err(either(not_a_map(value), second)),
+            );
         }
         other => {
             return Err(format!(
