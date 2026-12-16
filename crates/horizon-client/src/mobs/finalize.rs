@@ -3248,10 +3248,7 @@ mod tests {
                 .cloned()
         };
         let child = offspring(Some("example:mars".into()));
-        assert_eq!(
-            child.extra.villager_type.as_deref(),
-            Some("example:mars")
-        );
+        assert_eq!(child.extra.villager_type.as_deref(), Some("example:mars"));
         let (saved, reloaded) = round_trip(&child);
         assert_eq!(reloaded.as_deref(), Some("example:mars"));
         assert_eq!(
