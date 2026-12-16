@@ -705,8 +705,10 @@ mod predicate_tests {
 
     #[test]
     fn inline_set_components_rejects_bad_item_templates_and_container_slots() {
-        let mut reg = Registries::default();
-        reg.items = vec!["minecraft:compass".into(), "minecraft:stone".into()];
+        let reg = Registries {
+            items: vec!["minecraft:compass".into(), "minecraft:stone".into()],
+            ..Default::default()
+        };
         let decode_modifier = |text: &str| {
             let (tag, _) = horizon_core::nbt::parse_snbt(text).unwrap();
             decode("minecraft:item_modifier", &tag, &reg)
