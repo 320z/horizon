@@ -59,7 +59,15 @@ impl StationData {
             enchantments: std::sync::Arc::clone(&items.enchantments),
             recipes: StationRecipes::from_sources(root, items, sources),
             brewing: {
-                let mut brewing = crate::brewing::Brewing::load(root, items, overlay);
+                // The stand brews from the same resolved files as the typed
+                // snapshots, so a mod kind's load answer and component rules
+                // mean the same in both.
+                let resolved: Vec<(String, Value)> = sources
+                    .recipes
+                    .iter()
+                    .map(|recipe| (recipe.name.clone(), (*recipe.resolved).clone()))
+                    .collect();
+                let mut brewing = crate::brewing::Brewing::from_sources(resolved, items);
                 let added = |key| sources.property_additions.get(key).into_iter().flatten();
                 brewing.reagents.extend(added("brewing_reagent").cloned());
                 brewing.inputs.extend(added("brewing_input").cloned());
