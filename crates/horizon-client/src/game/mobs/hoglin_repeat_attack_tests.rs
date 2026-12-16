@@ -481,6 +481,26 @@ fn hoglin_broadcast_obeys_target_cancellation_and_redirection() {
             game.handle_mob_events(broadcast_nearer_player()).unwrap();
             assert_eq!(state.lock().unwrap().0, before + 3);
             assert_eq!(game.lan.as_ref().unwrap().mob_players[&9001], 13);
+            // A farther broadcast from a different player loses to the
+            // nearer current player (guest 13 at two blocks, guest 12 at
+            // four): no target event fires, the binding stays, and only
+            // `BREED_TARGET` is erased. The shared `Who::Player` tag of
+            // the returned current target must not be read as the loser.
+            game.mobs[0].extra.piglin.breed_target = Some(9002);
+            let before_losing = state.lock().unwrap().0;
+            game.handle_mob_events(broadcast_player()).unwrap();
+            assert_eq!(state.lock().unwrap().0, before_losing);
+            assert_eq!(game.mobs[0].ai.target, Some(Who::Player));
+            assert_eq!(game.lan.as_ref().unwrap().mob_players[&9001], 13);
+            assert_eq!(game.mobs[0].extra.piglin.breed_target, None);
+            // Same for a farther mob broadcast against the current player:
+            // the guest binding is not cleared by the losing proposal.
+            game.mobs[0].extra.piglin.breed_target = Some(9002);
+            game.handle_mob_events(broadcast()).unwrap();
+            assert_eq!(state.lock().unwrap().0, before_losing);
+            assert_eq!(game.mobs[0].ai.target, Some(Who::Player));
+            assert_eq!(game.lan.as_ref().unwrap().mob_players[&9001], 13);
+            assert_eq!(game.mobs[0].extra.piglin.breed_target, None);
         });
     });
 }
