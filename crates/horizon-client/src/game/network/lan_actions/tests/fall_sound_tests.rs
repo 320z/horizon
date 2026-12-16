@@ -123,6 +123,7 @@ fn a_fall_touching_an_unloaded_chunk_is_not_checked() {
                 from: [15.5, 69.0, 8.5],
                 to: landing.position,
                 on_ground: true,
+                horizontal_collision: false,
                 rests_on_ground: true,
                 boundary: None,
             });
