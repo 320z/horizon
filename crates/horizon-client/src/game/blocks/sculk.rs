@@ -768,6 +768,10 @@ impl Game<'_> {
     ) -> Option<Context> {
         let g = self.lan.as_ref()?.hub.guest(conn)?;
         let dead = g.dead || g.health <= 0.0;
+        let hidden = self
+            .lan
+            .as_ref()
+            .is_some_and(|host| host.hub.hidden.contains_key(&g.uuid));
         Some(Context {
             source: Some(Who::Player.into()),
             owner: None,
@@ -778,7 +782,7 @@ impl Game<'_> {
             spectator: g.spectator(),
             stepping_carefully: g.sneaking,
             dampens: false,
-            targetable: !dead && !g.creative() && !g.spectator(),
+            targetable: !dead && !g.creative() && !g.spectator() && !hidden,
             living: true,
             player: true,
         })

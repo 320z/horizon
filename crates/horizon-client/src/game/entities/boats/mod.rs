@@ -2073,8 +2073,7 @@ mod tests {
             game.lan_acting_entity = None;
             game.lan_acting_uuid = None;
             game.lan_acting_name = None;
-            game.boats
-                .push(Boat::new(7, "oak".into(), Vec3::new(1.5, 200.0, 1.5), 0.0));
+            game.boats.push(Boat::new(7, "oak".into(), Vec3::new(1.5, 200.0, 1.5), 0.0));
             game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                 g.vehicle = Some(7);
                 g.vehicle_order = 1;
@@ -2087,9 +2086,7 @@ mod tests {
 
             // The actor of the first splash the roll brings up (the roll is
             // one in a hundred a tick).
-            fn splash_actor(
-                game: &mut Game<'_>,
-            ) -> Option<Option<horizon_client::mobs::Who>> {
+            fn splash_actor(game: &mut Game<'_>) -> Option<Option<horizon_client::mobs::Who>> {
                 crate::game::sculk::TEST_POSTED_EVENTS
                     .with(|e| *e.borrow_mut() = Some(Vec::new()));
                 let mut found = None;
@@ -2125,12 +2122,7 @@ mod tests {
                 "the window player driving the boat stays its source"
             );
             game.riding = None;
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .update(0, |g| g.vehicle = None);
+            game.lan.as_mut().unwrap().hub.guests.update(0, |g| g.vehicle = None);
             assert_eq!(
                 splash_actor(game),
                 Some(None),

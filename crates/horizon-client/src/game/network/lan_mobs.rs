@@ -98,13 +98,13 @@ pub(super) fn player_for(
     // always names its guest), so the host is seen, not the nearest guest.
     if let Some(player) = vibration_player(m) {
         match player {
-            VibrationPlayer::Host => return None,
+            VibrationPlayer::Host => return (None, true),
             VibrationPlayer::Named(uuid) => {
                 if host.is_some_and(|v| v.uuid == uuid) {
-                    return None;
+                    return (None, true);
                 }
                 if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == uuid) {
-                    return Some(*conn);
+                    return (Some(*conn), true);
                 }
             }
         }
@@ -1302,7 +1302,7 @@ mod tests {
         host.uuid = [9, 10, 11, 12];
         let guests = vec![(7, nearby.clone()), (8, driver.clone())];
         // No vibration on its way: the nearest player is seen.
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(7));
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, Some(7));
         // The driver's splash is travelling to the warden.
         let info = horizon_client::sculk::Info {
             event: "minecraft:splash",
@@ -1314,17 +1314,17 @@ mod tests {
             owner_uuid: None,
         };
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(8));
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, Some(8));
         // From the host: the host is seen.
         let mut info = info;
         info.source_uuid = Some(host.uuid);
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, None);
         // The host's own splash names no UUID (only a guest's context
         // carries one): the host is still seen, not the nearer guest.
         info.source_uuid = None;
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, None);
         // A guest's landed arrow: the source is the projectile, the player
         // it names is the projectile's owner.
         let shot = horizon_client::sculk::Info {
@@ -1337,12 +1337,12 @@ mod tests {
             owner_uuid: Some(driver.uuid),
         };
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(shot);
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(8));
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, Some(8));
         // The host shot it: the host is seen.
         let mut shot = shot;
         shot.owner_uuid = Some(host.uuid);
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(shot);
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, None);
         // Saved and reloaded while travelling (`Info` from NBT): no live
         // source or owner survives, only the shooter's UUID, and it still
         // binds the warden to that guest, not the nearer bystander.
@@ -1351,7 +1351,7 @@ mod tests {
         loaded.owner = None;
         loaded.owner_uuid = Some(driver.uuid);
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(loaded);
-        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(8));
+        assert_eq!(player_for(&warden, Some(&host), &guests, None).0, Some(8));
     }
 
     /// The mob of the prepared resources' type `kind` (None without them).
