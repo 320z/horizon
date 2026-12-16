@@ -163,8 +163,8 @@ impl SpawnLevel for Level {
     fn biome_tag(&self, _tag: &str, _x: i32, _y: i32, _z: i32) -> bool {
         false
     }
-    fn sky_light(&self, x: i32, y: i32, _z: i32) -> i32 {
-        if y >= self.surface(x, _z) { 15 } else { 3 }
+    fn sky_light(&self, x: i32, y: i32, z: i32) -> i32 {
+        if y >= self.surface(x, z) { 15 } else { 3 }
     }
     fn block_light(&self, _x: i32, _y: i32, _z: i32) -> i32 {
         0
@@ -220,11 +220,7 @@ fn validation(iters: u32) -> (u64, u64, u64) {
         experience: Default::default(),
     };
     let data = MobData::fallback(&facts);
-    let level = Level {
-        facts,
-        data,
-        reads: Cell::new(0),
-    };
+    let level = Level { facts, data, reads: Cell::new(0) };
     let kinds: [(&str, Species); 12] = [
         ("minecraft:zombie", Species::Zombie),
         ("minecraft:pig", Species::Pig),
@@ -265,7 +261,7 @@ fn validation(iters: u32) -> (u64, u64, u64) {
         if ok {
             rules_passed[k] += 1;
         }
-        *checksum = checksum.wrapping_add(ok as u64);
+        *checksum = checksum.wrapping_add(u64::from(ok));
         *checksum = checksum.wrapping_mul(1_000_003).wrapping_add(u64::from(ok));
     };
     let start = Instant::now();
@@ -367,12 +363,7 @@ fn surface(chunks: u32) -> u64 {
             section.blocks = Section::from_blocks(&values);
             sections.push(section);
         }
-        built.push(Chunk::from_sections(
-            c as i32,
-            (c as i32) * 3,
-            layout,
-            &mut sections,
-        ));
+        built.push(Chunk::from_sections(c as i32, (c as i32) * 3, layout, &mut sections));
     }
     let mut checksum: u64 = 0;
     let start = Instant::now();
