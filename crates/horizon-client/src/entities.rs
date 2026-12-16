@@ -1415,6 +1415,7 @@ impl ExperienceOrb {
                     moved: Vec3::ZERO,
                     in_water: false,
                     reset_fall: false,
+                    clear_freeze: false,
                 },
             );
         }
