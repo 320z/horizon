@@ -380,7 +380,9 @@ impl Game<'_> {
             // returns empty; 0 loads an intangible count-1 copy and uses no
             // ammo; any other amount goes through `split(amount)` — the
             // loaded stack carries the amount, and a negative split's copy
-            // is discarded while its `shrink(amount)` grows the stack.
+            // is discarded while its `shrink(amount)` grows the stack —
+            // except i32::MIN, whose wrapping negation in vanilla
+            // `grow(-amount)` stays i32::MIN and empties the stack instead.
             let ammo_use = if self.creative {
                 0
             } else {
@@ -397,7 +399,14 @@ impl Game<'_> {
                             *cell = None;
                         }
                     } else if ammo_use < 0 {
-                        s.count = s.count.saturating_add(ammo_use.unsigned_abs());
+                        s.count = if ammo_use == i32::MIN {
+                            0
+                        } else {
+                            s.count.saturating_add(ammo_use.unsigned_abs())
+                        };
+                        if s.count == 0 {
+                            *cell = None;
+                        }
                     }
                 }
             }

@@ -157,7 +157,14 @@ impl Game<'_> {
                     self.swing_arm();
                     return Ok(true);
                 }
-                block_answer = self.use_redstone_ore(hit.pos, held.as_ref())?;
+                block_answer = self.use_redstone_ore(
+                    hit.pos,
+                    hit.face,
+                    hit.point,
+                    hit.inside,
+                    self.keys.held(Mapping::Sneak),
+                    held.as_ref(),
+                )?;
                 match self.use_respawn_anchor(hit.pos, held.as_ref())? {
                     respawn_anchor::AnchorUse::Charged => {
                         self.swing_arm();
@@ -1061,7 +1068,9 @@ impl Game<'_> {
         // drawn projectile, and nothing for the rest: a positive amount
         // shrinks the stack by it and an amount over the stack split
         // nothing, a 0 (creative, Infinity) split nothing either, and a
-        // negative amount's split grew the stack by |amount|.
+        // negative amount's split grew the stack by |amount| — except
+        // i32::MIN, whose wrapping negation in vanilla `grow(-amount)`
+        // stays i32::MIN and empties the stack instead.
         if !self.creative && let Some(i) = arrow_slot {
             let cell = self.stack_in_mut(i);
             if let Some(s) = cell.as_mut() {
@@ -1071,7 +1080,14 @@ impl Game<'_> {
                         *cell = None;
                     }
                 } else if ammo_use < 0 {
-                    s.count = s.count.saturating_add(ammo_use.unsigned_abs());
+                    s.count = if ammo_use == i32::MIN {
+                        0
+                    } else {
+                        s.count.saturating_add(ammo_use.unsigned_abs())
+                    };
+                    if s.count == 0 {
+                        *cell = None;
+                    }
                 }
             }
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare persistent enchantment levels, display names and the trident_sound pick with vanilla 26.3."""
+"""Compare persistent enchantment levels, display names, the trident_sound pick and `EnchantmentHelper.hasTag` with vanilla 26.3."""
 import json
 import os
 from pathlib import Path
@@ -111,7 +111,9 @@ def main():
                                          'Enchantment.getFullname including untranslated high levels, and '
                                           'EnchantmentHelper.pickHighestLevel for minecraft:trident_sound '
                                           '(empty without a provider, the level-indexed entry otherwise, '
-                                          'clamped past the provider list end).'})
+                                          'clamped past the provider list end), and '
+                                          'EnchantmentHelper.hasTag for #prevents_bee_spawns_when_mining '
+                                          '(the enchantments component only, never stored_enchantments).'})
     print(f'Enchantment component parity passed: {report_path}')
 
 

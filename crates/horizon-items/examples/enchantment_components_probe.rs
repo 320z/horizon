@@ -41,11 +41,12 @@ fn main() -> horizon_items::Result<()> {
             .unwrap_or("-");
         writeln!(
             out,
-            "{label}\t{}\t{}\t{}\t{}",
+            "{label}\t{}\t{}\t{}\t{}\t{}",
             stack.damage,
             describe(&enchantments, stack.enchantments()),
             describe(&enchantments, stack.stored_enchantments()),
             trident_sound,
+            enchantments.has_tag(&stack, "minecraft:prevents_bee_spawns_when_mining"),
         )?;
     }
     Ok(())
