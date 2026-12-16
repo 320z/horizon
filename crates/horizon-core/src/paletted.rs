@@ -1244,7 +1244,8 @@ impl PalettedContainer {
         let mut seen: Option<SeenTable> = None;
         let mut padding_clean = true;
         let mut remaining = entries;
-        for &word in &self.words {
+        let all = self.words_cow();
+        for &word in &*all {
             let count = remaining.min(in_per);
             let mut w = word;
             for _ in 0..count {
@@ -1309,7 +1310,7 @@ impl PalettedContainer {
         if bits == self.bits
             && padding_clean
             && palette.len() == list.len()
-            && self.words.len() == storage_len(self.bits, entries)
+            && all.len() == storage_len(self.bits, entries)
             && remap
                 .iter()
                 .enumerate()
@@ -1318,7 +1319,7 @@ impl PalettedContainer {
             return Packed {
                 palette,
                 bits,
-                data: Some(self.words.clone()),
+                data: Some(all.to_vec()),
             };
         }
         let out_bits = usize::from(bits);
@@ -1338,7 +1339,7 @@ impl PalettedContainer {
                     src_shift = 0;
                     src_left = in_per;
                 }
-                let id = ((self.words[src_word] >> src_shift) & in_mask) as usize;
+                let id = ((all[src_word] >> src_shift) & in_mask) as usize;
                 src_shift += in_bits as u32;
                 src_left -= 1;
                 word |= u64::from(remap[id]) << shift;
@@ -1442,7 +1443,8 @@ impl PalettedContainer {
     }
 
     fn words_as_i64(&self) -> Vec<i64> {
-        self.words.iter().map(|&word| word as i64).collect()
+        let words = self.words_cow();
+        words.iter().map(|&word| word as i64).collect()
     }
 
     /// Whether `palette` and `words` are exactly what [`Self::pack`] writes: a

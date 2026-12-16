@@ -33,9 +33,11 @@ pub const WAKE_TICKS: u64 = 20;
 
 type Key = (i32, i32);
 
-/// The value of `arc` to change in place where no other `Arc` holds it. `Weak`s may: they are
-/// let go (`Arc::make_mut` moves the value, it does not copy it) and see a value they no longer
-/// point at, which is how the caches that hold them notice a section to read again.
+/// The value of `arc` to change in place where no other `Arc` holds it. `Weak`s may: they keep
+/// pointing at the same allocation, whose values a storage change does not alter. A section is
+/// not changed this way: [`TerrainTiers::pack`] and [`TerrainTiers::unpack`] replace its `Arc`
+/// with a fresh one, which is how the caches that remember a section by a `Weak` notice to read
+/// it again.
 fn sole<T: Clone>(arc: &mut Arc<T>) -> Option<&mut T> {
     (Arc::strong_count(arc) == 1).then(|| Arc::make_mut(arc))
 }
@@ -150,14 +152,17 @@ impl TerrainTiers {
                 if section.blocks.bits() == 0 || section.blocks.is_compressed() {
                     continue;
                 }
-                match sole(section) {
-                    Some(section) => {
-                        if section.blocks.compress_words() {
-                            stats.sections_packed += 1;
-                            any = true;
-                        }
-                    }
-                    None => stats.held += 1,
+                if Arc::strong_count(section) != 1 {
+                    stats.held += 1;
+                    continue;
+                }
+                // A fresh `Arc` for the packed form: a cache holding the section by a `Weak`
+                // sees it go and reads the section again, instead of keeping the old address.
+                let mut packed = (**section).clone();
+                if packed.blocks.compress_words() {
+                    *section = Arc::new(packed);
+                    stats.sections_packed += 1;
+                    any = true;
                 }
             }
             if any {
@@ -178,17 +183,15 @@ impl TerrainTiers {
                 if !section.blocks.is_compressed() {
                     continue;
                 }
-                match sole(section) {
-                    Some(section) => {
-                        section.blocks.decompress_words();
-                        stats.sections_unpacked += 1;
-                    }
+                if Arc::strong_count(section) != 1 {
                     // A clone still reads it packed; the next look tries again.
-                    None => {
-                        stats.held += 1;
-                        return;
-                    }
+                    stats.held += 1;
+                    return;
                 }
+                let mut unpacked = (**section).clone();
+                unpacked.blocks.decompress_words();
+                *section = Arc::new(unpacked);
+                stats.sections_unpacked += 1;
             }
             stats.columns_unpacked += 1;
             packed.remove(&key);
