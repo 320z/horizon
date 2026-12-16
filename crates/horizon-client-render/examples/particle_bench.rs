@@ -7,8 +7,9 @@
 //! gravity, friction/drag and lifetime expiry all exercised) and ticks it for
 //! a fixed number of ticks. Phases are timed separately (spawn vs engine
 //! tick); the final live state is FNV-1a hashed over every particle's fields
-//! and compared across repeats: a mismatch exits non-zero, so the printed
-//! hash is an oracle comparing two builds bit-for-bit.
+//! (with synthetic sprite sets, so sprite-from-age runs) and the per-type
+//! made counts, and compared across repeats: a mismatch exits non-zero, so
+//! the printed hash is an oracle comparing two builds bit-for-bit.
 //!
 //! Run with:
 //! `cargo run --profile fast -p horizon-client-render --example particle_bench`
@@ -17,7 +18,7 @@
 use horizon_client_render::{
     blocks::BlockFacts,
     particles::{ParticleEngine, ParticleLevel, ParticleOptions, ParticleType},
-    resource_source::ResourceSource,
+    resource_source::{Resource, ResourceSource},
     world::World,
 };
 use horizon_core::nbt::Tag;
@@ -201,9 +202,29 @@ struct Run {
     spawned: u64,
 }
 
+/// A synthetic resource source with an eight-frame sprite set for every
+/// particle type, so animated particles carry a set in this bench (an empty
+/// source leaves `Particle.set` unset, `sprite_from_age` never runs and every
+/// such particle snapshots as sprite "-") and the hashed sprite varies with
+/// the frame index `sprite_from_age` picks. No real assets are needed.
+fn synthetic_sprite_source() -> ResourceSource {
+    let mut files = std::collections::BTreeMap::new();
+    for ty in ParticleType::ALL {
+        let textures = (0..8)
+            .map(|i| format!("\"minecraft:{}_frame{i}\"", ty.name()))
+            .collect::<Vec<_>>()
+            .join(",");
+        files.insert(
+            format!("assets/minecraft/particles/{}.json", ty.name()),
+            Resource::bytes(format!("{{\"textures\":[{textures}]}}").into_bytes()),
+        );
+    }
+    ResourceSource::indexed(files)
+}
+
 fn run_once(level: &ParticleLevel, emitters: &[Emitter], ticks: u32) -> Run {
     let mut engine = ParticleEngine::new(
-        &ResourceSource::indexed(Default::default()),
+        &synthetic_sprite_source(),
         &HashMap::new(),
         &HashSet::new(),
     );
@@ -281,7 +302,15 @@ fn run_once(level: &ParticleLevel, emitters: &[Emitter], ticks: u32) -> Run {
             None => feed(&[0]),
         }
     }
-    let made_total: u64 = engine.made().values().sum();
+    // Feed the per-type made counts (in `made()` name order) too: their sum
+    // alone is permutation-invariant, so a name/count mis-pairing in the
+    // per-type storage would otherwise hash identically to the correct run.
+    let made = engine.made();
+    for (name, count) in &made {
+        feed(name.as_bytes());
+        feed(&(*count).to_le_bytes());
+    }
+    let made_total: u64 = made.values().sum();
     Run {
         spawn,
         tick,
