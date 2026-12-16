@@ -108,10 +108,10 @@ pub(super) fn player_for(
 /// player who shot the projectile (`owner`) — by the UUID its info saved
 /// when the event was posted, or the window player when it saved none (a
 /// guest's context always carries its UUID, the window player's never
-/// does). A loaded vibration's info has no live source, so a `None` source
-/// with a UUID counts too (a mob's UUID names no player view and falls
-/// through). `None` when no vibration is travelling or waiting, or it names
-/// no player.
+/// does). A loaded vibration's info has no live source or owner, so a
+/// `None` source or owner with a UUID counts too (a mob's UUID names no
+/// player view and falls through). `None` when no vibration is travelling
+/// or waiting, or it names no player.
 fn vibration_player(m: &Mob) -> Option<VibrationPlayer> {
     let data = match (&m.extra.warden, &m.extra.allay) {
         (Some(w), _) => Some(&w.vibration),
@@ -125,7 +125,7 @@ fn vibration_player(m: &Mob) -> Option<VibrationPlayer> {
         {
             return Some(VibrationPlayer::Named(uuid));
         }
-        if info.owner == Some(Who::Player)
+        if (info.owner == Some(Who::Player) || info.owner.is_none())
             && let Some(uuid) = info.owner_uuid
         {
             return Some(VibrationPlayer::Named(uuid));
@@ -1075,6 +1075,33 @@ mod tests {
         info.source_uuid = None;
         warden.extra.warden.as_mut().unwrap().vibration.current = Some(info);
         assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
+        // A guest's landed arrow: the source is the projectile, the player
+        // it names is the projectile's owner.
+        let shot = horizon_client::sculk::Info {
+            event: "minecraft:projectile_land",
+            distance: 4.0,
+            pos: [20.0, 64.0, 0.0],
+            source: Some(Who::Mob(42).into()),
+            owner: Some(Who::Player),
+            source_uuid: None,
+            owner_uuid: Some(driver.uuid),
+        };
+        warden.extra.warden.as_mut().unwrap().vibration.current = Some(shot);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(8));
+        // The host shot it: the host is seen.
+        let mut shot = shot;
+        shot.owner_uuid = Some(host.uuid);
+        warden.extra.warden.as_mut().unwrap().vibration.current = Some(shot);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), None);
+        // Saved and reloaded while travelling (`Info` from NBT): no live
+        // source or owner survives, only the shooter's UUID, and it still
+        // binds the warden to that guest, not the nearer bystander.
+        let mut loaded = shot;
+        loaded.source = None;
+        loaded.owner = None;
+        loaded.owner_uuid = Some(driver.uuid);
+        warden.extra.warden.as_mut().unwrap().vibration.current = Some(loaded);
+        assert_eq!(player_for(&warden, Some(&host), &guests, None), Some(8));
     }
 
     /// The mob of the prepared resources' type `kind` (None without them).

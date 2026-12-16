@@ -1526,6 +1526,43 @@ mod digging_tests {
                     anger_seen_by([1, 2, 3, 4]) > 0,
                     "the heard guest seen: anger"
                 );
+                // The same rule for a landed projectile: the warden's anger
+                // is for the shooter the info names by UUID (`owner_uuid`),
+                // so a different player seen this tick takes none of it.
+                let projectile_anger_seen_by = |seen_uuid: [i32; 4]| {
+                    let mut m = Mob::new(
+                        1,
+                        std::sync::Arc::new(types.types["minecraft:warden"].clone()),
+                        Vec3::new(0.5, 64.0, 0.5),
+                        0.0,
+                    );
+                    register(&mut m);
+                    let mut seen = crate::mobs::world::test_player(Vec3::new(2.5, 64.0, 0.5));
+                    seen.uuid = seen_uuid;
+                    let mut w = w.clone();
+                    w.player = Some(seen);
+                    let info = Info {
+                        event: "minecraft:projectile_land",
+                        distance: 2.0,
+                        pos: [2.5, 64.0, 0.5],
+                        source: Some(Who::Mob(42).into()),
+                        owner: Some(Who::Player),
+                        source_uuid: None,
+                        owner_uuid: Some([1, 2, 3, 4]),
+                    };
+                    let mut events = Vec::new();
+                    receive_vibration(&mut m, &w, info, &mut events);
+                    m.extra.warden.as_ref().unwrap().anger.anger_of(Who::Player)
+                };
+                assert_eq!(
+                    projectile_anger_seen_by([5, 6, 7, 8]),
+                    0,
+                    "guest V seen, guest U's arrow landed: no anger"
+                );
+                assert!(
+                    projectile_anger_seen_by([1, 2, 3, 4]) > 0,
+                    "guest U seen, guest U's arrow landed: anger"
+                );
             }),
             "the prepared resources the test world needs are present"
         );
