@@ -262,6 +262,37 @@ fn a_loaded_text_display_resolves_its_saved_text_once() {
         .get("text")
         .expect("the saved text");
     assert_eq!(plain(merged_text), "5");
+    // A stray `separator` beside `text` contents is no field of the decoded
+    // component: it never resolves, so its multi-match score (two pigs now)
+    // cannot fail the load.
+    let known = known_ids(&game);
+    for line in [
+        "summon minecraft:pig 8.5 200.0 0.5 {NoAI:1b}",
+        r#"summon minecraft:text_display 8.5 200.0 0.5 {text:'{"text":"hi","separator":{"score":{"name":"@e[type=minecraft:pig]","objective":"pts"}}}'}"#,
+    ] {
+        assert!(game.run_command(line), "{line}");
+    }
+    let stray = kept_text(&game, newest_display(&game, &known));
+    assert_eq!(
+        horizon_client::scoreboard::comp_text(&stray).plain(),
+        "hi",
+        "{stray}"
+    );
+    // An interpreted NBT element that does not decode as a component (the
+    // 42) is dropped, separator-less, like a failed parse element.
+    let known = known_ids(&game);
+    for line in [
+        r#"data merge storage test:displaytest {answerlist:[42,{text:\"x\"}]}"#,
+        r#"summon minecraft:text_display 9.5 200.0 0.5 {text:'{"nbt":"answerlist[]","storage":"test:displaytest","interpret":true}'}"#,
+    ] {
+        assert!(game.run_command(line), "{line}");
+    }
+    let dropped = kept_text(&game, newest_display(&game, &known));
+    assert_eq!(
+        horizon_client::scoreboard::comp_text(&dropped).plain(),
+        "x",
+        "{dropped}"
+    );
 }
 
 #[test]

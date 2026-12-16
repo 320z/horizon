@@ -105,6 +105,19 @@ fn wrap_component(v: serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// Whether a JSON value decodes as a component at all (`ComponentSerialization`):
+/// a string, an object, or an array of components. An interpreted NBT element
+/// that does not (`NbtContents.resolve` drops a failed parse element) is
+/// dropped instead of becoming an empty piece.
+fn decodes_as_component(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(_) | Value::Object(_) => true,
+        Value::Array(items) => items.iter().all(decodes_as_component),
+        _ => false,
+    }
+}
+
 /// `MutableComponent.append`: one more sibling under the root contents.
 fn append_sibling(root: &mut serde_json::Value, sibling: serde_json::Value) {
     if let serde_json::Value::Object(fields) = root {
@@ -334,6 +347,11 @@ impl Game<'_> {
         for tag in self.nbt_tag_values(o) {
             let piece = if interpret {
                 let json = horizon_client::scoreboard::tag_to_json(&tag);
+                // An element that does not decode as a component fails its
+                // parse and is dropped, like a failed resolution below.
+                if !decodes_as_component(&json) {
+                    continue;
+                }
                 match self.resolve_display_json(json, target, depth + 1) {
                     // `NbtContents.resolve` catches a failed element's
                     // resolution and drops just that element.
@@ -409,18 +427,25 @@ impl Game<'_> {
         &mut self,
         raw: &str,
         separator: Option<serde_json::Value>,
-    ) -> serde_json::Value {
+        target: Option<Target>,
+        depth: usize,
+    ) -> Option<serde_json::Value> {
         use serde_json::Value;
         let names: Vec<Value> = self
             .selector_names(raw)
             .iter()
             .map(Text::component)
             .collect();
-        match names.len() {
+        // `SelectorContents.resolve` finds the entities, then resolves the
+        // separator, so a separator selector draws after the contents'.
+        let separator = match separator {
+            Some(separator) => self.resolve_display_json(separator, target, depth + 1)?.0,
+            None => default_separator().component(),
+        };
+        Some(match names.len() {
             0 => serde_json::json!({ "text": "" }),
             1 => names.into_iter().next().expect("one name"),
             _ => {
-                let separator = separator.unwrap_or_else(|| default_separator().component());
                 let mut extra = Vec::new();
                 for (index, name) in names.into_iter().enumerate() {
                     if index > 0 {
@@ -430,7 +455,7 @@ impl Game<'_> {
                 }
                 serde_json::json!({ "text": "", "extra": extra })
             }
-        }
+        })
     }
     /// `NbtContents.resolve` as a component tree: the pieces are reduced as
     /// vanilla reduces them (`acc.append(separator).append(piece)`), each
@@ -441,19 +466,25 @@ impl Game<'_> {
         o: &serde_json::Map<String, serde_json::Value>,
         target: Option<Target>,
         depth: usize,
-    ) -> serde_json::Value {
+    ) -> Option<serde_json::Value> {
         use serde_json::Value;
         let plain = o.get("plain").and_then(|v| v.as_bool()) == Some(true);
         let interpret = o.get("interpret").and_then(|v| v.as_bool()) == Some(true);
-        // `DEFAULT_NO_STYLE_SEPARATOR`: ", " with no style.
-        let separator = o
-            .get("separator")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({ "text": ", " }));
+        // `DEFAULT_NO_STYLE_SEPARATOR`: ", " with no style. The separator is
+        // part of the contents, resolved here as `NbtContents.resolve` does.
+        let separator = match o.get("separator").cloned() {
+            Some(separator) => self.resolve_display_json(separator, target, depth + 1)?.0,
+            None => serde_json::json!({ "text": ", " }),
+        };
         let mut result: Option<Value> = None;
         for tag in self.nbt_tag_values(o) {
             let piece = if interpret {
                 let json = horizon_client::scoreboard::tag_to_json(&tag);
+                // An element that does not decode as a component fails its
+                // parse and is dropped, like a failed resolution below.
+                if !decodes_as_component(&json) {
+                    continue;
+                }
                 match self.resolve_display_json(json, target, depth + 1) {
                     // `NbtContents.resolve` catches a failed element's
                     // resolution and drops just that element.
@@ -503,7 +534,7 @@ impl Game<'_> {
                 }
             }
         }
-        result.unwrap_or_else(|| serde_json::json!({ "text": "" }))
+        Some(result.unwrap_or_else(|| serde_json::json!({ "text": "" })))
     }
     /// `TextDisplay.readAdditionalSaveData` on a server level: the saved text
     /// resolves once, here at load, against the display itself as the
@@ -560,8 +591,9 @@ impl Game<'_> {
             );
         }
     }
-    /// `ComponentUtils.resolve` for one saved component tree, children
-    /// first: a `score`, `selector` or `nbt` object's contents become the
+    /// `ComponentUtils.resolve` for one saved component tree, contents
+    /// first, then siblings, then the style's hover: a `score`, `selector`
+    /// or `nbt` object's contents become the
     /// resolved text under the object's own style, as vanilla builds the
     /// replacement component. Returns the rewritten tree and whether
     /// anything in it resolved, or `None` when a contents resolution fails
@@ -593,24 +625,101 @@ impl Game<'_> {
                 Some((Value::Array(out), changed))
             }
             Value::Object(mut o) => {
-                let mut changed = false;
-                for key in ["extra", "with"] {
-                    if let Some(Value::Array(list)) = o.remove(key) {
-                        let mut out = Vec::with_capacity(list.len());
-                        for x in list {
-                            let (x, c) = self.resolve_display_json(x, target, depth + 1)?;
-                            changed |= c;
-                            out.push(x);
+                // `ComponentUtils.resolve` resolves the contents first, then
+                // the siblings, then the style's hover. Which contents the
+                // codec picks comes first of all (the same order as
+                // `resolve_component_contents`): a `type` pins it to the typed
+                // codec alone, otherwise the fuzzy codecs win in bootstrap
+                // order, so a stray `separator` or `with` beside contents
+                // that has no such field is ignored, never resolved.
+                let typed = o.get("type").and_then(Value::as_str).map(str::to_owned);
+                let kind: &str = match typed.as_deref() {
+                    Some("score") => "score",
+                    Some("selector") => "selector",
+                    Some("nbt") => "nbt",
+                    Some("translatable") => "translatable",
+                    Some(_) => "other",
+                    None => {
+                        let string_field = |k: &str| o.get(k).is_some_and(Value::is_string);
+                        if string_field("text") || string_field("keybind") {
+                            "other"
+                        } else if string_field("translate") {
+                            "translatable"
+                        } else if o.contains_key("score") {
+                            "score"
+                        } else if o.contains_key("selector") {
+                            "selector"
+                        } else if o.contains_key("nbt") {
+                            "nbt"
+                        } else {
+                            "other"
                         }
-                        o.insert(key.into(), Value::Array(out));
                     }
+                };
+                let mut changed = false;
+                // The contents: a dynamic part replaces the contents, a
+                // translatable's `with` (its only field a component can nest
+                // in) resolves in place, and a selector's or nbt's
+                // `separator` resolves inside its own contents resolution.
+                let (resolved, drop): (Option<Value>, &[&str]) = match kind {
+                    "score" => {
+                        // `ScoreContents.resolve` throws when the name
+                        // selector matches several entities; vanilla has no
+                        // catch inside `ComponentUtils.resolve`, so the
+                        // failure unwinds to the caller.
+                        let text = self.resolve_score_component(&o, target).ok()?;
+                        (Some(text.component()), &["score"])
+                    }
+                    "selector" => {
+                        let raw = o
+                            .get("selector")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        (
+                            Some(
+                                self.resolve_selector_json(
+                                    &raw,
+                                    o.get("separator").cloned(),
+                                    target,
+                                    depth,
+                                )?,
+                            ),
+                            &["selector", "separator"],
+                        )
+                    }
+                    "nbt" => (
+                        Some(self.resolve_nbt_json(&o, target, depth)?),
+                        &[
+                            "nbt", "entity", "block", "storage", "interpret", "plain",
+                            "separator",
+                        ],
+                    ),
+                    "translatable" => {
+                        if let Some(Value::Array(list)) = o.remove("with") {
+                            let mut out = Vec::with_capacity(list.len());
+                            for x in list {
+                                let (x, c) = self.resolve_display_json(x, target, depth + 1)?;
+                                changed |= c;
+                                out.push(x);
+                            }
+                            o.insert("with".into(), Value::Array(out));
+                        }
+                        (None, &[])
+                    }
+                    _ => (None, &[]),
+                };
+                // The siblings next.
+                if let Some(Value::Array(list)) = o.remove("extra") {
+                    let mut out = Vec::with_capacity(list.len());
+                    for x in list {
+                        let (x, c) = self.resolve_display_json(x, target, depth + 1)?;
+                        changed |= c;
+                        out.push(x);
+                    }
+                    o.insert("extra".into(), Value::Array(out));
                 }
-                if let Some(separator) = o.remove("separator") {
-                    let (separator, c) =
-                        self.resolve_display_json(separator, target, depth + 1)?;
-                    changed |= c;
-                    o.insert("separator".into(), separator);
-                }
+                // Then the style's hover text.
                 if let Some(Value::Object(hover)) = o.get_mut("hover_event")
                     && hover.get("action").and_then(Value::as_str) == Some("show_text")
                 {
@@ -622,53 +731,6 @@ impl Game<'_> {
                         }
                     }
                 }
-                // The same codec order as `resolve_component_contents`: a
-                // `text`, `translate` or `keybind` beside a dynamic part is
-                // the contents, and a `type` pins the contents to the typed
-                // codec alone.
-                let typed = o.get("type").and_then(Value::as_str).map(str::to_owned);
-                if typed.is_none()
-                    && ["text", "translate", "keybind"]
-                        .iter()
-                        .any(|k| o.get(*k).is_some_and(Value::is_string))
-                {
-                    return Some((Value::Object(o), changed));
-                }
-                let (resolved, drop): (Option<Value>, &[&str]) =
-                    if (typed.as_deref() == Some("score") || typed.is_none())
-                        && o.contains_key("score")
-                    {
-                        // `ScoreContents.resolve` throws when the name
-                        // selector matches several entities; vanilla has no
-                        // catch inside `ComponentUtils.resolve`, so the
-                        // failure unwinds to the caller.
-                        let text = self.resolve_score_component(&o, target).ok()?;
-                        (Some(text.component()), &["score"])
-                    } else if (typed.as_deref() == Some("selector") || typed.is_none())
-                        && o.contains_key("selector")
-                    {
-                        let raw = o
-                            .get("selector")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
-                        (
-                            Some(self.resolve_selector_json(&raw, o.get("separator").cloned())),
-                            &["selector", "separator"],
-                        )
-                    } else if (typed.as_deref() == Some("nbt") || typed.is_none())
-                        && o.contains_key("nbt")
-                    {
-                        (
-                            Some(self.resolve_nbt_json(&o, target, depth)),
-                            &[
-                                "nbt", "entity", "block", "storage", "interpret", "plain",
-                                "separator",
-                            ],
-                        )
-                    } else {
-                        (None, &[])
-                    };
                 match resolved {
                     None => Some((Value::Object(o), changed)),
                     Some(mut base) => {
