@@ -140,7 +140,7 @@ gpui = { package = "gpui-fast", version = "0.1.13", features = ["test-support"] 
 # 0.1.49 build counts bits without POPCNT under MSVC, and `horizon-threads`' heap-owner
 # report uses the vendored `mi_thread_id` export.
 [patch.crates-io]
-libmimalloc-sys = { path = "../third_party/libmimalloc-sys" }
+libmimalloc-sys = { path = "../crates/libmimalloc-sys" }
 
 [profile.release]
 strip = true
