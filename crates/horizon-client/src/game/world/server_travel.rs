@@ -2223,11 +2223,11 @@ impl Game<'_> {
                 if dim_changed {
                     host.hub.close_container(t.conn);
                     let prev = self.dim;
-                    if prev != t.dim {
-                        if let Err(e) = self.enter_level(t.dim) {
-                            log::error!("could not open {}: {e}", t.dim.id());
-                            continue;
-                        }
+                    if prev != t.dim
+                        && let Err(e) = self.enter_level(t.dim)
+                    {
+                        log::error!("could not open {}: {e}", t.dim.id());
+                        continue;
                     }
                     self.tell_mods_changed_dimension(t.conn, Some(old_dim), t.dim);
                     if prev != t.dim {
