@@ -739,6 +739,12 @@ impl Game<'_> {
             for event in captured {
                 log("INFO", &event.kind.format_line());
             }
+            if pending_regions {
+                log(
+                    "INFO",
+                    "[vop] (pending in worker region; run 'vop log' to read output)",
+                );
+            }
         }
     }
 
