@@ -88,7 +88,7 @@ fn a_noai_or_ridden_holder_contributes_its_known_movement() {
                 crate::mobs::player_selection::TickPlayer {
                     entity_id: 11,
                     connection: Some(1),
-                    view: rider.clone(),
+                    view: rider,
                 },
             ],
             Some(10),
