@@ -161,15 +161,13 @@ impl Game<'_> {
             let changed_to_hoglin = {
                 let m = self.mobs.iter().find(|m| m.id == mob);
                 m.is_some_and(|m| {
-                    m.ai.target.is_some()
-                        && m.ai.target != previous_angry
-                        && matches!(m.ai.target, Some(Who::Mob(id)) if self
-                            .mobs
-                            .iter()
-                            .any(|t| t.id == id
+                    m.ai.target != previous_angry
+                        && matches!(m.ai.target, Some(Who::Mob(id)) if self.mobs.iter().any(|t| {
+                            t.id == id
                                 && t.species() == Species::Hoglin
                                 && !t.is_baby()
-                                && !t.extra.cannot_be_hunted))
+                                && !t.extra.cannot_be_hunted
+                        }))
                 })
             };
             let recipient_ok = self.mobs.iter().find(|m| m.id == mob).is_some_and(|m| {

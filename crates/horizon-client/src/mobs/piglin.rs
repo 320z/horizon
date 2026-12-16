@@ -1219,7 +1219,7 @@ fn same_type(w: &MobWorld, a: Who, b: Who) -> bool {
 fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, events: &mut Vec<MobEvent>) {
     let hoglin = species_of(w, by) == Some(Species::Hoglin);
     let huntable = matches!(by, Who::Mob(id) if w.seen(id).is_some_and(|s| s.huntable));
-    let Some(by_pos) = w.target_info(by).filter(|t| t.alive).map(|t| t.position) else {
+    let Some(by_pos) = w.target_info(by).filter_map(|t| t.alive.then_some(t.position)) else {
         return;
     };
     for &mob in &m.extra.piglin.nearby_adults {
@@ -3824,7 +3824,7 @@ mod hurt_broadcast_tests {
                              at: Vec3,
                              angry_at: Option<Who>,
                              anger: i32|
-             -> crate::mobs::Seen {
+                             -> crate::mobs::Seen {
                 let mut m = mob(id, species, at);
                 m.ai.target = angry_at;
                 m.extra.piglin.angry_at = angry_at;
