@@ -56,6 +56,13 @@ class FirstDifferenceTests(unittest.TestCase):
         found = repeatability.first_difference([row(1), row(1)], [row(1)])
         self.assertEqual((found[0], found[1], found[2:]), ("tick 1", "#rows", (2, 1)))
 
+    def test_tick_order_is_chronological_across_dimensions(self):
+        def dump(overworld, nether):
+            return [{"tick": 10, "dimension": "minecraft:nether", "v": nether},
+                    {"tick": 1, "dimension": "minecraft:overworld", "v": overworld}]
+        found = repeatability.first_difference(dump(1, 1), dump(2, 2))
+        self.assertEqual(found[0], "tick 1 (minecraft:overworld)")
+
     def test_text_compares_by_line(self):
         found = repeatability.first_difference("one\ntwo\nthree", "one\n2\nthree")
         self.assertEqual(found, ("line 2", "<line>", "two", "2"))
@@ -95,6 +102,18 @@ class ArtifactFileTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("tick 2", out.getvalue())
 
+    def test_plain_text_starting_with_a_bracket_compares_as_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / "a.log"
+            right = Path(tmp) / "b.log"
+            left.write_text("[12:00:00] started\nline two\n")
+            right.write_text("[12:00:00] started\nline two\n")
+            self.assertEqual(repeatability.compare_artifacts(left, right), (True, None))
+            right.write_text("[12:00:00] started\nline 2\n")
+            identical, found = repeatability.compare_artifacts(left, right)
+            self.assertFalse(identical)
+            self.assertEqual(found, ("line 2", "<line>", "line two", "line 2"))
+
 
 class VanillaCommandTests(unittest.TestCase):
     def test_fewer_than_two_runs_is_an_error_not_a_vacuous_pass(self):
@@ -118,6 +137,33 @@ class VanillaCommandTests(unittest.TestCase):
         finally:
             repeatability.verify_artifacts = original
         self.assertIn("explicit-server.jar", command[command.index("-cp") + 1])
+
+    def test_scenario_failures_return_2_not_the_differ_status_1(self):
+        original_run, original_command = repeatability.run_chunk_promotion, repeatability._vanilla_command
+
+        def failing_run(*args, **kwargs):
+            raise AssertionError("server exited during startup")
+
+        def failing_command(args):
+            raise SystemExit("prepared vanilla jars unavailable")
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                repeatability.run_chunk_promotion = failing_run
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = repeatability.main(
+                        ["vanilla", "--server-jar", "server.jar", "--out", tmp])
+                self.assertEqual(code, 2)
+                self.assertIn("server exited during startup", err.getvalue())
+                repeatability._vanilla_command = failing_command
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = repeatability.main(["vanilla", "--out", tmp])
+                self.assertEqual(code, 2)
+                self.assertIn("prepared vanilla jars unavailable", err.getvalue())
+        finally:
+            repeatability.run_chunk_promotion, repeatability._vanilla_command = original_run, original_command
 
 
 class CheckCommandTests(unittest.TestCase):

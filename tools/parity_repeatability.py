@@ -34,6 +34,7 @@ no quarantine entry is reported as a new non-repeatable case to record.
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -112,8 +113,8 @@ def first_difference(left, right):
             dimension, tick = key
             # Ticks sort numerically where they are numbers; a dump mixing int and str ticks
             # must not raise comparing them (the keys are simply different ticks then).
-            return (str(dimension), 0, tick, "") if isinstance(tick, (int, float)) and not isinstance(tick, bool) \
-                else (str(dimension), 1, 0, str(tick))
+            return (0, tick, "", str(dimension)) if isinstance(tick, (int, float)) and not isinstance(tick, bool) \
+                else (1, 0, str(tick), str(dimension))
 
         def present(rows):
             return rows[0] if len(rows) == 1 else rows
@@ -163,9 +164,12 @@ def load_artifact(path):
         if value is not None:
             return value
         rows = []
-        for line in text.splitlines():
-            if line.strip():
-                rows.append(json.loads(line))
+        try:
+            for line in text.splitlines():
+                if line.strip():
+                    rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            return text
         if _is_tick_dump(rows):
             return rows
     return text
@@ -208,15 +212,15 @@ def _vanilla_command(args):
     if not args.server_jar:
         try:
             _lock, jars, libraries = verify_artifacts()
-            cp = ":".join(map(str, [jars["server"], *libraries]))
+            cp = os.pathsep.join(map(str, [jars["server"], *libraries]))
             return ["java", "-Xmx2g", "-cp", cp, "net.minecraft.server.Main", "nogui"]
         except Exception as error:
             raise SystemExit(f"prepared vanilla jars unavailable ({error}); prepare them "
                              f"(tools/lab.py prepare) or pass --server-jar") from error
-    classpath = [str(args.server_jar)]
+    classpath = [str(Path(args.server_jar).resolve())]
     if args.server_libraries:
-        classpath += [str(p) for p in sorted(Path(args.server_libraries).rglob("*.jar"))]
-    return ["java", "-Xmx2g", "-cp", ":".join(classpath), "net.minecraft.server.Main", "nogui"]
+        classpath += [str(p.resolve()) for p in sorted(Path(args.server_libraries).rglob("*.jar"))]
+    return ["java", "-Xmx2g", "-cp", os.pathsep.join(classpath), "net.minecraft.server.Main", "nogui"]
 
 
 def run_chunk_promotion(command, out, label, seed=12345, prepromoted=False, max_steps=200):
@@ -394,7 +398,7 @@ def main(argv=None):
                     print("  not quarantined: a new non-repeatable vanilla case to record "
                           "in tools/differences/ as a quarantine entry")
         return 0 if all(v["identical"] for v in verdicts) else 1
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, TypeError, AssertionError, SystemExit) as error:
         print(f"repeatability: {error}", file=sys.stderr)
         return 2
 
