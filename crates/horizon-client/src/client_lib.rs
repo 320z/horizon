@@ -48,7 +48,7 @@ pub use horizon_client_render::{
     jigsaw_block, json_folder, level_loading, light, lod, logging, mark_sprite, menu_blur,
     menu_style, mesher, minimap, mipmap, mod_browser, mod_chunk_tickets, mod_list, mod_pipelines,
     model_library, models, mods_screen, monitor, multiline_edit, native_emissive, options_file,
-    options_fixes, options_ui, overlay, pack_browser, pack_formats, pack_hooks, pack_palette,
+    options_fixes, options_ui, overlay, pack_browser, pack_hooks, pack_palette,
     pack_screen, packs, pad_cursor, pad_glyph, par, particles, poi_sections,
     polytone_creative_tabs, polytone_post, post_chain, potent_sulfur, preedit, providers, pvp,
     pvp_hud, random_source, report, resource_source, screen_draw, screen_effects, sculk,
