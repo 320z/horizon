@@ -2578,19 +2578,12 @@ impl Game<'_> {
         // `max-world-size` limits every level's border (`MinecraftServer.createLevels`): set before
         // the world's levels read their borders.
         self.levels.set_absolute_max_size(props.max_world_size);
-        let feature_seed_salt =
-            match parse_feature_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY)) {
-                Ok(salt) => salt,
-                Err(why) => {
-                    log(
-                        "WARN",
-                        &format!(
-                            "Ignoring {FEATURE_SEED_SALT_PROPERTY} ({why}); using vanilla feature seeding"
-                        ),
-                    );
-                    0
-                }
-            };
+        let feature_seed_salt = parse_feature_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY))
+            .map_err(|why| {
+                format!(
+                    "{FEATURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
+                )
+            })?;
         self.levels.set_feature_seed_salt(feature_seed_salt);
         if feature_seed_salt != 0 {
             log(

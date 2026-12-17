@@ -2405,7 +2405,11 @@ where
             self.router.get(RouterField::Erosion).as_ref(),
         );
         let mut context = SamplerContext::cached();
-        decoration.origins(self.seed, chunk, |position| {
+        let feature_seed = self.seed
+            ^ self
+                .feature_seed_salt
+                .load(std::sync::atomic::Ordering::Relaxed);
+        decoration.origins(feature_seed, chunk, |position| {
             let quart = [position[0] >> 2, position[1] >> 2, position[2] >> 2];
             resolver.sample(&mut context, quart).ok() == Some("minecraft:small_end_islands")
         })
