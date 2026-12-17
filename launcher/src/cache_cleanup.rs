@@ -463,20 +463,11 @@ fn delete_unit(
     let real_data = data.canonicalize()?;
     // The configured root may have an aliased ancestor (macOS /var or /tmp).
     // Resolve only that root, leaving the managed suffix for remove_unit's no-follow walk.
-    // A per-instance cache sits in the game home, outside the data folder in the
-    // sibling layout, so that root takes the same rebasing.
-    let game_home = crate::backend::game_home();
-    let real_game_home = game_home.canonicalize().ok();
-    let rebased = path
-        .strip_prefix(&data)
-        .ok()
-        .filter(|_| data != real_data)
-        .map(|relative| real_data.join(relative))
-        .or_else(|| {
-            let relative = path.strip_prefix(&game_home).ok()?;
-            let real = real_game_home.as_ref()?;
-            (real != &game_home).then(|| real.join(relative))
-        });
+    let rebased = rebase_managed_root(path, &data, &real_data).or_else(|| {
+        let game_home = crate::backend::game_home();
+        let real_game_home = game_home.canonicalize().ok()?;
+        rebase_managed_root(path, &game_home, &real_game_home)
+    });
     let path = rebased.as_deref().unwrap_or(path);
     let registry = Registry::with_release(&real_data, Release::Close)
         .map_err(|error| Error::from(error).on(&data))?;
@@ -489,6 +480,13 @@ fn delete_unit(
         }
         Ok(())
     })
+}
+
+fn rebase_managed_root(path: &Path, root: &Path, real_root: &Path) -> Option<PathBuf> {
+    (root != real_root)
+        .then(|| path.strip_prefix(root).ok())
+        .flatten()
+        .map(|relative| real_root.join(relative))
 }
 
 fn contains_operational_locks(directory: &Dir, links: Links) -> Result<bool, Error> {
