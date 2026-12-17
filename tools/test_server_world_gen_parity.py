@@ -24,8 +24,9 @@ replacing `minecraft:bonus_chest` with a simple beacon feature: compared are the
 The bonus cases also compare how often `Selecting global world spawn...` is logged: once on a new world
 (`LoggingLevelLoadListener` at `PREPARE_GLOBAL_SPAWN`), never on the reopened one.
 
-Horizon generates the normal, flat, amplified, large-biome and single-biome presets:
-`debug_all_block_states` isn't tested.
+Horizon generates the normal, flat, amplified, large-biome and single-biome presets. A selected
+pack's namespaced preset contributes its complete set of dimensions; a disabled preset falls back
+to normal. `debug_all_block_states` isn't tested.
 """
 import json
 import os
@@ -36,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 try:
     from . import anvil_dump, fast_bins, lab, test_rust_parity as base
@@ -75,6 +77,16 @@ CASES = {
     'large-biomes': {'level-type': 'minecraft:large_biomes', 'level-seed': '2'},
     'single-biome': {'level-type': 'minecraft:single_biome_surface', 'level-seed': '3'},
     'unknown': {'level-type': 'Some Type', 'level-seed': '42'},
+    'pack-preset': {
+        'level-type': 'fixture:terraces', 'level-seed': '13',
+        'initial-enabled-packs': 'vanilla,file/terraces', 'initial-disabled-packs': 'file/z-disabled',
+        # A named flat preset is not minecraft:flat: don't apply these layers.
+        'generator-settings': '{"layers":[{"block":"minecraft:gold_block","height":1}]}',
+    },
+    'disabled-preset': {
+        'level-type': 'fixture:terraces', 'level-seed': '13',
+        'initial-disabled-packs': 'file/terraces,file/z-disabled',
+    },
     'bonus-chest': {'level-seed': '5', 'hardcore': 'true'},
     'bonus-chest-existing': {'level-seed': '6'},
     'bonus-chest-replaced': {'level-seed': '7', 'hardcore': 'true'},
@@ -165,7 +177,39 @@ def escape(value):
     return value.replace('\\', '\\\\').replace(':', '\\:').replace('=', '\\=').replace('#', '\\#')
 
 
-def run_case(label, command, build, case):
+def install_presets(world, data_format):
+    for name, fill in [('terraces', 'minecraft:glass'), ('z-disabled', 'minecraft:obsidian')]:
+        pack = world / 'datapacks' / name
+        entries = pack / 'data/fixture/worldgen/world_preset'
+        entries.mkdir(parents=True)
+        (pack / 'pack.mcmeta').write_text(json.dumps({'pack': {
+            'description': name, 'pack_format': data_format[0],
+            'min_format': data_format, 'max_format': data_format,
+        }}))
+        dimensions = {
+            'minecraft:overworld': {
+                'type': 'minecraft:overworld',
+                'generator': {'type': 'minecraft:flat', 'settings': {
+                    'biome': 'minecraft:desert', 'lakes': False, 'features': False,
+                    'layers': [{'block': 'minecraft:bedrock', 'height': 1},
+                               {'block': fill, 'height': 5}], 'structure_overrides': [],
+                }},
+            },
+            'minecraft:the_nether': {
+                'type': 'minecraft:the_nether',
+                'generator': {'type': 'minecraft:noise', 'settings': 'minecraft:nether',
+                              'biome_source': {'type': 'minecraft:multi_noise', 'preset': 'minecraft:nether'}},
+            },
+            'minecraft:the_end': {
+                'type': 'minecraft:the_end',
+                'generator': {'type': 'minecraft:noise', 'settings': 'minecraft:end',
+                              'biome_source': {'type': 'minecraft:the_end'}},
+            },
+        }
+        (entries / 'terraces.json').write_text(json.dumps({'dimensions': dimensions}))
+
+
+def run_case(label, command, build, case, data_format):
     directory = build / label / case
     if directory.exists():
         shutil.rmtree(directory)
@@ -178,6 +222,8 @@ def run_case(label, command, build, case):
         path = directory / 'world/datapacks/replaced-bonus-chest' / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + '\n', encoding='utf-8')
+    if case in ('pack-preset', 'disabled-preset'):
+        install_presets(directory / 'world', data_format)
     if case in EXISTING:
         first = Server(command, directory, f'{label}-{case}-first')
         try:
@@ -209,6 +255,9 @@ def run_case(label, command, build, case):
 
 def main():
     lock, jars, libraries = base.verify_artifacts()
+    with zipfile.ZipFile(jars['server']) as archive:
+        version = json.loads(archive.read('version.json'))['pack_version']
+    data_format = [version['data_major'], version['data_minor']]
     build = lab.LOCAL / NAME
     build.mkdir(parents=True, exist_ok=True)
     report = build / 'report.json'
@@ -224,8 +273,8 @@ def main():
     horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
     vanilla, horizon = [], []
     for case in CASES:
-        vanilla += run_case('vanilla', vanilla_server, build, case)
-        horizon += run_case('horizon', horizon_server, build, case)
+        vanilla += run_case('vanilla', vanilla_server, build, case, data_format)
+        horizon += run_case('horizon', horizon_server, build, case, data_format)
     (build / 'vanilla.txt').write_text('\n'.join(vanilla) + '\n', encoding='utf-8')
     (build / 'horizon.txt').write_text('\n'.join(horizon) + '\n', encoding='utf-8')
     if vanilla != horizon:
@@ -234,6 +283,9 @@ def main():
         raise AssertionError(f'world settings differ (see {build}/vanilla.txt and horizon.txt):\n' + diff[:6000])
     if not any('minecraft:flat' in l for l in vanilla) or not any(l.startswith('ERROR: ') for l in vanilla):
         raise AssertionError(f'vanilla made no flat world or logged no error (see {build})')
+    if '"minecraft:glass"' not in '\n'.join(vanilla[vanilla.index('# pack-preset'):
+                                                   vanilla.index('# disabled-preset')]):
+        raise AssertionError('vanilla did not use the selected datapack preset')
     if 'spawn bonus chests: 0' not in vanilla or 'spawn bonus chests: 1' not in vanilla:
         raise AssertionError(f'vanilla placed no bonus chest, or one on a world that existed (see {build})')
     if vanilla.count('replaced feature sections: 1') != 1:
@@ -246,7 +298,7 @@ def main():
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],
         cases=list(CASES), lines=len(vanilla), output_sha256=lab.digest(build / 'horizon.txt', 'sha256'),
         scope='a new dedicated-server world: level-type (flat, normal, amplified, large_biomes, '
-              'single_biome_surface, unknown), a flat world\'s generator-settings, generate-structures, '
+              'single_biome_surface, selected and disabled datapack presets, unknown), a flat world\'s generator-settings, generate-structures, '
               '--bonusChest on a new (hardcore) world, on one that exists, and with bonus_chest replaced by a '
               'beacon feature, as world_gen_settings.dat and the lines logged; without structures, locate '
               'structure\'s replies and the saved chunks\' structure starts and references; with --bonusChest, '
