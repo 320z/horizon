@@ -16,6 +16,14 @@ pub(super) struct WorldRequest {
     /// The account the world opens under, for an integrated server
     /// (`IntegratedServer.getSingleplayerProfile`): its name and UUID.
     owner: Option<(String, u128)>,
+    /// Optional server salt for frontier-safe structure placement (`horizon-structure-seed-salt`).
+    pub structure_seed_salt: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WorldSeeds {
+    pub seed: i64,
+    pub structure_salt: i64,
 }
 
 pub(super) struct PreparedWorld {
@@ -69,7 +77,13 @@ impl WorldRequest {
             initial_packs: None,
             rule_registry,
             owner: None,
+            structure_seed_salt: 0,
         })
+    }
+
+    pub fn with_structure_seed_salt(mut self, salt: i64) -> Self {
+        self.structure_seed_salt = salt;
+        self
     }
 
     /// The account this world opens under (`IntegratedServer.getSingleplayerProfile`):
@@ -136,6 +150,7 @@ impl WorldRequest {
             initial_packs,
             rule_registry,
             owner,
+            structure_seed_salt,
         } = self;
         let name = name.as_deref();
         horizon_client::biome::Biomes::forget_missing_warnings();
@@ -380,7 +395,10 @@ impl WorldRequest {
             &save_root,
             dim,
             shape,
-            level.seed,
+            WorldSeeds {
+                seed: level.seed,
+                structure_salt: structure_seed_salt,
+            },
             &level.enabled_features,
             biomes.clone(),
             None,
@@ -1221,6 +1239,45 @@ pub(super) fn structure_references_file(
     ))
 }
 
+fn structure_salt_frontier_file(world_root: &std::path::Path, id: &str) -> PathBuf {
+    world_root.join("data").join(format!(
+        "horizon_structure_salt_frontier_{}.bin",
+        id.replace(':', "_")
+    ))
+}
+
+fn load_or_create_structure_frontier(
+    world_root: &std::path::Path,
+    dim: Dim,
+    save: &SaveDir,
+) -> Result<Arc<horizon_world::worldgen::structure::frontier::StructureSaltFrontier>> {
+    use horizon_world::worldgen::structure::frontier::{
+        FRONTIER_MARGIN_CHUNKS, StructureSaltFrontier,
+    };
+    let path = structure_salt_frontier_file(world_root, dim.id());
+    if path.exists() {
+        let bytes = std::fs::read(&path)?;
+        let frontier = StructureSaltFrontier::from_bytes(&bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(Arc::new(frontier));
+    }
+    let saved = save.saved_chunk_positions()?;
+    let saved_count = saved.len();
+    let frontier = StructureSaltFrontier::from_saved_chunks(saved, FRONTIER_MARGIN_CHUNKS);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("bin.tmp");
+    std::fs::write(&tmp, frontier.to_bytes())?;
+    std::fs::rename(&tmp, &path)?;
+    log::info!(
+        "Horizon: created structure salt frontier for {} ({saved_count} saved chunks, {} frontier regions, margin ±{FRONTIER_MARGIN_CHUNKS} chunks)",
+        dim.id(),
+        frontier.region_count()
+    );
+    Ok(Arc::new(frontier))
+}
+
 /// Where `inner` keeps the structure references an explorer map skips, and how it reads a
 /// saved chunk's.
 fn keep_structure_references(
@@ -1259,7 +1316,7 @@ pub(super) fn make_streaming(
     world_root: &std::path::Path,
     dim: Dim,
     shape: horizon_client::chunk::LevelShape,
-    seed: i64,
+    seeds: WorldSeeds,
     enabled_features: &[String],
     biomes: Arc<Biomes>,
     runtime: Option<&super::runtime_levels::Generate>,
@@ -1271,6 +1328,10 @@ pub(super) fn make_streaming(
     Option<Arc<VanillaTerrain>>,
     horizon_core::identifier::Identifier,
 )> {
+    let WorldSeeds {
+        seed,
+        structure_salt,
+    } = seeds;
     let mut save = SaveDir::for_world(world_root, dim.id(), shape)?;
     save.enable_trusted_fluid_load();
     if let Some(tables) = same_world.and_then(|open| open.tables.get()) {
@@ -1443,6 +1504,15 @@ pub(super) fn make_streaming(
         .filter(|_| automatic_structures || flat_decorates)
         .cloned()
     {
+        if structure_salt != 0 {
+            let frontier = load_or_create_structure_frontier(world_root, dim, &save)?;
+            inner.set_structure_salting(
+                horizon_world::worldgen::structure::frontier::StructureSalting::new(
+                    structure_salt,
+                    frontier,
+                ),
+            );
+        }
         if automatic_structures {
             inner.search_rings_behind();
         }
@@ -1527,6 +1597,15 @@ pub(super) fn make_streaming(
                 inner.add_mod_signs(res.facts());
                 register_sea_level(inner.sea_level());
                 let inner = Arc::new(inner);
+                if structure_salt != 0 {
+                    let frontier = load_or_create_structure_frontier(world_root, dim, &save)?;
+                    inner.set_structure_salting(
+                        horizon_world::worldgen::structure::frontier::StructureSalting::new(
+                            structure_salt,
+                            frontier,
+                        ),
+                    );
+                }
                 inner.load_structure_mobs_behind();
                 keep_structure_references(&inner, world_root, dim, &save);
                 locator = Some(inner.clone());
@@ -1588,6 +1667,15 @@ pub(super) fn make_streaming(
         inner.add_mod_signs(res.facts());
         register_sea_level(inner.sea_level());
         let inner = Arc::new(inner);
+        if structure_salt != 0 {
+            let frontier = load_or_create_structure_frontier(world_root, dim, &save)?;
+            inner.set_structure_salting(
+                horizon_world::worldgen::structure::frontier::StructureSalting::new(
+                    structure_salt,
+                    frontier,
+                ),
+            );
+        }
         // The first mob a fresh chunk generates needs the mob data: read it now,
         // off the server's tick (#13857). The End's chunks generate none.
         if dim != Dim::End {
@@ -1802,6 +1890,7 @@ mod tests {
                 create: Some(create.clone()),
                 initial_packs: None,
                 rule_registry: registry.clone(),
+                structure_seed_salt: 0,
             };
             assert!(Arc::ptr_eq(
                 request.create.as_ref().unwrap().rules.registry(),
@@ -2228,6 +2317,7 @@ mod tests {
                     create: Some(create),
                     initial_packs: None,
                     rule_registry: Level::default().rule_registry,
+                    structure_seed_salt: 0,
                 };
                 game.load_world(request).unwrap();
                 let overworld = game.level("minecraft:overworld").unwrap();
@@ -2316,6 +2406,7 @@ mod tests {
                             create: None,
                             initial_packs: None,
                             rule_registry: Level::default().rule_registry,
+                            structure_seed_salt: 0,
                         };
                         game.load_world(request).unwrap();
                         for (dim, preset, id, biome) in REGIONS {
@@ -2432,6 +2523,7 @@ mod tests {
             initial_packs: None,
             owner: None,
             rule_registry: Level::default().rule_registry,
+            structure_seed_salt: 0,
         };
         let prepared = request
             .prepare(
@@ -2545,6 +2637,7 @@ mod unused_feature_startup_tests {
                 initial_packs: None,
                 owner: None,
                 rule_registry: Level::default().rule_registry,
+                structure_seed_salt: 0,
             };
             let result = request.prepare(
                 &loaded.resources,
@@ -2661,6 +2754,7 @@ mod unused_feature_preservation_tests {
             initial_packs: None,
             owner: None,
             rule_registry: Level::default().rule_registry,
+            structure_seed_salt: 0,
         };
         assert!(
             request

@@ -581,6 +581,8 @@ pub(super) struct Levels {
     /// for the integrated server, whose borders keep the default. Kept by `clear`: it is the
     /// server's setting, not the world's.
     absolute_max_size: Option<i32>,
+    /// Optional server salt for frontier-safe structure placement (`horizon-structure-seed-salt`).
+    structure_seed_salt: i64,
     /// The levels a mod asked to have saved (`level_request_save`), each once, saved at the start
     /// of the next server tick.
     requested_saves: Vec<Dim>,
@@ -592,6 +594,15 @@ impl Levels {
     /// Sets the neighbour update chain limit of the levels made from now on.
     pub(super) fn set_max_chained_neighbor_updates(&mut self, max: i32) {
         self.max_chained_neighbor_updates = Some(max);
+    }
+
+    /// Set `horizon-structure-seed-salt` for levels opened by this server.
+    pub(super) fn set_structure_seed_salt(&mut self, salt: i64) {
+        self.structure_seed_salt = salt;
+    }
+
+    pub(super) fn structure_seed_salt(&self) -> i64 {
+        self.structure_seed_salt
     }
 
     /// Set `max-world-size`, before the levels' borders are loaded.
@@ -962,7 +973,10 @@ impl Game<'_> {
             &self.world_root,
             dim,
             self.level_shapes.get(dim.id()),
-            seed,
+            super::world_loading::WorldSeeds {
+                seed,
+                structure_salt: self.levels.structure_seed_salt(),
+            },
             &self.level.enabled_features,
             biomes,
             generate.as_ref(),
