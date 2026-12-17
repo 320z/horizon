@@ -2,7 +2,7 @@
 //! `sendAllDataToRemote`): what `broadcastChanges` tells the client beyond
 //! the slots.
 use super::hub::Hub;
-use crate::{items::ItemStack, world::World};
+use crate::items::ItemStack;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 
 impl Hub {
@@ -30,23 +30,5 @@ impl Hub {
             let carried = carried.clone();
             self.guests.update(i, |g| g.sent_carried = Some(carried));
         }
-    }
-
-    /// `AbstractContainerMenu.sendAllDataToRemote` for the guest's open
-    /// block container `window`: every slot and the carried stack again.
-    pub fn resend_menu(&mut self, conn: u32, window: i32, world: &World) {
-        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
-            return;
-        };
-        let g = &self.guests[i];
-        let Some(items) = g
-            .menu
-            .as_ref()
-            .filter(|m| window != 0 && m.window == window)
-            .and_then(|m| m.slots.read(world, g))
-        else {
-            return;
-        };
-        self.send_menu_content(i, items);
     }
 }
