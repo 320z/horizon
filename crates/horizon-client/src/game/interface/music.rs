@@ -20,7 +20,7 @@ impl Game<'_> {
         self.tick_music_inner(true);
     }
     /// `WinScreen.tick` -> `MusicManager.tick`: the vanilla manager only,
-    /// none of the native choice or layers the global pass asks.
+    /// using the last global choice on this screen but never re-running its hooks or layers.
     pub(super) fn tick_music_from_win_screen(&mut self) {
         self.tick_music_inner(false);
     }
@@ -29,10 +29,20 @@ impl Game<'_> {
         if self.options.split_guest {
             return;
         }
-        let (mut music, mut volume) = self.situational_music();
+        let (mut music, mut volume) = if native {
+            self.situational_music()
+        } else {
+            self.win
+                .as_ref()
+                .and_then(|win| win.resolved_music.clone())
+                .unwrap_or_else(|| self.situational_music())
+        };
         if native {
             // A native mod's own choice of track and volume, then its layers.
             self.native_music(&mut music, &mut volume);
+            if let Some(win) = self.win.as_mut() {
+                win.resolved_music = Some((music.clone(), volume));
+            }
             let mut layers = Vec::new();
             self.native_music_layers(&mut layers);
             self.music_layers.tick(&layers, &mut self.audio);

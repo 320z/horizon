@@ -26,6 +26,8 @@ pub(super) enum Finish {
 pub(super) struct Win {
     screen: WinScreen,
     finish: Finish,
+    /// The last global selection on this screen. The inner option retains native silence.
+    pub(super) resolved_music: Option<(Option<horizon_client::music::Music>, f32)>,
 }
 impl Game<'_> {
     pub(super) fn open_win_screen(&mut self, poem: bool, finish: Finish) {
@@ -35,7 +37,11 @@ impl Game<'_> {
             &self.options.player_name(),
             &self.gui.atlas.font,
         );
-        self.win = Some(Win { screen, finish });
+        self.win = Some(Win {
+            screen,
+            finish,
+            resolved_music: None,
+        });
         self.keys.clear();
         self.set_screen(Screen::Win);
         self.capture(false);
@@ -194,6 +200,15 @@ mod tests {
                 "no win screen: no music starts"
             );
 
+            game.open_win_screen(true, super::Finish::Closed);
+            // The last global pass may resolve to silence. The next screen
+            // pass must not replace that choice with the credits track.
+            game.win.as_mut().unwrap().resolved_music = Some((None, 0.0));
+            game.tick_music_from_win_screen();
+            assert!(game.music.current_instance().is_none());
+
+            // A newly opened screen has no old override and uses credits
+            // until its own first global music pass.
             game.open_win_screen(true, super::Finish::Closed);
             game.tick_win_screen().unwrap();
             assert_eq!(
