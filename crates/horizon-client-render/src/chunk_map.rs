@@ -106,6 +106,8 @@ pub struct ChunkMap {
     grid_missing: usize,
     columns: Columns,
     revision: u64,
+    /// Changes when a resident column disappears or is replaced without block writes.
+    pub(crate) resident_revision: u64,
     /// The oldest revision `recent_deltas` still answers for: the revision of
     /// the change it last dropped, or the revision that cleared them. A
     /// consumer holding an older one rebuilds, it does not replay.
@@ -155,6 +157,7 @@ impl Default for ChunkMap {
             grid_missing: 0,
             columns: Columns::default(),
             revision,
+            resident_revision: revision,
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
             fresh: FxHashSet::default(),
@@ -512,6 +515,9 @@ impl ChunkMap {
         }
         let cached = Arc::clone(&chunk);
         let previous = self.columns.insert(key, chunk);
+        let changed = previous
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, &cached));
         if was_fresh {
             self.fresh.insert(key);
         } else if previous.is_some() && !self.fresh.is_empty() {
@@ -522,7 +528,7 @@ impl ChunkMap {
         }
         if let Some(loads) = &mut self.recorder_loads
             && loads.len() < crate::world::RECORDER_WRITES_KEPT
-            && !previous.as_ref().is_some_and(|p| Arc::ptr_eq(p, &cached))
+            && changed
         {
             loads.push((key, crate::world::recorder_order()));
         }
@@ -538,6 +544,8 @@ impl ChunkMap {
             }
             self.revision = next_revision();
             self.record_delta(ChunkMembershipDelta::Added(key));
+        } else if changed {
+            self.resident_revision = next_revision();
         }
         if self.grid_mask == 0 {
             self.rebuild_grid(4);
@@ -650,6 +658,7 @@ impl ChunkMap {
                 }
             }
             self.revision = next_revision();
+            self.resident_revision = self.revision;
             self.record_delta(ChunkMembershipDelta::Removed(*key));
         }
         previous
@@ -671,6 +680,7 @@ impl ChunkMap {
             }
             self.grid_missing = 0;
             self.revision = next_revision();
+            self.resident_revision = self.revision;
             self.recent_deltas.clear();
             self.recent_deltas
                 .push_back((self.revision, ChunkMembershipDelta::Reset));
@@ -809,6 +819,12 @@ impl ChunkMap {
     /// map. Updates `near`, `membership_revision`, and membership deltas for every newly inserted column so
     /// sculk, `tick_chunks`, creaking hearts, and `surrounded` stay in sync after region merges and landings.
     pub fn take_back(&mut self, mut lent: ChunkMap) {
+        // Lending moves columns directly, so the region starts with an empty
+        // touch log. Region writes invalidate the region's own path cache,
+        // but the lending world's cached neighbour scans also depend on them.
+        if !lent.touched.is_empty() || lent.touched_base != 0 || lent.touched_all != 0 {
+            self.resident_revision = next_revision();
+        }
         if lent.touched_all != 0 || lent.touched_base != 0 {
             self.touch_all();
         } else {
