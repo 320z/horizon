@@ -1437,6 +1437,10 @@ struct Game<'a> {
     /// and this frame's draws.
     skin_models: std::cell::RefCell<horizon_client::mobs::skin::SkinModels>,
     skin_frame: std::cell::RefCell<horizon_client::gfx::entity_skin::SkinFrame>,
+    /// Armor stands' posed draws by entity id, kept while nothing they are
+    /// drawn from changes.
+    stand_draws:
+        std::cell::RefCell<horizon_client::fast_hash::FxHashMap<u32, armor_stands::StandDraw>>,
     /// The glowing entities' silhouettes this frame (game/entities/glowing.rs).
     glowing_vertices: std::cell::RefCell<Vec<Vertex>>,
     /// Client mods' sounds (`play_local_sound`): those waiting for the next audio update
@@ -6937,6 +6941,7 @@ impl Game<'_> {
     /// opened must not inherit them, nor save them as its own.
     pub(super) fn clear_entities(&mut self) {
         self.clear_pending_mob_actions();
+        self.stand_draws.get_mut().clear();
         self.mobs.clear();
         self.last_hurt_by_player.clear();
         self.dropped.clear();
@@ -12001,6 +12006,7 @@ impl<'a> Game<'a> {
             entity_motion_posed: Default::default(),
             skin_models: Default::default(),
             skin_frame: Default::default(),
+            stand_draws: Default::default(),
             glowing_vertices: Default::default(),
             mod_sounds: Default::default(),
             mod_clear_particles: Default::default(),
