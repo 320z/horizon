@@ -1639,6 +1639,7 @@ impl Game<'_> {
         let far = (net.lod_distance > 0)
             .then(|| horizon_client::lod_net::Service::new(net.lod_distance, biome_names.clone()));
         let lan = Lan::start_far(sync.clone(), net, far.as_ref().map(|f| f.front()))?;
+        lan.shared.chunk_refs.open(&self.save.root);
         let mut hub = Hub::new(lan, sync, encoder, config, self.loop_context.clone());
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);
