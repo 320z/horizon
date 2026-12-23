@@ -44,6 +44,8 @@ pub(crate) struct Installed {
     pub(crate) arm_poses: Vec<crate::client::arm_pose::PoseInfo>,
     pub(crate) structure_types: Vec<crate::world::structure_type::StructureTypeInfo>,
     pub(crate) structure_candidates: Vec<crate::world::structure_candidate::StructureCandidateInfo>,
+    pub(crate) structure_placement_types:
+        Vec<crate::world::structure_placement_type::StructurePlacementTypeDeclaration>,
     pub(crate) dimensions: Vec<crate::world::dimension::DimensionInfo>,
     pub(crate) preset_spawn_centers: Vec<(Box<str>, Arc<dyn crate::PresetSpawnCenter>)>,
     pub(crate) chunk_generators: Vec<crate::world::chunk_generator::ChunkGeneratorInfo>,

@@ -71,6 +71,7 @@ impl PartRegistrar {
             arm_poses,
             structure_types,
             structure_candidates,
+            structure_placement_types,
             dimensions,
             preset_spawn_centers,
             chunk_generators,
