@@ -164,7 +164,7 @@ def ignored_functions(root=ROOT):
         folder = next((member for member in folders if path.startswith(member + "/")), None)
         if folder is None:
             continue
-        source = (root / path).read_text(errors="replace")
+        source = (root / path).read_text(encoding="utf-8", errors="replace")
         if "ignore" not in source:
             continue
         found.extend(ignored_in_file(path, source, owners[folder], target_kind(folder, path)))
@@ -213,6 +213,7 @@ def source_problems(rows, functions):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     rows = ignored_tests.listed_entries()
     print(f"{len(rows)} rows in {len({row.file for row in rows})} files of {ignored_tests.POLICY_PATH}/")
     daily = [row for row in rows if row.mark == "daily"]
