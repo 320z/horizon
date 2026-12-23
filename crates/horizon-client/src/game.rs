@@ -5317,6 +5317,12 @@ impl Game<'_> {
         use horizon_client::landing::FallEvent;
         use horizon_world::block_landing::LandingEvent;
         let mut vibration = None;
+        if let FallEvent::BrittleIceStep { position } = *event {
+            if let Err(error) = self.brittle_ice_step(position) {
+                log::warn!("Horizon: brittle ice step: {error}");
+            }
+            return None;
+        }
         // The block the landing changed, what it replaced, and what it became.
         let (position, from, to, flags) = match *event {
             FallEvent::Write {

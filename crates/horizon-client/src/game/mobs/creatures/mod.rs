@@ -3923,6 +3923,9 @@ impl Game<'_> {
                     }
                 }
                 MobEvent::CrackTurtleEgg { pos } => self.crack_turtle_egg(pos)?,
+                MobEvent::StepBrittleIce { pos } => {
+                    self.brittle_ice_step(BlockPos::new(pos[0], pos[1], pos[2]))?
+                }
                 MobEvent::BedOccupied { pos, occupied } => self.set_bed_occupied(pos, occupied),
                 MobEvent::SetDoorOpen { pos, open } => {
                     let pos = BlockPos::new(pos[0], pos[1], pos[2]);
@@ -4489,6 +4492,11 @@ impl Game<'_> {
                 }
             }
         }
+    }
+    /// `BrittleIceBlock.stepOn` for an entity that may crack the ice at `pos`.
+    pub(in crate::game) fn brittle_ice_step(&mut self, pos: BlockPos) -> Result<()> {
+        self.with_level(|b, level, ticks| b.brittle_ice_step(level, ticks, pos));
+        self.process_level_events()
     }
     /// `TurtleEggBlock.decreaseEggs` after an entity's step or landing won its
     /// roll (`destroyEgg`): the break sound and the remaining eggs (a stack of

@@ -2135,6 +2135,27 @@ impl Game<'_> {
             .iter()
             .any(|t| tags.get(*t).is_some_and(|s| s.contains(&**name)))
         });
+        // `BrittleIceBlock.stepOn`: an armor stand is a living entity.
+        let brittle = self
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(p.x, p.y, p.z))
+            .is_some_and(|s| s.name == "minecraft:brittle_ice");
+        if brittle
+            && !self
+                .res
+                .items()
+                .entity_type_tags
+                .get("minecraft:does_not_break_brittle_ice")
+                .is_some_and(|kinds| kinds.contains("minecraft:armor_stand"))
+            && self
+                .ui
+                .rules
+                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
+        {
+            self.brittle_ice_step(p)?;
+        }
         for chance in [landed.then_some(3), Some(100)].into_iter().flatten() {
             let egg = self
                 .pack
