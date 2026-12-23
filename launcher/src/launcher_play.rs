@@ -1013,7 +1013,7 @@ impl Launcher {
         let accounts = self.accounts.clone();
         std::thread::spawn(move || {
             let store = account::store();
-            let _ = tx.send(Msg::Keychain(account::no_keychain()));
+            let _ = tx.send(Msg::Keychain(account::no_keychain(&accounts.accounts)));
             let _ = tx.send(Msg::Owner(accounts.has_owner(store)));
         });
     }
@@ -1174,11 +1174,19 @@ impl Launcher {
     }
 
     /// Restarts for [`Self::sign_in_needs_restart`], as Update does: a running game and the
-    /// servers started here go on. Why it couldn't is said where the sign-in's error was.
+    /// servers started here go on. Why it couldn't is said by [`Self::sign_in_error`], and the
+    /// button stays.
     pub(crate) fn restart_for_sign_in(&mut self, cx: &mut App) {
         self.apply_launcher_update(cx);
-        if let SelfUpdate::Failed(e) = &self.self_update {
-            self.sign_in_state = Some(SignInState::Done(Err(e.clone())));
+    }
+
+    /// The failed sign-in's `error` as the player reads it.
+    pub(crate) fn sign_in_error(&self, error: &str) -> String {
+        match &self.self_update {
+            SelfUpdate::Failed(why) if self.sign_in_needs_restart() => {
+                format!("{}\n{why}", tr(error))
+            }
+            _ => tr(error).to_string(),
         }
     }
 
