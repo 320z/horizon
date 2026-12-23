@@ -28,6 +28,8 @@ mod lookup_order_tests;
 mod passenger_graph;
 #[path = "persist/save_index.rs"]
 mod save_index;
+#[path = "persist/stored_tree.rs"]
+mod stored_tree;
 
 /// Returned when a terminal entity save skips one or more unheld limbo chunks because their
 /// existing on-disk entity records could not be read for merging. Healthy chunks in the same
@@ -567,15 +569,6 @@ fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[
             collect_tag_uuids(p, out);
         }
     }
-}
-fn tag_overlaps_uuids(tag: &Tag, uuids: &horizon_client::fast_hash::FxHashSet<[i32; 4]>) -> bool {
-    if entity_nbt::uuid(tag).is_some_and(|u| uuids.contains(&u)) {
-        return true;
-    }
-    if let Some(Tag::List(passengers)) = tag.get("Passengers") {
-        return passengers.iter().any(|p| tag_overlaps_uuids(p, uuids));
-    }
-    false
 }
 pub(in crate::game) fn block_entity_pos(tag: &Tag) -> [i32; 3] {
     [tag.get("x"), tag.get("y"), tag.get("z")]
@@ -2720,44 +2713,16 @@ impl Game<'_> {
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
             // entities into non-empty unheld chunks.
             chunks.retain(|(key, tags)| !extra_unheld.contains(key) || !tags.is_empty());
-            for (key, tags) in &mut chunks {
-                if !extra_unheld.contains(key) {
-                    continue;
-                }
-                let existing = match self.save.try_load_entities(key.0, key.1) {
-                    Ok(existing) => existing,
-                    Err(e) => {
-                        log::warn!(
-                            "regions: failed to read existing entities for limbo merge in chunk ({}, {}): {e}",
-                            key.0,
-                            key.1
-                        );
-                        limbo_read_failures.push(*key);
-                        continue;
-                    }
-                };
-                if existing.is_empty() {
-                    continue;
-                }
-                let mut written_uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> =
-                    horizon_client::fast_hash::FxHashSet::default();
-                for tag in tags.iter() {
-                    collect_tag_uuids(tag, &mut written_uuids);
-                }
-                let mut merged: Vec<Tag> = existing
-                    .into_iter()
-                    .filter(|old| !tag_overlaps_uuids(old, &written_uuids))
-                    .collect();
-                merged.append(tags);
-                *tags = merged;
-            }
-            if !limbo_read_failures.is_empty() {
-                // Keep the stored record on disk protected (`try_load_entities` recorded the read
-                // failure) and drop the failed limbo chunks from this write batch; healthy chunks
-                // still save below before returning an error for the unpersisted limbo chunks.
-                chunks.retain(|(key, _)| !limbo_read_failures.contains(key));
-                written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
-            }
+            // A chunk whose record does not read keeps it (`try_load_entities` noted the failure)
+            // and is dropped from this batch; healthy chunks still save below before returning an
+            // error for the unpersisted limbo chunks.
+            limbo_read_failures = stored_tree::merge(
+                &mut chunks,
+                &extra_unheld,
+                |(x, z)| self.save.try_load_entities(x, z),
+                |(x, z)| self.save.keeps_unread_entities(x, z),
+            );
+            written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
         }
         if !extra_unheld.is_empty()
             && let Some(census) = census.as_mut()
