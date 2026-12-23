@@ -2201,19 +2201,36 @@ impl Game<'_> {
             }
         }
         for mob in self.mobs.iter_mut() {
+            let id = mob.id;
+            let species = mob.species();
             let extra = &mut mob.extra;
             for (slot, item) in extra.equipment.iter_mut().enumerate() {
                 if let Some(item) = item {
-                    add(mob.id, slot as u16, item);
+                    add(id, slot as u16, item);
                 }
             }
             for (slot, item) in extra.items.iter_mut().enumerate() {
                 if let Some(item) = item {
-                    add(mob.id, 256 + slot as u16, item);
+                    add(id, 256 + slot as u16, item);
                 }
             }
             for (slot, item) in extra.inventory.iter_mut().enumerate() {
-                add(mob.id, 512 + slot as u16, item);
+                add(id, 512 + slot as u16, item);
+            }
+            if species == crate::mobs::Species::Villager
+                && let Some(ext) = extra.villager.as_mut()
+            {
+                for (slot, item) in ext.inventory.iter_mut().enumerate() {
+                    add(id, 512 + slot as u16, item);
+                }
+            }
+            if species == crate::mobs::Species::Allay
+                && let Some(item) = extra
+                    .allay
+                    .as_mut()
+                    .and_then(|state| state.inventory.as_mut())
+            {
+                add(id, 512, item);
             }
         }
         let max =
@@ -2249,6 +2266,30 @@ impl Game<'_> {
                 })
                 .collect(),
         )
+    }
+
+    /// Provenance for unheld chunks written on a terminal save: their final merged entity
+    /// records include both live entities and existing on-disk entities the merge kept.
+    fn collect_limbo_entity_provenance(
+        &mut self,
+        chunks: &mut [((i32, i32), Vec<Tag>)],
+        extra_unheld: &HashSet<(i32, i32)>,
+    ) -> Option<HashMap<(i32, i32), Vec<horizon_core::provenance::Held>>> {
+        let max =
+            |stack: &horizon_client::items::ItemStack| stack.max_stack_size(world_items!(self));
+        let mut host = self.lan.as_mut()?.hub.provenance_host_mut()?;
+        let mut out = HashMap::new();
+        for (key, tags) in chunks.iter_mut() {
+            if !extra_unheld.contains(key) {
+                continue;
+            }
+            let mut view = host.census_view(&max);
+            for tag in tags.iter_mut() {
+                view.saved_entity_tree(tag);
+            }
+            out.insert(*key, view.finish());
+        }
+        Some(out)
     }
 
     /// The entity NBT of every simulated entity in `keys`, plus the unknown
@@ -2656,16 +2697,17 @@ impl Game<'_> {
         let mut extra_unheld: HashSet<(i32, i32)> = HashSet::new();
         if terminal {
             for e in &inventory {
+                let stored = self.world.chunks.canonical(e.chunk);
                 if e.saveable
-                    && !held_keys.contains(&e.chunk)
-                    && !self.chunk_owned_by_other_region(e.chunk)
+                    && !held_keys.contains(&stored)
+                    && !self.chunk_owned_by_other_region(stored)
                 {
-                    keys.insert(e.chunk);
-                    extra_unheld.insert(e.chunk);
+                    keys.insert(stored);
+                    extra_unheld.insert(stored);
                 }
             }
         }
-        let census = self.collect_entity_provenance(&keys);
+        let mut census = self.collect_entity_provenance(&keys);
         let (mut chunks, mut written_ids) = if regions_active || terminal {
             self.entity_chunks_with_ids(&keys, false)
         } else {
@@ -2715,6 +2757,19 @@ impl Game<'_> {
                 // still save below before returning an error for the unpersisted limbo chunks.
                 chunks.retain(|(key, _)| !limbo_read_failures.contains(key));
                 written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
+            }
+        }
+        if !extra_unheld.is_empty()
+            && let Some(census) = census.as_mut()
+            && let Some(mut merged) =
+                self.collect_limbo_entity_provenance(&mut chunks, &extra_unheld)
+        {
+            for (place, held) in census.iter_mut() {
+                if let horizon_core::provenance::Place::EntityChunk { cx, cz, .. } = *place
+                    && let Some(merged) = merged.remove(&(cx, cz))
+                {
+                    *held = merged;
+                }
             }
         }
         if regions_active {
