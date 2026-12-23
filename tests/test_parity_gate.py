@@ -48,7 +48,7 @@ class World:
         self.artifacts = [{"id": 900, "name": gate.VERDICT, "expired": False, "workflow_run": {"id": 70}}]
         self.main, self.published, self.started = [SHA], OTHER, []
         self.tree = {"food", "light", "sculk", "music", "lan_integration"}
-        self.parity_main = []
+        self.parity_main, self.checks, self.attempt = [], [], 1
 
     def job(self, name):
         return next(job for job in self.jobs if job["name"] == name)
@@ -71,6 +71,11 @@ class World:
             return {"object": {"sha": self.main[0]}}
         if path.startswith("actions/runs/70/jobs"):
             return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
+        if path.startswith("actions/workflows/ci.yml/runs?branch=main&event=push&head_sha="):
+            return {"workflow_runs": [{"id": 500, "conclusion": ended, "run_attempt": self.attempt}
+                                      for head, ended in self.checks if path.endswith(head)]}
+        if path.startswith("actions/runs/71/jobs"):
+            return {"total_count": 0, "jobs": []}
         if "/artifacts?" in path:
             return {"artifacts": copy.deepcopy(self.artifacts) if path.startswith("actions/runs/70/") else []}
         raise AssertionError(path)
@@ -85,7 +90,7 @@ class World:
     def command(self, *arguments):
         if arguments[:2] == ("git", "rev-list"):
             return "\n".join(self.main)
-        if arguments[:3] == ("gh", "workflow", "run"):
+        if arguments[:3] in (("gh", "workflow", "run"), ("gh", "run", "rerun")):
             self.started.append(arguments)
             return ""
         raise AssertionError(arguments)
@@ -277,6 +282,40 @@ class ParityGateTests(unittest.TestCase):
         self.assertEqual(started(lambda world: world.record.update(selection="subset")), 1)
         self.assertEqual(started(lambda world: world.run.update(head_repository={"id": 12})), 1)
         self.assertEqual(started(lambda world: world.run.update(conclusion="failure")), 0, "red: not again")
+
+    def test_checks_cancelled_at_the_newest_full_run_start_again(self):
+        def started(*ended, change=lambda world: None):
+            world = World()
+            world.checks = [(SHA, one) for one in ended]
+            change(world)
+            with world.answers():
+                gate.rerun_checks()
+            return [arguments[3] for arguments in world.started]
+
+        def going(shard):
+            def change(world):
+                world.artifacts.clear()
+                world.run.update(status="in_progress", conclusion=None)
+                world.jobs = [{"name": "hosted parity spacing", "status": "completed"},
+                              {"name": "hosted parity 1/2 (game)", "status": shard}]
+            return change
+
+        def waits_behind(world):
+            world.runs = [{**world.run, "id": 71, "head_sha": OTHER, "status": "queued", "conclusion": None}, world.run]
+            world.checks.append((OTHER, "cancelled"))
+        self.assertEqual(started("cancelled"), ["500"])
+        self.assertEqual(started("cancelled", change=going("in_progress")), ["500"], "a full run going on")
+        self.assertEqual(started("cancelled", change=going("queued")), [], "no harness yet")
+        self.assertEqual(started("cancelled", change=waits_behind), ["500"], "the full run's, not the waiting push's")
+        for attempt, ids in ((2, ["500"]), (3, [])):
+            self.assertEqual(started("cancelled", change=lambda world: setattr(world, "attempt", attempt)), ids)
+        for ended in ("success", "failure", None):
+            with self.subTest(ended=ended):
+                self.assertEqual(started(ended), [])
+                self.assertEqual(started("cancelled", ended), [])
+        self.assertEqual(started("cancelled", change=lambda world: world.run.update(conclusion="failure")), [])
+        self.assertEqual(started("cancelled", change=lambda world: world.artifacts.clear()), [], "a spaced push")
+        self.assertEqual(started("cancelled", change=lambda world: world.run.update(head_repository={"id": 12})), [])
 
     def test_the_commits_harnesses_are_read_as_tools_parity_py_finds_them(self):
         with tempfile.TemporaryDirectory() as folder:
