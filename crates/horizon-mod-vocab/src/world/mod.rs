@@ -32,6 +32,7 @@ pub(crate) mod feature_type;
 pub(crate) mod game_rule_value;
 pub(crate) mod generate_refusal;
 pub(crate) mod item_use_refusal;
+pub(crate) mod placement_modifier_type;
 pub(crate) mod profiling;
 pub(crate) mod random;
 pub(crate) mod regen_refusal;

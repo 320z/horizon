@@ -12782,6 +12782,7 @@ pub(crate) fn run_with(
     native_biome_source::install();
     native_density_function::install();
     native_feature_types::install();
+    native_placement_modifier_types::install();
     native_holder_set_kinds::install();
     horizon_client::spans::startup::tick("mods.components");
     mods::register_components(&vanilla_root)?;
