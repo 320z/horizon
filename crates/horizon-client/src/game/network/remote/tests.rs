@@ -7482,6 +7482,7 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         let (mut reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
 
         let anvil = game
             .remote
@@ -7551,7 +7552,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
         let r = game.remote.as_ref().unwrap();
         assert_eq!(r.inventory_state_id, 42);
         assert_eq!(r.menu_state_id, 7);
-        let open_menu = game.screen_menu().expect("open chest menu handle");
+        let open_menu = game
+            .local_player()
+            .and_then(|p| p.container_menu(game))
+            .expect("open chest menu handle");
         assert_eq!(open_menu.state_id(game), Some(7));
         game.handle_packet(C::ContainerSetSlot(play::ContainerSetSlot {
             container: 2,
