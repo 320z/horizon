@@ -5475,7 +5475,7 @@ fn read_dat_bytes(path: &Path, max: usize) -> std::result::Result<Vec<u8>, DatIs
 }
 
 /// `read_dat`, with why the file did not read.
-fn try_read_dat(path: &Path) -> std::result::Result<Tag, DatIssue> {
+pub fn try_read_dat(path: &Path) -> std::result::Result<Tag, DatIssue> {
     try_read_dat_with_bytes(path).map(|(_, tag)| tag)
 }
 /// What `LevelStorageAccess.collectIssues` finds wrong with a level.dat.
@@ -6039,9 +6039,28 @@ pub struct LevelDat {
     tag: Tag,
     atomic: bool,
     remove_after_write: Option<PathBuf>,
+    set_on_failure: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl LevelDat {
+    /// Another of the world's metadata files, replaced durably with one rename: a crash leaves the old file or the
+    /// new one under its name.
+    pub fn durable(path: PathBuf, tag: Tag) -> Self {
+        Self {
+            path,
+            tag,
+            atomic: true,
+            remove_after_write: None,
+            set_on_failure: None,
+        }
+    }
+
+    /// Set `flag` when this file could not be written: a later file that is written clears the writer's error.
+    pub fn set_on_failure(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.set_on_failure = Some(flag);
+        self
+    }
+
     /// Remove `path` only after this metadata file has been written successfully.
     pub fn remove_after_write(mut self, path: PathBuf) -> Self {
         self.remove_after_write = Some(path);
@@ -6049,10 +6068,16 @@ impl LevelDat {
     }
 
     fn write(self) -> Result<()> {
-        if self.atomic {
-            write_dat_atomic(&self.path, self.tag)?;
+        let written = if self.atomic {
+            write_dat_atomic(&self.path, self.tag)
         } else {
-            write_dat(&self.path, self.tag)?;
+            write_dat(&self.path, self.tag)
+        };
+        if let Err(error) = written {
+            if let Some(flag) = self.set_on_failure {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }
+            return Err(error);
         }
         if let Some(path) = self.remove_after_write {
             let _ = fs::remove_file(path);
@@ -6343,6 +6368,28 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
     Ok(temporary)
 }
 
+/// The unreadable file `path` moved to an unused `.dat.corrupt` name, so that a new one can take its place.
+pub fn set_aside_unreadable(path: &Path, why: &str) -> Result<()> {
+    let aside = unused_corrupt_name(path)?;
+    fs::rename(path, &aside).map_err(|e| format!("{}: {why}; {e}", path.display()))?;
+    log::warn!(
+        "{}: {why}; the file is kept as {}",
+        path.display(),
+        aside.display()
+    );
+    Ok(())
+}
+
+fn unused_corrupt_name(bad: &Path) -> Result<PathBuf> {
+    Ok((0u32..)
+        .map(|n| match n {
+            0 => bad.with_extension("dat.corrupt"),
+            _ => bad.with_extension(format!("dat.corrupt.{n}")),
+        })
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .ok_or("no unused name for an unreadable file")?)
+}
+
 /// The staged `temporary` renamed to `path`, the unreadable file `bad` (`path` or its `_old`)
 /// kept under an unused `.dat.corrupt` name. Nothing is copied, so its size doesn't matter. A
 /// second name for it comes first: `path` is then never missing, which would bring back the
@@ -6352,13 +6399,7 @@ fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> R
     if !bad.is_file() {
         return Err(format!("{}: {why}; it is not a file", bad.display()).into());
     }
-    let aside = (0u32..)
-        .map(|n| match n {
-            0 => bad.with_extension("dat.corrupt"),
-            _ => bad.with_extension(format!("dat.corrupt.{n}")),
-        })
-        .find(|candidate| fs::symlink_metadata(candidate).is_err())
-        .ok_or("no unused name for an unreadable file")?;
+    let aside = unused_corrupt_name(bad)?;
     // Some file systems have no hard links: there the file moves.
     let linked = fs::hard_link(bad, &aside).is_ok();
     if !linked {
@@ -8049,6 +8090,7 @@ impl Level {
             tag: root,
             atomic: native,
             remove_after_write: None,
+            set_on_failure: None,
         })
     }
 }
