@@ -3109,7 +3109,7 @@ fn write_region_batch(
                 continue;
             }
         };
-        let Ok(mut region) = region.lock() else {
+        let Ok(mut locked) = region.lock() else {
             failures.fail(
                 keys(),
                 format!("{folder} region {rx},{rz}: region file poisoned"),
@@ -3120,8 +3120,8 @@ fn write_region_batch(
         let mut changed = false;
         for (pos, record) in &list {
             let result = match record {
-                Some(record) => region.write(*pos, record).map(|()| true),
-                None => region.clear(*pos, timestamp),
+                Some(record) => locked.write(*pos, record).map(|()| true),
+                None => locked.clear(*pos, timestamp),
             };
             match result {
                 Ok(written) => changed |= written,
@@ -3134,9 +3134,10 @@ fn write_region_batch(
         // A clear retried after a failed sync changes nothing: the header in
         // memory has the chunk gone already, but only a sync puts it on the
         // disk.
-        if (changed || region.has_staged_changes())
-            && let Err(e) = region.sync()
-        {
+        let staged = changed || locked.has_staged_changes();
+        // Chunks of this region load and generate while the disk works.
+        drop(locked);
+        if staged && let Err(e) = RegionFile::sync_shared(&region) {
             failures.fail(keys(), format!("{folder} region {rx},{rz}: {e}"));
         }
     }
