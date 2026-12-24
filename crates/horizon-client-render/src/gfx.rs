@@ -14199,6 +14199,8 @@ impl Renderer {
         if self.screenshot_result.is_none() {
             self.screenshot_result = self.screenshot_readbacks.poll();
         }
+        // What an external upscaler runs ahead of the encoder's rest.
+        let mut head = self.world_post.take_head();
         let (encoder, surface_frame, after) = if !exporting
             && readback.is_none()
             && !self.cube.has_drawn()
@@ -14230,6 +14232,7 @@ impl Renderer {
                 }) as submit::AfterSubmit
             });
             let job = submit::Job {
+                head: std::mem::take(&mut head),
                 encoder,
                 surface: surface_frame,
                 after,
@@ -14253,6 +14256,7 @@ impl Renderer {
                 }
                 Err((back, first)) => {
                     copies = first;
+                    head = back.head;
                     (back.encoder, back.surface, back.after)
                 }
             }
@@ -14287,7 +14291,8 @@ impl Renderer {
             self.first_frame = FirstFrame::Drawn;
         }
         let submission = crate::spans::time("submit", || {
-            self.queue.submit(copies.into_iter().chain([commands]))
+            self.queue
+                .submit(copies.into_iter().chain(head).chain([commands]))
         });
         if exporting && export_result.is_ok() {
             export_result = self
