@@ -1883,6 +1883,8 @@ mod tests {
                 while handlers.len() < 2 && std::time::Instant::now() < deadline {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // On macOS it takes over the listener's non-blocking mode.
+                            stream.set_nonblocking(false).unwrap();
                             let heard = heard.clone();
                             let failed_command = failed_command.clone();
                             handlers.push(std::thread::spawn(move || {
