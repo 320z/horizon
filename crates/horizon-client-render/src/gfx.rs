@@ -5601,6 +5601,10 @@ impl Renderer {
                     solid_in(layout, label, vertex, fragment, &[], cull)
                 },
             )
+            .map(|mut flat| {
+                flat.direct = flat::draws_direct(&info, indirect_execution);
+                flat
+            })
         } else {
             None
         };
@@ -11032,6 +11036,8 @@ impl Renderer {
                                 Some((id, lod::instance(v.origin, v.fade)))
                             })),
                         |page| sorted.buffer(page).clone(),
+                        &self.indices,
+                        pack_terrain || shadow_view.is_some(),
                         self.own_timing.as_mut(),
                     )
                 })
