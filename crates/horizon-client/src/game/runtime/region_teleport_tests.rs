@@ -912,6 +912,88 @@ fn serve_by_regions<'a>(
     (game, port)
 }
 
+/// A dedicated server given another view and simulation distance while it runs (`config set`, the management
+/// protocol, a mod): each region loads and ticks its players' chunks out to the new distances and sends them, and
+/// takes them away again, with no player joining anew.
+#[test]
+#[ignore = "daily"]
+fn players_in_regions_follow_the_distances_a_running_server_is_given() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-distances", 2);
+        assert!(game.server_set_view_distance(2) && game.server_set_simulation_distance(2));
+        let bots: Vec<_> = ["Alpha", "Bravo"]
+            .into_iter()
+            .map(|name| join_bot(&mut game, port, name))
+            .collect();
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        // Their clients ask for more than the server gives.
+        for b in &bots {
+            b.send(S::ClientInformation(ClientInformation::new(16)));
+        }
+        let bravo_at = [4800.5, find(&mut game, "Bravo").unwrap().position[1], 5.5];
+        let bravo = Target::Guest(guest_conn(&game, "Bravo"));
+        game.teleport_to(bravo, bravo_at, None, true, false);
+        until(&mut game, "a region for each bot", 240, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && bots
+                    .iter()
+                    .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+                && is(bots[1].position(), bravo_at)
+                && bots.iter().all(Bot::has_terrain)
+        });
+        // A view of 2 reaches 3 chunks along an axis, one of 6 reaches 7 (`ChunkTrackingView.isInViewDistance`).
+        let sees = |b: &Bot, chunks: i32| {
+            let at = b.position().unwrap();
+            let (x, z) = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
+            let seen = b.seen.lock().unwrap();
+            seen.chunks.contains(&(x + chunks, z)) && !seen.chunks.contains(&(x + chunks + 1, z))
+        };
+        until(&mut game, "a view of 2", 60, |_| {
+            bots.iter().all(|b| sees(b, 3))
+        });
+        assert!(bots.iter().all(|b| !region_ticks(&mut game, b.name, 5)));
+
+        assert!(game.server_set_view_distance(6) && game.server_set_simulation_distance(5));
+        until(
+            &mut game,
+            "a view of 6 and chunks ticking 5 away",
+            120,
+            |g| {
+                bots.iter()
+                    .all(|b| sees(b, 7) && region_ticks(g, b.name, 5))
+            },
+        );
+        assert!(game.server_set_view_distance(2) && game.server_set_simulation_distance(2));
+        until(&mut game, "a view of 2 again", 120, |g| {
+            bots.iter()
+                .all(|b| sees(b, 3) && !region_ticks(g, b.name, 5))
+        });
+        assert_eq!(regions_of(&game, Dim::Overworld), 2);
+    });
+}
+
+/// Whether the region that holds the player `name` ticks the blocks of the chunk `east` chunks east of them.
+fn region_ticks(game: &mut Game<'_>, name: &str, east: i32) -> bool {
+    game.regions
+        .resident
+        .values_mut()
+        .flat_map(|set| &mut set.games)
+        .any(|slot| {
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
+            slot.game.as_deref().is_some_and(|w| {
+                let guests = &w.lan.as_ref().unwrap().hub.guests;
+                guests.iter().find(|g| g.name == name).is_some_and(|g| {
+                    let (x, z) = g.chunk();
+                    w.tickets.levels().block_ticking(x + east, z)
+                })
+            })
+        })
+}
+
 /// Bots that walk across new ground in separate regions: each region loads, lights and sends the chunks ahead of
 /// its player itself. No landing is for terrain or for an area that changed, every chunk a bot's view holds is
 /// lit in its region's world, and the bot was sent each of them.

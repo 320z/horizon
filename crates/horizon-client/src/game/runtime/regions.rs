@@ -1361,6 +1361,7 @@ impl Game<'_> {
         self.native_commands.replies = from.native_commands.replies.clone();
         self.world_flat = from.world_flat;
         self.world_debug = from.world_debug;
+        self.copy_distances_from(from);
         // The server's tables, shared: building them reads every item and recipe file from disk.
         self.world_tables = from.world_tables.clone();
         self.server_loot = from.server_loot.clone();
@@ -1372,6 +1373,13 @@ impl Game<'_> {
         self.copy_tick_settings_from(from);
         self.lend_scoreboard_from(from);
         self.copy_command_tables_from(from);
+    }
+
+    /// The view and simulation distance its players' tickets reach (`update_chunk_tickets`), which a running
+    /// server may be given anew (`config set`, the management protocol, a mod).
+    fn copy_distances_from(&mut self, from: &Game<'_>) {
+        self.settings.render_distance = from.settings.render_distance;
+        self.settings.simulation_distance = from.settings.simulation_distance;
     }
 
     /// Whether `chunk` of the current dimension is owned or held by another game of this server
@@ -2409,6 +2417,7 @@ impl Game<'_> {
             // region owns are its streamer's to keep.
             sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
             self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
+            w.copy_distances_from(self);
             if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
                 shell.hub.copy_region_settings(&host.hub);
             }
