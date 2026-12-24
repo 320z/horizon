@@ -1297,6 +1297,7 @@
   "{support} in Horizon": "{support} в Horizon",
   "{tag} has no build for the selected game architecture.": "У {tag} нет билда для выбранной архитектуры игры.",
   "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection only moves to it when you pick it.": "{tag} старее установленной {newest}: устанавливается как откат. Выбор переключится на неё, только если вы сами её выберете.",
+  "{time} across all instances": "во всех сборках: {time}",
   "{time} in total · last played {when}": "всего {time} · последняя игра: {when}",
   "{title} wasn't updated: {error}": "{title} не обновлён: {error}",
   "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.": "{title} пока ничего не изменит в Horizon: Horizon не читает его {files}.",
