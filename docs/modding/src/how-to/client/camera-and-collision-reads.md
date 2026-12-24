@@ -190,6 +190,13 @@ a plain read-only value with no conversion into `LivingRef`;
 `Host::living` on a client still resolves only the local player, because
 that handle carries writes.
 
+`ClientHost::client_display_text(entity)` reads the text of a text display the server shows this
+client, such as a hologram label or timer, as the display draws it from the entity data the
+server sent (a string's legacy `§` codes are applied as colours, not kept as characters, unlike
+vanilla's `TextDisplay.getText`). It is empty
+when the server sent none (the default), and `None` for a stale handle, an entity this client is
+not shown, or another kind of entity.
+
 A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 `eye_position(host)`. For the local player these use the current predicted body and pose;
 for a tracked target they use the client's displayed body. Stale handles and entities the
