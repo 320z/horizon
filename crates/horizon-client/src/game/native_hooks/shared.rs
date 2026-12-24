@@ -4644,6 +4644,12 @@ impl Game<'_> {
             ..m
         })
     }
+    /// Markers native mods put on the minimap this frame.
+    pub(super) fn native_minimap_markers_now(&self) -> Vec<mod_api::MinimapMarker> {
+        let mut markers = Vec::new();
+        self.native_minimap_markers(&mut markers);
+        markers
+    }
 }
 
 /// Whether `rgba` is a whole `width` x `height` image that fits a
