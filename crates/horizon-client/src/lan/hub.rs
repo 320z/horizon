@@ -1691,6 +1691,7 @@ impl Hub {
                 health: g.health,
                 game_mode: g.game_mode,
                 won_game: g.won_game,
+                seen_credits: g.seen_credits,
             }),
         });
     }
@@ -3875,6 +3876,7 @@ impl Hub {
                         health: g.health,
                         game_mode: g.game_mode,
                         won_game: g.won_game,
+                        seen_credits: g.seen_credits,
                     },
                 )
             })

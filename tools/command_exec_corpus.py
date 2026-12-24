@@ -1922,8 +1922,15 @@ def end_portal_entities():
         *setup(f'{end} forceload add 0 0',
                f'{end} fill 2 209 2 6 209 6 minecraft:stone',
                f'{end} fill 2 210 2 6 215 6 minecraft:air',
-               f'{end} setblock 4 210 4 minecraft:end_portal',
-               f'{end} summon minecraft:pig 4.5 210.5 4.5 {{NoAI:1b,NoGravity:1b,Tags:["end_portal_mob"]}}'),
+               f'{end} setblock 4 210 4 minecraft:end_portal'),
+        # An ownerless pearl has no player credits gate. Keep it suspended so that
+        # we observe the arrival before an impact could discard it.
+        *setup(f'{end} summon minecraft:ender_pearl 4.5 210.5 4.5 {{NoGravity:1b}}'),
+        {'op': 'tick', 'n': 10},
+        cmd(f'{end} execute unless entity @e[type=minecraft:ender_pearl,{local}]', expect_result=1),
+        cmd(f'/execute in minecraft:overworld if entity @e[type=minecraft:ender_pearl,{local}]', expect_result=1),
+        *setup(f'/execute in minecraft:overworld run kill @e[type=minecraft:ender_pearl,{local}]'),
+        *setup(f'{end} summon minecraft:pig 4.5 210.5 4.5 {{NoAI:1b,NoGravity:1b,Tags:["end_portal_mob"]}}'),
         {'op': 'tick', 'n': 10},
         cmd(f'{end} execute if entity @e[tag=end_portal_mob,{local}]'),
         cmd(f'/execute in minecraft:overworld if entity @e[tag=end_portal_mob,{local}]'),
