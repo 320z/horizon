@@ -1116,6 +1116,7 @@ struct GpuStaticEntitySection {
     capacity: u64,
     revision: u64,
     vertices: u32,
+    blended: bool,
 }
 const STATIC_ENTITY_POOL_MAX_BYTES: u64 = 16 << 20;
 const STATIC_ENTITY_POOL_MAX_ORIGINS: usize = 256;
@@ -2259,6 +2260,8 @@ pub struct Renderer {
     cube: cube_capture::Job,
     entity_pipeline: wgpu::RenderPipeline,
     static_entity_pipeline: wgpu::RenderPipeline,
+    /// The same, blending: for the sections holding sign text.
+    static_text_pipeline: wgpu::RenderPipeline,
     static_entity_group: wgpu::BindGroup,
     static_entity_transform: wgpu::Buffer,
     static_entity_camera: Option<DVec3>,
@@ -4820,6 +4823,46 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        let static_entities = |blend, fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Static block entities"),
+                layout: Some(&static_entity_layout),
+                vertex: wgpu::VertexState {
+                    module: &static_entity_shader,
+                    entry_point: Some("vs_static_entity"),
+                    compilation_options: Default::default(),
+                    buffers: &static_entity_vertex,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &static_entity_shader,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &linear_blend::frame_constants(frame_format, linear_light),
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: frame_format,
+                        // fs_entity's discard handles binary cutout alpha. Any
+                        // sprite with fractional alpha stays on the blended
+                        // dynamic entity path; a section with sign text blends,
+                        // as a pack's font may have partly clear pixels.
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         // Attribute 7: 6 is the entity vertex buffer's glint UV.
         let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
         let lightning_vertex = [
@@ -5061,44 +5104,8 @@ impl Renderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         });
-        let static_entity_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Static block entities"),
-                layout: Some(&static_entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &static_entity_shader,
-                    entry_point: Some("vs_static_entity"),
-                    compilation_options: Default::default(),
-                    buffers: &static_entity_vertex,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &static_entity_shader,
-                    entry_point: Some("fs_entity_unmarked"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &linear_blend::frame_constants(frame_format, linear_light),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        // fs_entity's discard handles binary cutout alpha. Any
-                        // sprite with fractional alpha stays on the blended
-                        // dynamic entity path.
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+        let static_entity_pipeline = static_entities(None, "fs_entity_unmarked");
+        let static_text_pipeline = static_entities(Some(alpha_blend), "fs_entity");
         let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Energy swirls",
             cull_mode: None,
@@ -5904,6 +5911,7 @@ impl Renderer {
             cube: Default::default(),
             entity_pipeline,
             static_entity_pipeline,
+            static_text_pipeline,
             weather,
             crumbling_pipeline,
             shadow_blob_pipeline,
@@ -12245,6 +12253,7 @@ impl Renderer {
                             capacity,
                             revision: 0,
                             vertices: 0,
+                            blended: false,
                         },
                     );
                 }
@@ -12284,6 +12293,7 @@ impl Renderer {
                 static_bytes_uploaded += vertices * std::mem::size_of::<Vertex>() as u64;
                 gpu.revision = snapshot.revision;
                 gpu.vertices = vertices as u32;
+                gpu.blended = snapshot.blended;
             }
             if missed {
                 self.static_entity_pool.clear();
@@ -14258,30 +14268,39 @@ impl Renderer {
             }
             if static_entity_quads > 0 {
                 pass.stage(self.own_timing.as_mut(), "static block entities");
-                external::set_entity_pipeline(
-                    &mut pass,
-                    entity_stage,
-                    &self.static_entity_pipeline,
-                    true,
-                    self.entity_quads.group(),
-                );
-                pass.set_bind_group(0, &self.entity_group, &[]);
-                pass.set_bind_group(1, &self.static_entity_group, &[]);
-                pass.set_index_buffer(
-                    self.static_entity_indices.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                for section in frame.visible_static_block_entity_sections {
-                    let Some(gpu) = self.static_entity_sections.get(section) else {
-                        continue;
-                    };
-                    let quads = gpu.vertices / 4;
-                    if quads == 0 {
-                        continue;
+                for (blended, pipeline) in [
+                    (false, &self.static_entity_pipeline),
+                    (true, &self.static_text_pipeline),
+                ] {
+                    let mut set = false;
+                    for section in frame.visible_static_block_entity_sections {
+                        let Some(gpu) = self.static_entity_sections.get(section) else {
+                            continue;
+                        };
+                        let quads = gpu.vertices / 4;
+                        if quads == 0 || gpu.blended != blended {
+                            continue;
+                        }
+                        if !set {
+                            set = true;
+                            external::set_entity_pipeline(
+                                &mut pass,
+                                entity_stage.map(|stage| stage.for_retained(blended)),
+                                pipeline,
+                                true,
+                                self.entity_quads.group(),
+                            );
+                            pass.set_bind_group(0, &self.entity_group, &[]);
+                            pass.set_bind_group(1, &self.static_entity_group, &[]);
+                            pass.set_index_buffer(
+                                self.static_entity_indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                        }
+                        pass.set_vertex_buffer(0, gpu.buffer.slice(..));
+                        pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
+                        pass.draw_indexed(0..quads * 6, 0, 0..1);
                     }
-                    pass.set_vertex_buffer(0, gpu.buffer.slice(..));
-                    pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
-                    pass.draw_indexed(0..quads * 6, 0, 0..1);
                 }
                 pass.set_bind_group(0, &self.group, &[]);
             }
