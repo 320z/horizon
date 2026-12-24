@@ -2270,6 +2270,7 @@ pub struct Renderer {
     cloud_capacity: u64,
     cloud_index_buffer: wgpu::Buffer,
     cloud_index_capacity: u64,
+    cloud_rebuild: crate::clouds::Rebuild,
     cloud_uniform: wgpu::Buffer,
     cloud_group: wgpu::BindGroup,
     additive_pipeline: wgpu::RenderPipeline,
@@ -5879,6 +5880,7 @@ impl Renderer {
             cloud_capacity: 4,
             cloud_index_buffer,
             cloud_index_capacity: 6,
+            cloud_rebuild: Default::default(),
             cloud_uniform,
             cloud_group,
             additive_pipeline,
@@ -6447,7 +6449,7 @@ impl Renderer {
         }
         // The camera's transform was written by commands that never ran.
         self.static_entity_camera = None;
-        self.cloud_mesh.forget();
+        self.cloud_rebuild.forget();
         self.border_stale = true;
         self.animations.forget();
         self.material_animations.forget();
@@ -7878,6 +7880,7 @@ impl Renderer {
         // The clouds grew to the tallest layer drawn; a new renderer makes four vertices
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
         self.cloud_mesh = Default::default();
+        self.cloud_rebuild.release();
         let cloud_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
         let cloud_size = 4 * std::mem::size_of::<Vertex>() as u64;
         if let Some(buffer) =
@@ -11737,93 +11740,48 @@ impl Renderer {
         // cloud program still draws the vanilla mesh.
         let mod_clouds = native_render::world_clouds_hooked() && !oit_on && !pack_draws_clouds;
         let native_clouds = self.executor.is_none_or(|c| !c.hides_clouds) && !mod_clouds;
-        let (cloud_quads, cloud_offset, cloud_alpha) = if let Some(input) =
-            frame.clouds.as_ref().filter(|_| native_clouds)
-        {
-            let (rebuilt, uniform) =
-                crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
-            let vertices = self.cloud_mesh.vertex_count() as u64;
-            if rebuilt && vertices > 0 {
-                if vertices > self.cloud_capacity {
-                    let capacity = vertices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<Vertex>() as u64;
-                    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-                    let made = frame_targets::buffer(&self.device, "Cloud vertices", size, usage);
-                    let Some(buffer) = made else {
-                        // The mesh is uploaded again once there is room.
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
+        let (cloud_quads, cloud_offset, cloud_alpha) =
+            if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
+                let prepared = crate::spans::time("clouds", || {
+                    let target = crate::clouds::Target {
+                        mesh: &mut self.cloud_mesh,
+                        vertices: &mut self.cloud_buffer,
+                        capacity: &mut self.cloud_capacity,
+                        indices: &mut self.cloud_index_buffer,
+                        index_capacity: &mut self.cloud_index_capacity,
                     };
-                    self.cloud_capacity = capacity;
-                    self.cloud_buffer = buffer;
-                }
-                let tile_indices = self.cloud_mesh.tile_indices.len() as u64;
-                if tile_indices > self.cloud_index_capacity {
-                    let capacity = tile_indices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<u32>() as u64;
-                    let usage = wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST;
-                    let made =
-                        frame_targets::buffer(&self.device, "Cloud tile indices", size, usage);
-                    let Some(buffer) = made else {
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
-                    };
-                    self.cloud_index_capacity = capacity;
-                    self.cloud_index_buffer = buffer;
-                }
-                let mesh = &self.cloud_mesh;
-                let bytes = vertices * std::mem::size_of::<Vertex>() as u64;
-                self.uploads.write_buffer(
-                    &mut encoder,
-                    &self.cloud_buffer,
-                    0,
-                    bytes,
-                    |mut view| {
-                        let mut at = 0;
-                        mesh.write_vertices(|quad| {
-                            let quad: &[u8] = bytemuck::cast_slice(quad);
-                            view.slice(at..at + quad.len()).copy_from_slice(quad);
-                            at += quad.len();
-                        });
-                    },
-                );
+                    self.cloud_rebuild
+                        .prepare(target, &self.device, &self.queue, input)
+                });
+                let Some((quads, uniform)) = prepared else {
+                    // The mesh is built again once there is room.
+                    self.cloud_rebuild.forget();
+                    return self.abandon_frame(frame_targets::Abandoned::grown(
+                        encoder,
+                        copies,
+                        surface_frame,
+                        fg_frames,
+                        backstop,
+                    ));
+                };
                 self.uploads.buffer(
                     &mut encoder,
-                    &self.cloud_index_buffer,
+                    &self.cloud_uniform,
                     0,
-                    bytemuck::cast_slice(&self.cloud_mesh.tile_indices),
+                    bytemuck::bytes_of(&uniform),
                 );
-            }
-            self.uploads.buffer(
-                &mut encoder,
-                &self.cloud_uniform,
-                0,
-                bytemuck::bytes_of(&uniform),
-            );
-            ((vertices / 4) as u32, uniform.offset(), uniform.alpha())
-        } else {
-            (0, [0.0; 3], 0.0)
-        };
+                (quads, uniform.offset(), uniform.alpha())
+            } else {
+                (0, [0.0; 3], 0.0)
+            };
         // Cull the 16 angular cloud sectors against the camera frustum on the
         // stack (zero heap allocation, coalescing into 1–2 draw calls per pass).
         let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);
         let mut cloud_range_count = 0usize;
         if cloud_quads > 0 {
-            let top_y = self.cloud_mesh.tile_top();
+            let top_y = self.cloud_rebuild.tile_top();
             let [ox, oy, oz] = cloud_offset;
-            let tiles = self.cloud_mesh.tiles();
+            let tiles = self.cloud_rebuild.tiles();
             let n = tiles.len();
             if (4..=16).contains(&n) {
                 let mut min_x = [0.0f32; 16];
