@@ -2884,6 +2884,8 @@ mod native_entity_tests;
 #[cfg(test)]
 mod dimension_transition_tests;
 #[cfg(test)]
+mod map_session_tests;
+#[cfg(test)]
 mod previous_game_mode_tests;
 
 #[cfg(test)]
