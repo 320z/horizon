@@ -546,7 +546,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::SimpleDistantMobs,
                             Medium,
-                            "Far mobs animate less often and lose armor and held items.",
+                            "Far mobs animate less. Far mobs and players show no armor or held items.",
                         ),
                         e(crate::extras::Item::LodZoomDetail, Low),
                         h(
@@ -1816,6 +1816,7 @@ impl Item {
                         | H::GraphicsApi
                         | H::TerrainPipeline
                         | H::TranslucentBatching
+                        | H::SimpleDistantMobs
                 )
                 | Item::Vanilla(
                     Opt::GuiScale
