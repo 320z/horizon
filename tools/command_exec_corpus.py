@@ -3054,6 +3054,10 @@ def advancement_reward_fixtures(group_names):
         fixtures.update({'h24861:worn': sword({'minecraft:damage': {'damage': 5}}),
                          'h24861:sharp': sword({'minecraft:enchantments': [{'enchantments': 'minecraft:sharpness'}]}),
                          'h24861:smite': sword({'minecraft:enchantments': [{'enchantments': 'minecraft:smite'}]})})
+        fixtures['h12904:both'] = {'criteria': {'held': {'trigger': 'minecraft:inventory_changed',
+            'conditions': {'items': [{'items': 'minecraft:iron_sword'}, {'items': 'minecraft:stone'}]}}}}
+        fixtures['h12904:helmet'] = {'criteria': {'held': {'trigger': 'minecraft:inventory_changed',
+            'conditions': {'items': [{'items': 'minecraft:iron_helmet'}]}}}}
     if 'crafting recipe priority' in group_names:
         fixtures.update({f'h295:{name}': {'criteria': {'crafted': {
                              'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {'recipes': recipe}}}}
@@ -7336,6 +7340,26 @@ def inventory_changed_components():
         ops += [cmd('/item replace entity @s hotbar.0 with ' + stack), {'op': 'tick', 'n': 2},
                 cmd('/execute if items entity @s hotbar.0 minecraft:iron_sword', expect_result=1),
                 granted('h24861:worn', worn), granted('h24861:sharp', sharp), granted('h24861:smite', False)]
+    # A single predicate sees only the changed stack, multiple predicates see the inventory.
+    ops += setup('/item replace entity @s hotbar.1 with stone')
+    ops += [{'op': 'tick', 'n': 2}, granted('h12904:both', True)]
+    ops += setup('/advancement revoke @s only h24861:worn', '/advancement revoke @s only h12904:both')
+    ops += [cmd('/item replace entity @s hotbar.2 with dirt'), {'op': 'tick', 'n': 2},
+            granted('h24861:worn', False), granted('h12904:both', True),
+            cmd('/item replace entity @s hotbar.3 with iron_sword[damage=5]'), {'op': 'tick', 'n': 2},
+            granted('h24861:worn', True)]
+    # A chest has no armor or offhand slots. The next player menu broadcast
+    # sees both changes against the equipment held before opening the chest.
+    ops += setup('/setblock 8 229 8 stone', '/tp @s 8.5 230 8.5 0 0', '/setblock 10 230 8 chest',
+                 '/advancement revoke @s only h12904:helmet')
+    ops += [{'op': 'use_block', 'pos': [10, 230, 8], 'face': 1, 'sequence': 1},
+            {'op': 'menu_state', 'label': 'inventory-chest', 'expect_observation': {'own_slots': 27}},
+            cmd('/item replace entity @s armor.head with iron_helmet', expect_result=1),
+            cmd('/item replace entity @s weapon.offhand with iron_sword[enchantments={smite:1}]', expect_result=1),
+            {'op': 'tick', 'n': 2}, granted('h12904:helmet', False), granted('h24861:smite', False),
+            {'op': 'close_menu'}, {'op': 'tick', 'n': 2},
+            granted('h12904:helmet', True), granted('h24861:smite', True)]
+    ops += setup('/setblock 10 230 8 air', '/setblock 8 229 8 air')
     return ops + setup('/clear @s')
 
 
