@@ -384,7 +384,11 @@ impl Game<'_> {
         motion
             .collision_exclusions
             .clone_from(&g.collision_exclusions);
-        let _ = motion.set_health(g.health, false);
+        // Only a health the record changed: the same one again would be cut to a maximum that
+        // is lowered for now, which `refreshDirtyAttributes` does at the end of the tick.
+        if motion.health.health().to_bits() != g.health.to_bits() {
+            let _ = motion.set_health(g.health, false);
+        }
         motion.health.food.food = g.food;
         motion.health.food.saturation = g.saturation;
         let mut player = Some(*motion);
@@ -624,6 +628,7 @@ impl Game<'_> {
                     .all(|(a, b)| same(a.as_ref(), b.as_ref()))
                 && same(eq[self.armor.len()].as_ref(), selected_item)
         });
+        let absorption = self.new_body_absorption();
         if !unchanged && (play.equipped.is_none() || self.held_item_ticked()) {
             let mut equipped: Vec<Option<ItemStack>> = self.armor.to_vec();
             equipped.push(selected_item.cloned());
@@ -635,6 +640,7 @@ impl Game<'_> {
         // entity through a level change, with its attributes and effects.
         if fresh {
             self.apply_effect_status();
+            self.settle_new_body_absorption(absorption);
         }
         self.update_totem_ready();
         let building_boxes = std::mem::replace(&mut self.lan_building_boxes, other_boxes);
