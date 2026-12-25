@@ -149,6 +149,132 @@ pub fn compare(server: &[Entry], client: &[Entry]) -> Difference {
     difference
 }
 
+/// Vanilla 26.4's diagnostic mod-list channel (`ModListPayload`): every
+/// vanilla client sends it once, right after brand at login-finished, always
+/// with an empty entry map. This channel is a read-only mirror for servers:
+/// Horizon's own [`CHANNEL`] join check above stays authoritative and this
+/// one never gates a join.
+pub const VANILLA_CHANNEL: &str = "minecraft:mod_list";
+/// `ModListPayload.MAX_MOD_ENTRY_COUNT`.
+pub const VANILLA_MAX_ENTRIES: usize = 8192;
+/// `ModListPayload.MAX_MOD_ID_SIZE`.
+pub const VANILLA_MAX_ID_SIZE: usize = 256;
+/// `PropertyMap.MAX_PROPERTY_COUNT`.
+pub const VANILLA_MAX_PROP_COUNT: usize = 32;
+/// `PropertyMap.MAX_PROPERTY_ID_SIZE`.
+pub const VANILLA_MAX_PROP_ID_SIZE: usize = 64;
+/// `PropertyMap.MAX_PROPERTY_VALUE_SIZE`.
+pub const VANILLA_MAX_PROP_VALUE_SIZE: usize = 128;
+
+/// One entry of vanilla's mod list: a mod identifier and its properties.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VanillaEntry {
+    pub id: String,
+    pub properties: Vec<(String, String)>,
+}
+
+/// Vanilla's identifier rules (`Identifier.tryParse`): at most one colon, a
+/// non-empty path, lowercase/digits/`_.-` in the namespace and those plus
+/// `/` in the path. An absent namespace defaults to `minecraft` on decode.
+fn valid_vanilla_identifier(value: &str) -> bool {
+    let (namespace, path) = match value.split_once(':') {
+        Some((namespace, path)) => {
+            if path.contains(':') {
+                return false;
+            }
+            (namespace, path)
+        }
+        None => ("", value),
+    };
+    !path.is_empty()
+        && namespace
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
+        && path
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/".contains(&c))
+}
+
+fn read_vanilla_identifier(r: &mut Reader, max: usize) -> Result<String> {
+    let value = r.string(max)?;
+    if !valid_vanilla_identifier(&value) {
+        return Err(Error::new("vanilla mod list: invalid identifier"));
+    }
+    Ok(value)
+}
+
+/// A vanilla mod list as payload bytes: a varint entry count, then per entry
+/// the mod identifier and its property map (varint count, identifier keys,
+/// string values). The empty list is the single byte `0x00`, exactly what a
+/// vanilla client sends. Entries are written as given; [`decode_vanilla`]
+/// enforces the limits on the way in.
+pub fn encode_vanilla(entries: &[VanillaEntry]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.varint(entries.len() as i32);
+    for entry in entries {
+        w.string(&entry.id);
+        w.varint(entry.properties.len() as i32);
+        for (key, value) in &entry.properties {
+            w.string(key);
+            w.string(value);
+        }
+    }
+    w.data
+}
+
+/// A vanilla mod list payload's entries, or an error for anything outside
+/// vanilla's limits (entry count, identifier sizes and validity, property
+/// count and value size, all counted in UTF-16 units like vanilla's
+/// `stringUtf8`).
+pub fn decode_vanilla(data: &[u8]) -> Result<Vec<VanillaEntry>> {
+    let mut r = Reader::new(data);
+    let count = r.varint()?;
+    if !(0..=VANILLA_MAX_ENTRIES as i32).contains(&count) {
+        return Err(Error::new(format!("vanilla mod list: {count} entries")));
+    }
+    let mut entries = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let id = read_vanilla_identifier(&mut r, VANILLA_MAX_ID_SIZE)?;
+        let prop_count = r.varint()?;
+        if !(0..=VANILLA_MAX_PROP_COUNT as i32).contains(&prop_count) {
+            return Err(Error::new(format!(
+                "vanilla mod list: {prop_count} properties"
+            )));
+        }
+        let mut properties = Vec::with_capacity(prop_count as usize);
+        for _ in 0..prop_count {
+            let key = read_vanilla_identifier(&mut r, VANILLA_MAX_PROP_ID_SIZE)?;
+            let value = r.string(VANILLA_MAX_PROP_VALUE_SIZE)?;
+            properties.push((key, value));
+        }
+        entries.push(VanillaEntry { id, properties });
+    }
+    if r.remaining() > 0 {
+        return Err(Error::new("vanilla mod list: trailing bytes"));
+    }
+    Ok(entries)
+}
+
+/// The entries this client publishes on [`VANILLA_CHANNEL`]: its shared
+/// (both-side) mods as vanilla entries, each carrying its version under the
+/// `version` property. Entries vanilla's wire limits cannot express (an
+/// invalid or overlong identifier, an overlong version) are left out; the
+/// authoritative list still crosses on [`CHANNEL`].
+pub fn vanilla_publish(entries: &[Entry]) -> Vec<VanillaEntry> {
+    entries
+        .iter()
+        .filter(|entry| entry.side == Side::Both)
+        .filter(|entry| valid_vanilla_identifier(&entry.id))
+        .filter(|entry| entry.id.encode_utf16().count() <= VANILLA_MAX_ID_SIZE)
+        .filter(|entry| entry.version.encode_utf16().count() <= VANILLA_MAX_PROP_VALUE_SIZE)
+        .take(VANILLA_MAX_ENTRIES)
+        .map(|entry| VanillaEntry {
+            id: entry.id.clone(),
+            properties: vec![("version".into(), entry.version.clone())],
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +423,85 @@ mod tests {
                 "m0 1", "m1 1", "m2 1", "m3 1", "m4 1", "m5 1", "m6 1", "m7 1", "m8 1"
             ]
         );
+    }
+
+    fn vanilla_entry(id: &str, properties: &[(&str, &str)]) -> VanillaEntry {
+        VanillaEntry {
+            id: id.into(),
+            properties: properties
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn vanilla_empty_list_is_one_zero_byte() {
+        assert_eq!(encode_vanilla(&[]), vec![0]);
+        assert_eq!(decode_vanilla(&[0]).unwrap(), []);
+    }
+
+    #[test]
+    fn vanilla_entries_round_trip_with_properties() {
+        let entries = vec![
+            vanilla_entry(
+                "example:ruby",
+                &[("version", "1.2.0"), ("authors", "someone")],
+            ),
+            vanilla_entry("plain", &[]),
+        ];
+        assert_eq!(decode_vanilla(&encode_vanilla(&entries)).unwrap(), entries);
+    }
+
+    #[test]
+    fn vanilla_limits_are_refused() {
+        let mut w = Writer::new();
+        w.varint(VANILLA_MAX_ENTRIES as i32 + 1);
+        assert!(decode_vanilla(&w.data).is_err());
+        let long_id = vanilla_entry(&"a".repeat(VANILLA_MAX_ID_SIZE + 1), &[]);
+        assert!(decode_vanilla(&encode_vanilla(&[long_id])).is_err());
+        let many_props: Vec<(String, String)> = (0..VANILLA_MAX_PROP_COUNT + 1)
+            .map(|i| (format!("p{i}"), String::new()))
+            .collect();
+        let many = VanillaEntry {
+            id: "ruby".into(),
+            properties: many_props,
+        };
+        assert!(decode_vanilla(&encode_vanilla(&[many])).is_err());
+        let long_key = vanilla_entry("ruby", &[(&"p".repeat(VANILLA_MAX_PROP_ID_SIZE + 1), "1")]);
+        assert!(decode_vanilla(&encode_vanilla(&[long_key])).is_err());
+        let long_value = vanilla_entry(
+            "ruby",
+            &[("version", &"v".repeat(VANILLA_MAX_PROP_VALUE_SIZE + 1))],
+        );
+        assert!(decode_vanilla(&encode_vanilla(&[long_value])).is_err());
+        let invalid = vanilla_entry("Bad Id", &[]);
+        assert!(decode_vanilla(&encode_vanilla(&[invalid])).is_err());
+        let mut trailing = encode_vanilla(&[]);
+        trailing.push(0);
+        assert!(decode_vanilla(&trailing).is_err());
+    }
+
+    #[test]
+    fn vanilla_publish_keeps_only_expressible_shared_mods() {
+        let list = [
+            entry("ruby", "1.0", Side::Both),
+            entry("Bad Id", "1.0", Side::Both),
+            entry(
+                "chatty",
+                &"v".repeat(VANILLA_MAX_PROP_VALUE_SIZE + 1),
+                Side::Both,
+            ),
+            entry("minimap", "2.0", Side::Client),
+            entry("admin", "3.0", Side::Server),
+        ];
+        let published = vanilla_publish(&list);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].id, "ruby");
+        assert_eq!(
+            published[0].properties,
+            vec![("version".into(), "1.0".into())]
+        );
+        assert!(decode_vanilla(&encode_vanilla(&published)).is_ok());
     }
 }
