@@ -8965,6 +8965,10 @@ impl Game<'_> {
                     Some(sound) => {
                         consume = true;
                         eat = sound;
+                        // Hoglin.mobInteract: setPersistenceRequired once it took the food.
+                        if species == Species::Hoglin {
+                            self.mobs[index].persistent = true;
+                        }
                         // Axolotl.usePlayerItem: a tropical fish bucket is
                         // emptied into a water bucket in its place.
                         if species == Species::Axolotl && &*item == "minecraft:tropical_fish_bucket"
