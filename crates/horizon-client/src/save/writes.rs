@@ -584,8 +584,8 @@ impl SaveDir {
                     .as_deref()
                     .and_then(Backend::storage_failure)
                     .is_some();
-                for (folder, mut outcome) in [(kind, failures), (Folder::Poi, poi_failures)] {
-                    if let Some(error) = outcome.batch {
+                for (folder, outcome) in [(kind, &failures), (Folder::Poi, &poi_failures)] {
+                    if let Some(error) = &outcome.batch {
                         let message = format!("failed to write {} files: {error}", folder.name());
                         if !storage_failed {
                             log::warn!("Horizon: {message}");
@@ -612,12 +612,21 @@ impl SaveDir {
                             }
                             let key = (folder, k.0, k.1);
                             if pending.get(&key).is_some_and(|p| p.0 == *seq) {
-                                if let Some(error) = outcome.records.remove(k) {
+                                // A terrain failure skips the paired POI write.
+                                // Keep both snapshots pending, reporting the cause only once.
+                                let error = outcome.records.get(k).or_else(|| {
+                                    if folder == Folder::Poi {
+                                        failures.records.get(k)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(error) = error {
                                     rejected.insert(
                                         key,
                                         Rejection {
                                             sequence: *seq,
-                                            error,
+                                            error: error.clone(),
                                         },
                                     );
                                 } else {
@@ -678,6 +687,8 @@ impl SaveDir {
         }
         let mut errors: Vec<_> = rejected.values().map(|r| r.error.as_str()).collect();
         errors.sort_unstable();
+        // A skipped POI write carries its terrain's error.
+        errors.dedup();
         Err(format!("unsaved {}", errors.join("; ")).into())
     }
 
