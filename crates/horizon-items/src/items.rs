@@ -2762,42 +2762,9 @@ impl<R: RandomSource> LootContext<'_, R> {
             "minecraft:match_block" | "minecraft:block_state_property" => self
                 .items
                 .matches_block_state(c, self.block, self.properties),
-            "minecraft:match_tool" => {
-                let items = &c["predicate"]["items"];
-                let items_ok = match (self.held, items) {
-                    (_, Value::Null) => self.held.is_some(),
-                    (Some(h), Value::String(s)) => match s.strip_prefix('#') {
-                        Some(tag) => self
-                            .items
-                            .item_tags
-                            .get(tag)
-                            .is_some_and(|t| t.contains(&*h.item)),
-                        None => **s == *h.item,
-                    },
-                    _ => false,
-                };
-                // ItemPredicate "minecraft:enchantments": each entry needs a level in range.
-                let enchants_ok = c["predicate"]["predicates"]["minecraft:enchantments"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .all(|e| {
-                        let level =
-                            self.enchantment_level(e["enchantments"].as_str().unwrap_or(""));
-                        let min = e["levels"]["min"].as_u64().unwrap_or(1) as u32;
-                        let max = e["levels"]["max"].as_u64().map_or(u32::MAX, |m| m as u32);
-                        level >= min.max(1) && level <= max
-                    });
-                let custom_ok = c["predicate"]["predicates"]
-                    .get("minecraft:custom_data")
-                    .is_none_or(|pattern| {
-                        horizon_world::loot::custom_data_matches(
-                            pattern,
-                            self.held.and_then(ItemStack::custom_data),
-                        )
-                    });
-                items_ok && enchants_ok && custom_ok
-            }
+            "minecraft:match_tool" => self
+                .held
+                .is_some_and(|held| self.item_matches(&c["predicate"], held)),
             // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
             // parameter, absent from every loot context vanilla builds
             // (only `Enchantment.locationContext` sets it), and absent
@@ -2893,6 +2860,71 @@ impl<R: RandomSource> LootContext<'_, R> {
             }
             _ => false,
         }
+    }
+    /// `ItemPredicate.test` for the fields this engine reads: `items` (an id, a
+    /// tag or a list), `count`, exact `components`, `enchantments` and `custom_data`.
+    fn item_matches(&self, p: &Value, stack: &ItemStack) -> bool {
+        // MinMaxBounds.Ints: a number is an exact bound.
+        let within = |bounds: &Value, n: u32| match bounds.as_i64() {
+            Some(exact) => i64::from(n) == exact,
+            None => {
+                bounds["min"].as_i64().is_none_or(|m| i64::from(n) >= m)
+                    && bounds["max"].as_i64().is_none_or(|m| i64::from(n) <= m)
+            }
+        };
+        let named = |id: &str| match id.strip_prefix('#') {
+            Some(tag) => self.items.item_in_tag(tag, &stack.item),
+            None => loot_namespaced(id) == *stack.item,
+        };
+        let items_ok = match &p["items"] {
+            Value::Null => true,
+            Value::String(id) => named(id),
+            Value::Array(ids) => ids.iter().filter_map(Value::as_str).any(named),
+            _ => false,
+        };
+        // EnchantmentsPredicate: each entry needs one of its enchantments (any
+        // at all when it names none) at a level in range.
+        let enchants_ok = p["predicates"]["minecraft:enchantments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|e| {
+                Self::enchant_pool(&self.items.enchantments, &e["enchantments"])
+                    .iter()
+                    .map(|id| stack.enchantment_level(id))
+                    .chain(
+                        stack
+                            .enchantments()
+                            .iter()
+                            .filter(|_| e["enchantments"].is_null())
+                            .map(|(_, level)| *level),
+                    )
+                    .any(|level| level > 0 && within(&e["levels"], level))
+            });
+        let custom_ok = p["predicates"]
+            .get("minecraft:custom_data")
+            .is_none_or(|pattern| {
+                horizon_world::loot::custom_data_matches(pattern, stack.custom_data())
+            });
+        // DataComponentExactPredicate: the stack's value, or its item's, equals each.
+        let components_ok = p["components"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .all(|(id, want)| {
+                let id = loot_namespaced(id);
+                let wants = if id == "minecraft:custom_data" {
+                    custom_data_tags(want).unwrap_or_default()
+                } else {
+                    vec![horizon_client_core::scoreboard::json_to_tag(want)]
+                };
+                stack.component(&id, self.items).is_some_and(|have| {
+                    wants
+                        .iter()
+                        .any(|want| crate::item_data::same_component_value(&id, &have, want))
+                })
+            });
+        items_ok && within(&p["count"], stack.count) && enchants_ok && custom_ok && components_ok
     }
     /// `EntryBase.getWeight`: `max(floor(weight + quality * luck), 0)`. The
     /// pool consumer keeps a candidate iff this is positive, so expansion
@@ -3257,9 +3289,14 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// one id; every enchantment when absent (`registryAccess().listElements`).
     fn enchant_pool(e: &crate::enchant::Enchantments, options: &Value) -> Vec<Arc<str>> {
         match options {
-            Value::String(s) if s.starts_with('#') => e.tag(s).to_vec(),
-            Value::String(s) => vec![Arc::from(s.as_str())],
-            Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(Arc::from)).collect(),
+            Value::String(s) => match s.strip_prefix('#') {
+                Some(tag) => e.tag(&loot_namespaced(tag)).to_vec(),
+                None => vec![Arc::from(loot_namespaced(s))],
+            },
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|x| Some(Arc::from(loot_namespaced(x.as_str()?))))
+                .collect(),
             _ => e.list.iter().map(|x| Arc::clone(&x.id)).collect(),
         }
     }
@@ -7214,6 +7251,45 @@ mod tests {
         assert_eq!(container[0].0, 2);
         assert_eq!(&*container[0].1.item, "minecraft:apple");
         assert_eq!(container[0].1.count, 1);
+    }
+
+    /// `ItemPredicate` in `match_tool`: a list of items, a count, components and
+    /// any enchantment in a level range.
+    #[test]
+    fn item_predicates_read_lists_counts_and_any_enchantment() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let mut tool = ItemStack::new("minecraft:iron_axe", 1);
+        tool.enchant("minecraft:sharpness", 3);
+        tool.data_mut()
+            .set_loot_name("minecraft:custom_name", &json!("Keep"));
+        let any =
+            |levels: Value| json!({"predicates":{"minecraft:enchantments":[{"levels":levels}]}});
+        for (predicate, holds) in [
+            (
+                json!({"items":["minecraft:shears","minecraft:iron_axe"]}),
+                true,
+            ),
+            (json!({"items":["minecraft:shears"]}), false),
+            (json!({"count":1}), true),
+            (json!({"count":{"min":2}}), false),
+            (
+                json!({"predicates":{"minecraft:enchantments":[{"enchantments":["sharpness"]}]}}),
+                true,
+            ),
+            (json!({"components":{"custom_name":"Keep"}}), true),
+            (json!({"components":{"custom_name":"Other"}}), false),
+            (json!({"components":{"minecraft:lore":["x"]}}), false),
+            (any(json!({"min":3})), true),
+            (any(json!(2)), false),
+        ] {
+            let table = json!({"pools":[{"rolls":1,
+                "condition":{"type":"minecraft:match_tool","predicate":predicate},
+                "entries":[{"type":"minecraft:item","name":"minecraft:stick"}]}]});
+            let drops =
+                ctx(&items, Some(&tool), &props, "").evaluate(&table, &mut LegacyRandom::new(1));
+            assert_eq!(!drops.is_empty(), holds, "{predicate}");
+        }
     }
 
     /// `SetContainerLootTableFunction`, `SetFireworksFunction` and
