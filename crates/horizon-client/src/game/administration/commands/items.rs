@@ -598,6 +598,31 @@ impl Game<'_> {
         };
         (size > 0).then_some(size)
     }
+    /// `BaseContainerBlockEntity.setItem` and `ListBackedContainer.setItemNoUpdate`
+    /// cap the stored stack. Chiseled bookshelves override setItem, and the
+    /// single-item containers and mod containers have their own writers.
+    fn limit_block_stack(&self, pos: [i32; 3], stack: &mut ItemStack) {
+        if matches!(
+            self.world.block_entities.get(&(pos[0], pos[1], pos[2])),
+            Some(
+                BlockEntity::Chest(_)
+                    | BlockEntity::Furnace(_)
+                    | BlockEntity::Brewing(_)
+                    | BlockEntity::Crafter(_)
+                    | BlockEntity::Shelf(_)
+            )
+        ) {
+            crate::furnace::limit_size(world_items!(self), stack);
+        }
+    }
+
+    fn is_bookshelf_book(&self, stack: &ItemStack) -> bool {
+        self.items()
+            .item_tags
+            .get("minecraft:bookshelf_books")
+            .is_some_and(|books| books.contains(&*stack.item))
+    }
+
     /// `Container.setItem`: each container decides whether to call `setChanged`.
     fn block_slot_set(&mut self, p: [i32; 3], i: usize, mut stack: Option<ItemStack>) -> bool {
         let key = (p[0], p[1], p[2]);
@@ -605,12 +630,10 @@ impl Game<'_> {
             return false;
         };
         self.unpack_loot(crate::game::container_loot::LootTarget::Block(key), None);
-        let book = stack.as_ref().is_none_or(|s| {
-            self.items()
-                .item_tags
-                .get("minecraft:bookshelf_books")
-                .is_some_and(|m| m.contains(&*s.item))
-        });
+        if let Some(stack) = &mut stack {
+            self.limit_block_stack(p, stack);
+        }
+        let book = stack.as_ref().is_none_or(|s| self.is_bookshelf_book(s));
         let recipes = world_recipes!(self);
         let items = world_items!(self);
         // `ChiseledBookShelfBlockEntity.setItem`: the slot written is the one
@@ -623,9 +646,6 @@ impl Game<'_> {
             }
             // HopperBlockEntity.setItem stores the stack without setChanged.
             Some(BlockEntity::Chest(slots)) if slots.len() == HOPPER_SLOTS => {
-                if let Some(stack) = &mut stack {
-                    crate::furnace::limit_size(items, stack);
-                }
                 slots[i] = stack;
                 notify = false;
             }
@@ -638,11 +658,6 @@ impl Game<'_> {
                 return true;
             }
             Some(BlockEntity::Furnace(f)) => {
-                // `AbstractFurnaceBlockEntity.setItem` limits every slot it
-                // stores, not only the input `set_input` above restarts on.
-                if let Some(stack) = &mut stack {
-                    crate::furnace::limit_size(items, stack);
-                }
                 f.items[i] = stack;
                 notify = false;
             }
@@ -754,7 +769,11 @@ impl Game<'_> {
         stack: Option<ItemStack>,
     ) -> bool {
         let stack = stack.filter(|s| s.count > 0 && &*s.item != "minecraft:air");
-        self.equipment_slot_accepts(slot, &stack) && self.slot_set(slot, stack)
+        let written = self.equipment_slot_accepts(slot, &stack) && self.slot_set(slot, stack);
+        if written && let Slot::Block([x, y, z], _) = slot {
+            self.post_shelf_activation((*x, *y, *z));
+        }
+        written
     }
     /// `SimpleContainer.setItem`'s limit for an ender chest slot: capped at
     /// `min(99, stack.getMaxStackSize())` (`Container.getMaxStackSize`), the
@@ -788,8 +807,7 @@ impl Game<'_> {
             return self.slot_set_by_command(slot, stack);
         }
         let mut stack = self.ender_limited(slot, stack);
-        // HopperBlockEntity.setItem and AbstractFurnaceBlockEntity.setItem
-        // cap every slot. Prepare the mint for the amount actually stored.
+        // Prepare the mint for the amount the slot will actually store.
         let block = match slot {
             Slot::Block(pos, _) => Some(*pos),
             Slot::Guest(_, inner) => match &**inner {
@@ -798,13 +816,17 @@ impl Game<'_> {
             },
             _ => None,
         };
-        if let Some(pos) = block
-            && let Some(entity) = self.world.block_entities.get(&(pos[0], pos[1], pos[2]))
-            && (matches!(entity, BlockEntity::Furnace(_))
-                || matches!(entity, BlockEntity::Chest(slots) if slots.len() == HOPPER_SLOTS))
-            && let Some(stack) = &mut stack
-        {
-            crate::furnace::limit_size(world_items!(self), stack);
+        if let (Some(pos), Some(item)) = (block, &mut stack) {
+            // Container.getSlot reports success even when
+            // ChiseledBookShelfBlockEntity.setItem ignores a non-book.
+            if matches!(
+                self.world.block_entities.get(&(pos[0], pos[1], pos[2])),
+                Some(BlockEntity::ChiseledBookshelf(_))
+            ) && !self.is_bookshelf_book(item)
+            {
+                return self.slot_set_by_command(slot, stack);
+            }
+            self.limit_block_stack(pos, item);
         }
         let event = stack
             .as_mut()
@@ -863,6 +885,25 @@ impl Game<'_> {
         }
     }
 
+    fn store_ender_slot(&mut self, i: usize, stack: Option<ItemStack>) -> bool {
+        let Some(slot) = self.ender_items.get_mut(i) else {
+            return false;
+        };
+        *slot = stack.clone();
+        // Closing an open ender menu copies its slots back over ender_items.
+        // Mirror writes only while the same block entity is open.
+        if let Some((key, expected)) = self.ender_open
+            && expected.is_none_or(|generation| {
+                self.world.block_entities.generation(&key) == Some(generation)
+            })
+            && let Some(BlockEntity::Chest(items)) = self.world.block_entities.get_mut(&key)
+            && let Some(open) = items.get_mut(i)
+        {
+            *open = stack;
+        }
+        true
+    }
+
     /// Put a stack (or nothing) in a slot; false when the slot cannot take it.
     pub(in crate::game) fn slot_set(&mut self, s: &Slot, stack: Option<ItemStack>) -> bool {
         self.slot_set_with_effects(s, stack, true)
@@ -895,7 +936,7 @@ impl Game<'_> {
                 };
                 *slot = stack;
                 component.store(&mut outer, slots);
-                self.slot_set(parent, Some(outer))
+                self.store_contents_parent(parent, outer)
             }
             Slot::Guest(conn, slot) => self
                 .for_player(Target::Guest(*conn), |g| g.slot_set(slot, stack))
@@ -944,32 +985,7 @@ impl Game<'_> {
                 );
                 true
             }
-            Slot::Ender(i) => {
-                // `SimpleContainer.setItem`: the stack is limited to the
-                // container's max, as the menu's put does.
-                let stack = self.ender_limited(s, stack);
-                match self.ender_items.get_mut(*i) {
-                    Some(slot) => {
-                        *slot = stack.clone();
-                        // An open ender chest menu shows a copy, which closing copies back
-                        // over `ender_items`: the write goes into the copy as well. Only
-                        // mirror into the copy when it is still the same block entity;
-                        // a replacement keeps its own contents.
-                        if let Some((key, expected)) = self.ender_open
-                            && expected.is_none_or(|generation| {
-                                self.world.block_entities.generation(&key) == Some(generation)
-                            })
-                            && let Some(BlockEntity::Chest(items)) =
-                                self.world.block_entities.get_mut(&key)
-                            && let Some(open) = items.get_mut(*i)
-                        {
-                            *open = stack;
-                        }
-                        true
-                    }
-                    None => false,
-                }
-            }
+            Slot::Ender(i) => self.store_ender_slot(*i, self.ender_limited(s, stack)),
             Slot::Mob(id, key) => {
                 let Some(index) = self.mobs.iter().position(|m| m.id == *id) else {
                     return false;
@@ -2219,14 +2235,47 @@ mod ender_mint_tests {
     #[test]
     #[ignore = "daily"]
     fn a_hopper_command_mint_records_the_capped_count() {
+        check_block_mint(HOPPER_SLOTS);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_chest_command_mint_records_the_capped_count() {
+        check_block_mint(27);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn ignored_bookshelf_write_succeeds_without_a_mint() {
+        with_guests(|game| {
+            let mints = Arc::new(Mutex::new(Vec::new()));
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .set_provenance(Some(Arc::new(Mints(mints.clone()))));
+            game.world
+                .block_entities
+                .insert((4, 200, 4), BlockEntity::ChiseledBookshelf(Box::default()));
+            let slot = Slot::Block([4, 200, 4], 0);
+            assert!(game.slot_set_minted_by_command(
+                &slot,
+                Some(ItemStack::new("minecraft:dirt", 1)),
+                None
+            ));
+            assert!(game.slot_get(&slot).is_none());
+            assert!(mints.lock().unwrap().is_empty());
+        });
+    }
+
+    fn check_block_mint(slots: usize) {
         with_guests(|game| {
             let mints = Arc::new(Mutex::new(Vec::new()));
             let sink = Arc::new(Mints(mints.clone()));
             game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
-            game.world.block_entities.insert(
-                (4, 200, 4),
-                BlockEntity::Chest(vec![None; HOPPER_SLOTS]),
-            );
+            game.world
+                .block_entities
+                .insert((4, 200, 4), BlockEntity::Chest(vec![None; slots]));
             let slot = Slot::Block([4, 200, 4], 0);
             assert!(game.slot_set_minted_by_command(
                 &slot,
