@@ -2594,6 +2594,7 @@ dependencies = [
  "horizon-server-files",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-simd",
  "horizon-system",
  "horizon-telemetry",
  "horizon-theme",
