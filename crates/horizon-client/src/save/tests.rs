@@ -6528,6 +6528,28 @@ fn a_chunk_from_before_1_17_loads_the_entities_it_keeps() {
     assert_eq!(ids, [Some("minecraft:minecart".to_owned())]);
     // There is no `entities/` record for it: these are all it has.
     assert!(save.load_entities(0, 0).is_empty());
+    // A damaged separate record must not displace the inline minecart at admission.
+    write_old_record(
+        &save,
+        "entities",
+        Tag::compound([("DataVersion", Tag::Int(WORLD_DATA_VERSION))]),
+    );
+    let save = Arc::new(save);
+    let mut chunk = chunk;
+    save.read_chunk_entities(&mut chunk);
+    assert!(chunk.entity_read == crate::chunk::EntityRead::Damaged);
+    super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
+    let reopened = SaveDir::new(save.root.clone(), LevelShape::OVERWORLD);
+    assert_eq!(
+        reopened
+            .try_load_entities(0, 0)
+            .unwrap()
+            .iter()
+            .map(id)
+            .collect::<Vec<_>>(),
+        ids
+    );
     let _ = std::fs::remove_dir_all(&world);
 }
 
@@ -7265,9 +7287,7 @@ fn failed_entity_erase_stays_eligible_for_retry_until_persisted() {
     assert_eq!(backend.delete_attempts.load(Ordering::SeqCst), 2);
 }
 
-/// `try_load_entities` distinguishes a genuinely absent record (`Ok(vec![])`) from one that this
-/// version cannot read (`Err`), keeps that record protected in `failed_entity_reads`,
-/// and clears the failure mark once a subsequent read succeeds.
+/// A failed read protects just that column. The next load can use a repaired record.
 #[test]
 fn try_load_entities_distinguishes_missing_from_read_failure() {
     let tmp = tempfile::tempdir().unwrap();
@@ -7296,11 +7316,15 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
         "an entity record of unknown compression must return Err, not Ok(empty)"
     );
     // Writing an empty list must not clobber the protected record.
-    save.save_entities(vec![((0, 0), Vec::new())]).unwrap();
+    let save = Arc::new(save);
+    let mut chunk = Chunk::empty(0, 0);
+    save.read_chunk_entities(&mut chunk);
+    super::backend_tests::streaming(save.clone()).save_finished(chunk);
+    save.flush().unwrap();
     assert_eq!(std::fs::read(&region_path).unwrap(), unknown);
 
     // Once the file is removed and its cached handle evicted, a fresh read succeeds
-    // and clears `failed_entity_reads`, allowing subsequent writes to persist.
+    // and its own snapshot can be written.
     std::fs::remove_file(&region_path).unwrap();
     save.entity_regions.lock().unwrap().regions.clear();
     assert!(save.try_load_entities(0, 0).unwrap().is_empty());
