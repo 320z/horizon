@@ -1322,6 +1322,25 @@ fn nbt_path_edit(node: &mut Tag, segs: &[PathSeg], leaf: &mut dyn FnMut(&mut Tag
     }
 }
 
+/// Whether the provider `value` is in `range`: one number provider it must
+/// equal, or a `min` and a `max`, each a provider `draw` reads. With neither
+/// bound the value is not drawn. Shared with the items engine.
+pub fn value_in_range<T: PartialOrd>(
+    range: &Value,
+    value: &Value,
+    mut draw: impl FnMut(&Value) -> T,
+) -> bool {
+    if range.is_number() || range.get("type").is_some() {
+        return draw(value) == draw(range);
+    }
+    if range["min"].is_null() && range["max"].is_null() {
+        return true;
+    }
+    let value = draw(value);
+    (range["min"].is_null() || value >= draw(&range["min"]))
+        && (range["max"].is_null() || value <= draw(&range["max"]))
+}
+
 /// `CompoundTag.merge` on tags: a nested compound on both sides merges key
 /// by key, any other value replaces the one the target had.
 fn tag_merge_into(target: &mut horizon_core::nbt::Compound, source: &horizon_core::nbt::Compound) {
@@ -2764,6 +2783,14 @@ impl<R: RandomSource> Context<'_, R> {
                             });
                             direct == want
                         })
+                }
+                // IntValueCheck and FloatValueCheck: the value drawn first,
+                // then the bounds it is tested against.
+                "minecraft:int_value_check" => {
+                    value_in_range(&c["test"], &c["value"], |v| self.int(v))
+                }
+                "minecraft:float_value_check" => {
+                    value_in_range(&c["test"], &c["value"], |v| self.float(v))
                 }
                 "minecraft:random_chance" => {
                     let chance = self.float(&c["chance"]);
@@ -6288,6 +6315,40 @@ mod native_kinds_tests {
         let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].count, 1);
+    }
+
+    /// `IntValueCheck` and `FloatValueCheck` test a number against a range.
+    #[test]
+    fn value_checks_test_their_range() {
+        for (condition, count) in [
+            (
+                r#"{"type":"minecraft:int_value_check","value":3,"test":{"min":1,"max":3}}"#,
+                1,
+            ),
+            (
+                r#"{"type":"minecraft:int_value_check","value":3,"test":2}"#,
+                0,
+            ),
+            (
+                r#"{"type":"minecraft:float_value_check","value":0.5,"test":{"min":0.25}}"#,
+                1,
+            ),
+            (
+                r#"{"type":"minecraft:float_value_check","value":0.5,"test":{"min":0.75}}"#,
+                0,
+            ),
+        ] {
+            let data = table(
+                "value_checks",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"condition":{condition},
+                        "entries":[{{"type":"minecraft:item","name":"minecraft:stone"}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items.len(), count, "{condition}");
+        }
     }
 
     /// A table without a mod's kind doesn't shift the random; one with a
