@@ -741,11 +741,18 @@ impl Game<'_> {
         if s.kind != 's' {
             source_candidates.extend(self.player_candidates(s));
         }
-        let source_dim = self.dim;
+        // `@s` tests the source's entity alone, in whatever level it is: `execute as` keeps
+        // the source's level and may name an entity of another.
+        let source_dim = match (s.kind, source_candidates.first()) {
+            ('s', Some(&t)) if self.target_position(t).is_none() => {
+                self.resident_target_dimension(t).unwrap_or(self.dim)
+            }
+            _ => self.dim,
+        };
         // A selector with a spatial constraint reaches the level the command
         // runs in only; an unbounded one reaches every loaded level
         // (EntitySelector.findEntities).
-        let dims = if s.world_limited() {
+        let dims = if s.kind == 's' || s.world_limited() {
             vec![source_dim]
         } else {
             self.loaded_dims()
