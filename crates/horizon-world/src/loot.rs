@@ -843,6 +843,20 @@ pub fn list_operation_capped<T: Clone>(
     }
 }
 
+/// `LimitCount.run`: `count` kept in `limit`, which is one number (both
+/// bounds) or a `min` and a `max`, each a number provider `int` draws.
+/// Shared with the items engine.
+pub fn limited_count(limit: &Value, count: i32, mut int: impl FnMut(&Value) -> i32) -> i32 {
+    if limit.is_number() || limit.get("type").is_some() {
+        return int(limit);
+    }
+    let mut bound = |key: &str| (!limit[key].is_null()).then(|| int(&limit[key]));
+    let min = bound("min").unwrap_or(i32::MIN);
+    // `IntLimit.clamp`: bounds that cross meet at the minimum.
+    let max = bound("max").unwrap_or(i32::MAX).max(min);
+    count.clamp(min, max)
+}
+
 /// `DyeColor.getTextureDiffuseColor` in `DyeColor.VALUES` order (white to
 /// black): what `DyedItemColor.applyDyes` mixes.
 pub const DYE_TEXTURE_DIFFUSE: [i32; 16] = [
@@ -2866,15 +2880,7 @@ impl<R: RandomSource> Context<'_, R> {
                 stack.count = base + self.int(&f["count"]);
             }
             "minecraft:limit_count" => {
-                let limit = &f["limit"];
-                let mut count = stack.get_count();
-                if let Some(min) = int_value(&limit["min"]) {
-                    count = count.max(min as i32);
-                }
-                if let Some(max) = int_value(&limit["max"]) {
-                    count = count.min(max as i32);
-                }
-                stack.count = count;
+                stack.count = limited_count(&f["limit"], stack.get_count(), |v| self.int(v));
             }
             "minecraft:set_damage" => {
                 let read = |id| data.component(&stack, id);
@@ -5754,6 +5760,46 @@ mod native_kinds_tests {
             ]
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `LimitCount`: one number is both bounds, and a bound may be a provider.
+    #[test]
+    fn limit_count_reads_exact_and_provider_bounds() {
+        for (limit, expected) in [
+            ("3", 3),
+            (r#"{"max":{"type":"minecraft:constant","value":4}}"#, 4),
+        ] {
+            let data = table(
+                "limit_count",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:stick","modifier":[
+                        {{"type":"minecraft:set_count","count":10}},
+                        {{"type":"minecraft:limit_count","limit":{limit}}}]}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items[0].count, expected, "{limit}");
+        }
+        // Bounds that cross once drawn meet at the minimum: vanilla 26.4.1 gives 13
+        // for each of these seeds.
+        let limit: Value = serde_json::from_str(
+            r#"{"min":{"type":"minecraft:uniform","min":11,"max":14},
+                "max":{"type":"minecraft:uniform","min":2,"max":4}}"#,
+        )
+        .unwrap();
+        for seed in [1, 17, 1234] {
+            let mut random = LegacyRandom::new(seed);
+            let count = limited_count(&limit, 10, |v| match v["type"].as_str() {
+                Some(_) => next_int(
+                    &mut random,
+                    v["min"].as_i64().unwrap() as i32,
+                    v["max"].as_i64().unwrap() as i32,
+                ),
+                None => 0,
+            });
+            assert_eq!(count, 13, "seed {seed}");
+        }
     }
 
     /// `CopyNameFunction` from the entity and from the block entity; an
