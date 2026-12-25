@@ -527,8 +527,9 @@ fn registry_order(root: &Path, order: &[Arc<str>]) -> Vec<Arc<str>> {
         .map(|i| Arc::from(i.as_str()))
         .collect()
 }
-/// Item ids standing for a loot table's `minecraft:dynamic` entries.
-const DYNAMIC: &str = "#dynamic:";
+/// The item id standing for a chosen `minecraft:dynamic` entry, which emits
+/// the block entity's stacks (`DynamicLoot`).
+const DYNAMIC: &str = "#dynamic";
 /// The item id standing for a chosen `minecraft:loot_table` entry, whose
 /// table then rolls in full (`NestedLootTable`).
 const NESTED: &str = "#loot_table";
@@ -1998,20 +1999,7 @@ impl Items {
         random: &mut impl RandomSource,
         sequences: Option<(&mut crate::random_sequences::RandomSequences, i64)>,
     ) -> Vec<ItemStack> {
-        let drops = self.block_drops_raw(registry, state, roll, random, sequences);
-        if !drops.iter().any(|d| d.item.starts_with(DYNAMIC)) {
-            return drops;
-        }
-        drops
-            .into_iter()
-            .flat_map(|d| {
-                if d.item.starts_with(DYNAMIC) {
-                    roll.dynamic.to_vec()
-                } else {
-                    vec![d]
-                }
-            })
-            .collect()
+        self.block_drops_raw(registry, state, roll, random, sequences)
     }
     /// `LootTable.createStackSplitter` over [`Self::block_drops`]' results, in order.
     pub fn split_stacks(&self, stacks: Vec<ItemStack>) -> Vec<ItemStack> {
@@ -2050,6 +2038,7 @@ impl Items {
             block_levels: roll.levels.map(|_| &ask as &LootLevels<'_, R>),
             location: roll.location,
             keep_empty: roll.keep_empty,
+            dynamic: roll.dynamic,
             ..LootContext::new(self, block, properties)
         };
         let mut out = Vec::new();
@@ -2397,12 +2386,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         let mut raw = Vec::new();
         let aborted = self.evaluate_into(table, random, &mut raw);
         for stack in raw {
-            // A `minecraft:dynamic` marker becomes the dynamic drops later, whatever its count.
-            if stack.item.starts_with(DYNAMIC) {
-                out.push(stack);
-            } else {
-                split_stack(self.items, stack, out);
-            }
+            split_stack(self.items, stack, out);
         }
         aborted
     }
@@ -2576,6 +2560,8 @@ struct LootContext<'a, R> {
     location: Option<&'a dyn Fn(&Value) -> Option<bool>>,
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
+    /// [`BlockLootRoll::dynamic`]; other rolls have none.
+    dynamic: &'a [ItemStack],
 }
 impl<'a, R> LootContext<'a, R> {
     fn new(
@@ -2600,6 +2586,7 @@ impl<'a, R> LootContext<'a, R> {
             interact_actor: None,
             location: None,
             keep_empty: false,
+            dynamic: &[],
         }
     }
 }
@@ -3069,17 +3056,14 @@ impl<R: RandomSource> LootContext<'_, R> {
                 true
             }
             // DynamicLoot: what the block entity adds (a cracked decorated
-            // pot's sherds), filled in by `block_drops`.
+            // pot's sherds), which `choose` emits.
             "minecraft:dynamic" => {
                 if weight > 0 {
                     out.push((
                         weight,
-                        ItemStack::new_arc(
-                            Arc::from(format!("{DYNAMIC}{}", e["name"].as_str().unwrap_or(""))),
-                            1,
-                        ),
-                        Value::Null,
-                        false,
+                        ItemStack::new(DYNAMIC, 1),
+                        e["modifier"].clone(),
+                        true,
                     ));
                 }
                 true
@@ -3194,6 +3178,16 @@ impl<R: RandomSource> LootContext<'_, R> {
         let (_, mut stack, modifiers, emitted) = candidates.swap_remove(pick);
         if &*stack.item == NESTED {
             return self.nested(&modifiers, random, sink);
+        }
+        if &*stack.item == DYNAMIC {
+            // Each stack takes the entry's, the pool's and the table's functions.
+            for stack in self.dynamic {
+                let mut stack = stack.clone();
+                if self.modify(&modifiers, &mut stack, random) || sink(random, stack, true) {
+                    return true;
+                }
+            }
+            return false;
         }
         if &*stack.item == TAG {
             for item in self.tag_items(&modifiers["items"]) {
@@ -6233,6 +6227,7 @@ mod tests {
             interact_actor: None,
             location: None,
             keep_empty: false,
+            dynamic: &[],
         }
     }
 
@@ -6443,6 +6438,38 @@ mod tests {
         assert_eq!(got, expected, "the mod function did not draw its seed");
         assert_eq!(drops.len(), 1);
         assert_eq!(drops[0].count, 1);
+    }
+
+    /// A pool's functions run on each stack a `dynamic` entry emits.
+    #[test]
+    fn functions_run_on_each_dynamic_drop() {
+        let items = Items::for_tests(HashMap::new());
+        let props = horizon_world::chunk::BlockProperties::new();
+        let table = json!({"pools":[{"rolls":1,
+            "modifier":{"type":"minecraft:set_count","count":1,"add":true},
+            "entries":[{"type":"minecraft:dynamic","name":"minecraft:sherds"}]}]});
+        let mut named = ItemStack::new("minecraft:brick", 2);
+        named
+            .data_mut()
+            .set_loot_name("minecraft:custom_name", &json!("Kept"));
+        let dynamic = [ItemStack::new("minecraft:angler_pottery_sherd", 1), named];
+        let roll = BlockLootRoll {
+            dynamic: &dynamic,
+            ..Default::default()
+        };
+        let mut random = LegacyRandom::new(1);
+        let drops =
+            items.roll_block_table(&table, "minecraft:decorated_pot", &props, roll, &mut random);
+        let seen: Vec<_> = drops.iter().map(|d| (&*d.item, d.count)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("minecraft:angler_pottery_sherd", 2),
+                ("minecraft:brick", 3)
+            ]
+        );
+        let name = drops[1].data().and_then(|d| d.custom_name_plain());
+        assert_eq!(name.as_deref(), Some("Kept"));
     }
 
     #[test]
