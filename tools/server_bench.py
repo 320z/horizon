@@ -1653,6 +1653,8 @@ def parse_args(argv=None):
         parser.error('--spread is the side of the square in blocks, 0 (off) or more')
     if args.linger < 0:
         parser.error('--linger is seconds to measure after the bots leave, 0 (off) or more')
+    if args.clone_players and not args.world:
+        parser.error('--clone-players needs --world')
     return args
 
 
@@ -1662,8 +1664,6 @@ def main():
     out = lab.LOCAL / 'server-bench'
     out.mkdir(parents=True, exist_ok=True)
     runs = []
-    if args.clone_players and not args.world:
-        parser.error('--clone-players needs --world')
     for round_ in range(args.repeat):
         for behaviour in args.behaviour.split(','):
             for bots in [int(b) for b in args.bots.split(',')]:
