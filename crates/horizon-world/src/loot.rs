@@ -659,10 +659,26 @@ pub fn level_value(v: &Value, level: i32) -> f32 {
                 let value = level_value(&v["value"], level);
                 let min = v["min"].as_f64().unwrap_or(0.) as f32;
                 let max = v["max"].as_f64().unwrap_or(0.) as f32;
-                value.clamp(min, max)
+                // Math.clamp: a NaN stays NaN. Unlike `f32::clamp`, min > max does not panic.
+                if value < min {
+                    min
+                } else if value > max {
+                    max
+                } else {
+                    value
+                }
             }
             "minecraft:fraction" => {
-                level_value(&v["numerator"], level) / level_value(&v["denominator"], level)
+                let denominator = level_value(&v["denominator"], level);
+                if denominator == 0. {
+                    0.
+                } else {
+                    level_value(&v["numerator"], level) / denominator
+                }
+            }
+            "minecraft:exponent" => {
+                let base = f64::from(level_value(&v["base"], level));
+                horizon_core::jmath::pow(base, f64::from(level_value(&v["power"], level))) as f32
             }
             "minecraft:levels_squared" => {
                 (level * level) as f32 + v["added"].as_f64().unwrap_or(0.) as f32
@@ -7088,6 +7104,32 @@ mod enchanted_level_tests {
         let bonus = table("enchanted-bonus", "null", BONUS);
         assert_eq!(count(&bonus, 0), 0);
         assert_eq!(count(&bonus, 1), 1);
+    }
+
+    /// `LevelBasedValue`: an exponent, a fraction over 0 and a clamp whose
+    /// bounds are the wrong way round (which used to stop the game).
+    #[test]
+    fn level_values_cover_exponents_and_bad_bounds() {
+        let value = |json: &str| level_value(&serde_json::from_str(json).unwrap(), 3);
+        assert_eq!(
+            value(
+                r#"{"type":"minecraft:exponent","base":2.0,
+                "power":{"type":"minecraft:linear","base":1.0,"per_level_above_first":1.0}}"#
+            ),
+            8.0
+        );
+        assert_eq!(
+            value(r#"{"type":"minecraft:fraction","numerator":1.0,"denominator":0.0}"#),
+            0.0
+        );
+        assert_eq!(
+            value(r#"{"type":"minecraft:clamped","value":3.0,"min":5.0,"max":1.0}"#),
+            5.0
+        );
+        let root = r#"{"type":"minecraft:exponent","base":-1.0,"power":0.5}"#;
+        let clamped =
+            format!(r#"{{"type":"minecraft:clamped","value":{root},"min":0.0,"max":1.0}}"#);
+        assert!(value(&clamped).is_nan(), "a NaN is not clamped");
     }
 
     /// A mod may answer any level, and it counts as [`MAX_LOOT_LEVEL`]: the
