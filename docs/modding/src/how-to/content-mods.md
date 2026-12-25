@@ -773,8 +773,17 @@ optional and ignored if the named tab isn't loaded. Cycles are errors.
 The title is a lang key or English text: `"title": "itemGroup.ruby"` uses that
 key from the mod's lang files. A lang file's `itemGroup.<mod id>.<file name>`
 (`creative_tab/gems.json` →
-`itemGroup.ruby.gems`) translates any title. A mod's items join the search tab
-under their names.
+`itemGroup.ruby.gems`) translates any title.
+
+Put each item you want players to find in a creative tab. Search starts with
+vanilla's entries in vanilla order, followed by stacks that mods append to
+vanilla tabs. It then lists the mod tabs in tab order, keeping the first copy
+of each item and component combination. If you list only named variants,
+Search shows only those variants.
+
+Unlike vanilla, Horizon adds one plain stack at the end for each new mod item
+that no tab lists. Many published mods rely on this fallback. Removing a
+declared variant with a resource pack or hook does not create a plain stack.
 
 A declaration only makes a new tab. To edit any tab, including vanilla tabs
 such as `minecraft:ingredients` or a tab declared by another mod, native and

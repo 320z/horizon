@@ -179,7 +179,7 @@ impl SearchEntry {
 fn edit_search(
     items: &mut Vec<ItemStack>,
     index: &mut Vec<SearchEntry>,
-    exported_search: &[(ItemStack, SearchEntry, bool)],
+    index_stack: &impl Fn(&ItemStack) -> SearchEntry,
     edit: &CatalogEdit,
     category: bool,
 ) {
@@ -197,15 +197,8 @@ fn edit_search(
         items.truncate(kept);
         index.truncate(kept);
     } else if let Some((at, stack)) = edit.insertion(items, category) {
-        let mut entry = SearchEntry::for_stack(stack);
-        if let Some((_, existing, _)) = exported_search
-            .iter()
-            .find(|(s, _, _)| s.item == stack.item)
-        {
-            entry.tags = existing.tags.clone();
-        }
         items.insert(at, stack.clone());
-        index.insert(at, entry);
+        index.insert(at, index_stack(stack));
     }
 }
 pub struct Creative {
@@ -230,6 +223,8 @@ pub struct Creative {
     /// whether only permissions list them: `rebuild` keeps what is shown.
     exported: Vec<Exported>,
     exported_search: Vec<(ItemStack, SearchEntry, bool)>,
+    /// Content items and their English names in registry order.
+    mod_items: Vec<(ItemStack, String)>,
     /// The `hasPermissions` the tabs were last built with
     /// (`CreativeModeTabs.tryRebuildTabContents`).
     permissions: bool,
@@ -609,7 +604,10 @@ impl Names {
         self.get(&format!("item.{namespace}.{path}"))
             .or_else(|| self.get(&format!("block.{namespace}.{path}")))
             .map(str::to_owned)
-            .unwrap_or_else(|| path.replace('_', " "))
+            .unwrap_or_else(|| Self::untranslated_item(path))
+    }
+    fn untranslated_item(path: &str) -> String {
+        path.replace('_', " ")
     }
     /// An item's display name in the selected language: `item.*` then
     /// `block.*`, then the pinned English map (`Names::item`).
@@ -783,7 +781,18 @@ impl Creative {
                 operator,
             });
         }
-        Ok(Self::new(tabs, search))
+        let mod_items = raw["mod_items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some((
+                    ItemStack::new(row[0].as_str()?, 1),
+                    java_lower(row[1].as_str()?),
+                ))
+            })
+            .collect();
+        Ok(Self::new(tabs, search, mod_items))
     }
     /// The old export: item ids per tab, no components, tooltips or tags.
     fn from_legacy(raw: &Value) -> Result<Self> {
@@ -820,7 +829,7 @@ impl Creative {
                     page: 0,
                     name: None,
                 },
-                category: false,
+                category: !matches!(kind, "SEARCH" | "INVENTORY"),
             });
         }
         let search = search_items
@@ -835,9 +844,13 @@ impl Creative {
                 (s, entry, false)
             })
             .collect();
-        Ok(Self::new(tabs, search))
+        Ok(Self::new(tabs, search, Vec::new()))
     }
-    fn new(exported: Vec<Exported>, exported_search: Vec<(ItemStack, SearchEntry, bool)>) -> Self {
+    fn new(
+        exported: Vec<Exported>,
+        exported_search: Vec<(ItemStack, SearchEntry, bool)>,
+        mod_items: Vec<(ItemStack, String)>,
+    ) -> Self {
         let mut creative = Self {
             tabs: Vec::new(),
             selected: 0,
@@ -856,6 +869,7 @@ impl Creative {
             enchantments: Arc::default(),
             exported,
             exported_search,
+            mod_items,
             permissions: false,
             built: false,
             catalog_built: false,
@@ -906,7 +920,7 @@ impl Creative {
     }
     /// A headless game can run without the client catalog export.
     pub fn unavailable() -> Self {
-        let mut catalog = Self::new(Vec::new(), Vec::new());
+        let mut catalog = Self::new(Vec::new(), Vec::new(), Vec::new());
         catalog.available = false;
         catalog
     }
@@ -945,6 +959,7 @@ impl Creative {
         self.available = export.available;
         self.exported = export.exported;
         self.exported_search = export.exported_search;
+        self.mod_items = export.mod_items;
         self.pack = export.pack;
         self.invalidate_build();
         self.build_catalog(self.permissions, None, Some(Vec::new()), names);
@@ -1242,12 +1257,59 @@ impl Creative {
                 }
             }
         }
-        let stacks = added.iter().flat_map(|(_, stacks)| stacks).filter(usable);
-        append_unique_stacks(&mut search_items, stacks, |stack| {
-            search_index.push(SearchEntry::for_stack(stack));
+        // Start with the declarations, before a pack or hook can remove a variant.
+        // Removing the last stack must not turn it into a plain fallback item.
+        let mut listed: HashSet<_> = self
+            .exported
+            .iter()
+            .filter(|e| e.category && e.tab.page > 0)
+            .flat_map(|e| e.tab.items.iter().map(|stack| stack.item.clone()))
+            .collect();
+        // CreativeModeTabs.bootstrap (SEARCH): vanilla already exported its searchable
+        // stacks, including search-only variants. Visit the extra categories in tab order.
+        let names: HashMap<_, _> = self
+            .mod_items
+            .iter()
+            .map(|(s, name)| (s.item.as_ref(), name))
+            .collect();
+        let vanilla_additions = tabs
+            .iter()
+            .zip(&self.exported)
+            .filter(|(tab, e)| e.category && tab.page == 0)
+            .flat_map(|(tab, _)| added.iter().filter(move |(id, _)| *id == tab.id))
+            .flat_map(|(_, items)| items)
+            .filter(usable);
+        // Tags belong to the item. Build the lookup only when a variant needs it.
+        let tags_by_item = std::cell::LazyCell::new(|| {
+            let mut tags = HashMap::new();
+            for (stack, entry, _) in &self.exported_search {
+                tags.entry(stack.item.as_ref()).or_insert(&entry.tags);
+            }
+            tags
         });
+        let index_stack = |stack: &ItemStack| {
+            let mut entry = SearchEntry::for_stack(stack);
+            if let Some(name) = names.get(stack.item.as_ref()) {
+                // Variants use the stack's actual tooltip, including custom names.
+                if stack.data().is_none() {
+                    entry.lines.push((*name).clone());
+                    // The exporter uses the raw path when no English name is available.
+                    // Keep it searchable alongside the name shown by Names::item.
+                    if name.as_str() == entry.path && entry.path.contains('_') {
+                        entry.lines.push(Names::untranslated_item(&entry.path));
+                    }
+                }
+            } else if let Some(tags) = tags_by_item.get(stack.item.as_ref()) {
+                entry.tags.clone_from(tags);
+            }
+            entry
+        };
+        append_unique_stacks(&mut search_items, vanilla_additions, |stack| {
+            listed.insert(stack.item.clone());
+            search_index.push(index_stack(stack));
+        });
+        let mut search_edits = &[][..];
         if !edits.is_empty() {
-            let mut search_edits = &[][..];
             for i in 0..tabs.len() {
                 let tab = &tabs[i];
                 let tab_edits = edits_for(&tab.id);
@@ -1260,11 +1322,22 @@ impl Creative {
                     if !edit.apply(&mut tabs[i].items) || !category {
                         continue;
                     }
-                    // The same variant can appear in several category tabs. Removing a
-                    // display entry removes it from Search only after the last such entry.
+                    // A hook can supply the only variant of an otherwise unlisted item.
+                    // An explicit removal must not bring the item back through the fallback.
+                    let (CatalogEdit::Append(stack)
+                    | CatalogEdit::Before(_, stack)
+                    | CatalogEdit::After(_, stack)
+                    | CatalogEdit::Remove(stack)) = edit;
+                    listed.insert(stack.item.clone());
+                    // Only vanilla needs edits mirrored into its separate Search export.
+                    // Content tabs contribute their finished stacks below.
+                    if tabs[i].page > 0 {
+                        continue;
+                    }
                     if let CatalogEdit::Remove(target) = edit
                         && tabs.iter().any(|tab| {
-                            !tab.search
+                            tab.page == 0
+                                && !tab.search
                                 && !tab.hotbar
                                 && !tab.inventory
                                 && tab.items.iter().any(|s| same_components(s, target))
@@ -1275,22 +1348,41 @@ impl Creative {
                     edit_search(
                         &mut search_items,
                         &mut search_index,
-                        &self.exported_search,
+                        &index_stack,
                         edit,
                         true,
                     );
                 }
             }
-            for edit in search_edits {
-                edit_search(
-                    &mut search_items,
-                    &mut search_index,
-                    &self.exported_search,
-                    edit,
-                    false,
-                );
+        }
+        // A removed duplicate now takes its position from the first remaining tab.
+        let stacks = tabs
+            .iter()
+            .zip(&self.exported)
+            .filter(|(tab, e)| e.category && tab.page > 0)
+            .flat_map(|(tab, _)| &tab.items)
+            .filter(usable);
+        append_unique_stacks(&mut search_items, stacks, |stack| {
+            listed.insert(stack.item.clone());
+            search_index.push(index_stack(stack));
+        });
+        // Unlike vanilla, preserve Search access for published mods that declare no tab.
+        for (stack, _) in &self.mod_items {
+            if !listed.contains(&stack.item) {
+                search_items.push(stack.clone());
+                search_index.push(index_stack(stack));
             }
         }
+        for edit in search_edits {
+            edit_search(
+                &mut search_items,
+                &mut search_index,
+                &index_stack,
+                edit,
+                false,
+            );
+        }
+
         let mut exported = self.exported.iter();
         tabs.retain(|tab| !exported.next().unwrap().category || !tab.items.is_empty());
         CatalogContents {
@@ -2497,6 +2589,122 @@ mod tests {
         assert!(tooltip_lists_tabs(true, false));
         assert!(tooltip_lists_tabs(false, true));
         assert!(tooltip_lists_tabs(false, false));
+    }
+
+    #[test]
+    fn untranslated_mod_items_match_both_the_path_and_the_display_name() {
+        let mut c = Creative::from_json(&serde_json::json!({
+            "mod_items": [
+                ["declared:raw_ruby", "raw_ruby"],
+                ["inserted:raw_ruby", "raw_ruby"],
+                ["unlisted:raw_ruby", "raw_ruby"]
+            ],
+            "tabs": [
+                {"id":"minecraft:search","type":"SEARCH","items":[]},
+                {"id":"gems:stones","type":"CATEGORY","page":1,
+                 "items":[r#"{id:"declared:raw_ruby",count:1}"#]}
+            ]
+        }))
+        .unwrap();
+        let names = Names::default();
+        c.build_catalog(
+            false,
+            None,
+            Some(vec![(
+                "gems:stones".into(),
+                vec![CatalogEdit::Append(ItemStack::new("inserted:raw_ruby", 1))],
+            )]),
+            &names,
+        );
+        for term in ["raw ruby", "raw_ruby"] {
+            assert_eq!(c.search_results(term, &names), [0, 1, 2], "{term}");
+        }
+    }
+
+    #[test]
+    fn pack_removal_does_not_replace_a_declared_variant_with_a_plain_item() {
+        struct RemoveRuby;
+        impl crate::pack_hooks::TabModifier for RemoveRuby {
+            fn aims_at(&self, tab: &str) -> bool {
+                tab == "gems:stones"
+            }
+            fn apply(&self, items: &mut Vec<String>, _: &dyn Fn(&str, &str) -> bool) {
+                items.retain(|id| id != "gems:ruby");
+            }
+            fn icon(&self) -> Option<&str> {
+                None
+            }
+            fn name(&self) -> Option<&serde_json::Value> {
+                None
+            }
+        }
+        let mut c = Creative::from_json(&serde_json::json!({
+            "mod_items":[["gems:ruby","Ruby"],["gems:amber","Amber"]],
+            "tabs":[
+                {"type":"SEARCH","items":[]},
+                {"id":"gems:stones","type":"CATEGORY","page":1,"items":[
+                    r#"{id:"gems:ruby",count:1,components:{"minecraft:custom_name":{text:"Polished"}}}"#
+                ]}
+            ]
+        })).unwrap();
+        c.set_pack_modifiers(vec![Box::new(RemoveRuby)]);
+        assert_eq!(c.search_items(), [ItemStack::new("gems:amber", 1)]);
+    }
+
+    #[test]
+    fn legacy_category_additions_reach_search() {
+        let mut c = Creative::from_legacy(&serde_json::json!([
+            {"id":"minecraft:building_blocks","items":["minecraft:stone"]},
+            {"id":"minecraft:search","type":"SEARCH"}
+        ]))
+        .unwrap();
+        let names = Names::default();
+        c.build(
+            false,
+            vec![(
+                "minecraft:building_blocks".into(),
+                vec![stack("oak_log", 1)],
+            )],
+            &names,
+        );
+        assert_eq!(c.search_results("oak", &names), [1]);
+    }
+
+    #[test]
+    fn a_mod_tab_variant_inherits_the_items_search_tags() {
+        let c = Creative::from_json(&serde_json::json!({"tabs":[
+            {"type":"SEARCH","items":[r#"{id:"minecraft:oak_log",count:1}"#],"tags":[["minecraft:logs"]]},
+            {"type":"CATEGORY","page":1,"items":[
+                r#"{id:"minecraft:oak_log",count:1,components:{"minecraft:custom_name":{text:"Carved"}}}"#
+            ]}
+        ]})).unwrap();
+        assert_eq!(c.search_results("#logs", &Names::default()), [0, 1]);
+    }
+
+    #[test]
+    fn search_uses_the_first_remaining_copy_in_edited_mod_tabs() {
+        let stone = r#"{id:"minecraft:stone",count:1}"#;
+        let mut c = Creative::from_json(&serde_json::json!({"tabs":[
+            {"type":"SEARCH","items":[]},
+            {"id":"test:a","type":"CATEGORY","page":1,"items":[stone]},
+            {"id":"test:b","type":"CATEGORY","page":1,"items":[r#"{id:"minecraft:dirt",count:1}"#,stone]}
+        ]})).unwrap();
+        c.build_catalog(
+            false,
+            None,
+            Some(vec![(
+                "test:a".into(),
+                vec![
+                    CatalogEdit::Remove(stack("stone", 1)),
+                    CatalogEdit::Append(stack("oak_log", 1)),
+                ],
+            )]),
+            &Names::default(),
+        );
+        assert_eq!(
+            c.search_items(),
+            [stack("oak_log", 1), stack("dirt", 1), stack("stone", 1)]
+        );
     }
 
     #[test]
