@@ -1279,6 +1279,8 @@ struct Game<'a> {
     /// The last update that unloaded columns while `release_when_settled` is set: the release
     /// waits for a quiet spell after it (`update_world`, #19332).
     release_last_unload: Option<Instant>,
+    /// When [`Game::trim_room`] last ran.
+    trimmed_at: Instant,
     /// The far terrain distance `apply_settings` last applied: a smaller one
     /// arms the same settled release as a smaller render distance (#19332).
     applied_far_distance: u32,
@@ -12068,6 +12070,7 @@ impl<'a> Game<'a> {
             view_arriving: false,
             release_when_settled: false,
             release_last_unload: None,
+            trimmed_at: Instant::now(),
             applied_far_distance: 0,
             options,
             command_harness_scheduled_tick_range: false,
