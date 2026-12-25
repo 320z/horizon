@@ -6291,8 +6291,16 @@ impl Game<'_> {
         let mut here = p.clone();
         here.owner = None;
         here.guest = None;
+        // A crystal's hit slot is invalid once the impact destroys it.
+        let impact = mod_api::__private::listened(mod_api::HookId::EnderPearlTeleport)
+            .then(|| self.pearl_impact(p.id, hit));
         self.projectile_hit(&here, hit)?;
-        self.send_far_pearl(uuid, p.previous, self.pearl_portal_cooldown(p.id) > 0);
+        let cooldown = self.pearl_portal_cooldown(p.id) > 0;
+        if let Some(impact) = impact {
+            self.send_far_pearl_hit(uuid, p.previous, cooldown, impact);
+        } else {
+            self.send_far_pearl(uuid, p.previous, cooldown);
+        }
         Ok(())
     }
     /// `projectile_hit` for a projectile the guest `conn` shot, run as them;
