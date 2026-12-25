@@ -30,8 +30,9 @@ def quote(text):
 
 
 def stack(item, count=1, **components):
-    """SNBT of an ItemStack.CODEC compound; component values are SNBT text."""
-    body = ','.join(f'{quote("minecraft:" + key)}:{value}' for key, value in sorted(components.items()))
+    """SNBT of an ItemStack.CODEC compound; component values are SNBT text, and `!name` removes one."""
+    body = ','.join(f'{quote(key[:key.startswith("!")] + "minecraft:" + key.removeprefix("!"))}:{value}'
+                    for key, value in sorted(components.items()))
     comp = f',components:{{{body}}}' if body else ''
     return f'{{id:{quote(item)},count:{count}{comp}}}'
 
@@ -229,10 +230,9 @@ def special_cases(g, n):
 
 
 def clone_limit_cases():
-    """Copies of a book and of a map that have a stack limit of their own."""
+    """Copies of a book and of a map that have a stack limit of their own, or had it removed."""
     content = '{title:{raw:"T"},author:"A",generation:0,pages:[{raw:"p1"}]}'
-    for limit in [None, 1, 2, 3, 99]:
-        own = {} if limit is None else {'max_stack_size': str(limit)}
+    for own in [{}, {'!max_stack_size': '{}'}] + [{'max_stack_size': str(limit)} for limit in [1, 2, 3, 99]]:
         for blanks in range(1, 4):
             for original, blank in [(stack('minecraft:written_book', written_book_content=content, **own), 'minecraft:writable_book'),
                                     (stack('minecraft:filled_map', map_id='1', **own), 'minecraft:map')]:

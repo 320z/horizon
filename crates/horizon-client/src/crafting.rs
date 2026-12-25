@@ -793,8 +793,10 @@ impl Context<'_> {
     fn dye(&self, stack: &ItemStack) -> Option<usize> {
         self.recipes.dye_color(stack).map(usize::from)
     }
+    /// `ItemInstance.getMaxStackSize`. No context goes with it: what is made is the server's to
+    /// say, and `item_stack_max_stack_size`, which it would ask, is for client menus only.
     fn max_stack(&self, stack: &ItemStack) -> u32 {
-        crate::menu::stack_limit(Some(self.context), self.facts(stack), stack)
+        crate::menu::stack_limit(None, self.facts(stack), stack)
     }
 }
 impl Special {
@@ -3842,6 +3844,9 @@ pub(crate) mod tests {
         println!("1000 furnace lookups (scan and clone -> index): {before:.3} ms -> {after:.3} ms");
     }
     fn run(special: &Special, cells: &[ItemStack]) -> Option<ItemStack> {
+        run_in(lc(), special, cells)
+    }
+    fn run_in(context: &LoopContext, special: &Special, cells: &[ItemStack]) -> Option<ItemStack> {
         let recipes = Recipes {
             mod_read_only: Vec::new(),
             mod_crafting: false,
@@ -3858,7 +3863,7 @@ pub(crate) mod tests {
         };
         let ctx = Context {
             recipes: &recipes,
-            context: lc(),
+            context,
             map_scale: &|_| None,
         };
         let mut grid: Vec<Option<ItemStack>> = cells.iter().cloned().map(Some).collect();
@@ -3947,9 +3952,13 @@ pub(crate) mod tests {
         shield.damage = 4;
         assert!(run(&recipe, &[banner, shield]).is_some());
     }
-    /// `ItemStack.validateStrict` asks the stack for its limit, not the item.
+    /// `ItemStack.validateStrict` asks the stack for its limit, not the item. A mod that lets
+    /// menus hold 99 of everything changes nothing.
     #[test]
     fn copies_past_the_stack_limit_of_the_original_make_nothing() {
+        use crate::native_client_hooks::test_hooks;
+        test_hooks::install();
+        let menus_hold_99 = test_hooks::answering("max_stack_size", "99");
         let template = |id: &str| Template::parse(&serde_json::json!(id)).unwrap();
         let books = Special::BookCloning {
             source: ingredient(&["minecraft:written_book"]),
@@ -3966,23 +3975,30 @@ pub(crate) mod tests {
             add_count: true,
             result: template("minecraft:filled_map"),
         };
-        let copies = |recipe, original: &str, blank: &str, limit, blanks| {
+        // Without a limit, the original has had the component removed.
+        let copies = |recipe, original: &str, blank: &str, limit: Option<i32>, blanks| {
             let mut original = ItemStack::new(original, 1);
             let data = original.data_mut();
             data.written = Some(Default::default());
-            let limit = ("minecraft:max_stack_size".to_owned(), Tag::Int(limit));
-            data.other.push(limit);
+            data.other.push(match limit {
+                Some(limit) => ("minecraft:max_stack_size".to_owned(), Tag::Int(limit)),
+                None => {
+                    let id = "!minecraft:max_stack_size".to_owned();
+                    (id, Tag::Compound(Default::default()))
+                }
+            });
             let mut cells = vec![ItemStack::new(blank, 1); blanks];
             cells.push(original);
-            run(recipe, &cells).map(|made| made.count)
+            run_in(&menus_hold_99, recipe, &cells).map(|made| made.count)
         };
         let book = |limit, blanks| {
             let (written, blank) = ("minecraft:written_book", "minecraft:writable_book");
             copies(&books, written, blank, limit, blanks)
         };
-        assert_eq!(book(1, 1), Some(1));
-        assert_eq!(book(1, 2), None);
-        assert_eq!(book(2, 2), Some(2));
+        assert_eq!(book(Some(1), 1), Some(1));
+        assert_eq!(book(Some(1), 2), None);
+        assert_eq!(book(Some(2), 2), Some(2));
+        assert_eq!(book(None, 2), None);
         let map = |limit, blanks| {
             copies(
                 &maps,
@@ -3992,9 +4008,10 @@ pub(crate) mod tests {
                 blanks,
             )
         };
-        assert_eq!(map(1, 1), None);
-        assert_eq!(map(2, 1), Some(2));
-        assert_eq!(map(2, 2), None);
+        assert_eq!(map(Some(1), 1), None);
+        assert_eq!(map(Some(2), 1), Some(2));
+        assert_eq!(map(Some(2), 2), None);
+        assert_eq!(map(None, 1), None);
     }
     #[test]
     fn shapeless_matching_assigns_each_stack_one_ingredient() {
