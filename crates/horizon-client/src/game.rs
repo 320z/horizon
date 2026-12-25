@@ -7327,6 +7327,17 @@ impl Game<'_> {
             .apply(self.items(), registry, id, face_name, &around)
             .map(|(_, t, state)| (t, state))
             .or_else(|| {
+                // `DataMapHooks.appendDatamapTransformers`: appenders after the
+                // transformer's own list, then transformables.
+                self.block_transform_appenders()?.apply(
+                    self.items(),
+                    registry,
+                    id,
+                    face_name,
+                    &around,
+                )
+            })
+            .or_else(|| {
                 // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
                 self.transformables()?
                     .apply(self.items(), registry, id, face_name, &around)
