@@ -465,8 +465,8 @@ mod tests {
             vanilla_entry(
                 "example:ruby",
                 &[
-                    ("minecraft:version", "1.2.0"),
                     ("minecraft:authors", "someone"),
+                    ("minecraft:version", "1.2.0"),
                 ],
             ),
             vanilla_entry("minecraft:plain", &[]),
