@@ -70,6 +70,10 @@ CASES = [case for case in shared.CASES if kinds(case[2]) <= SHARED] + [
     ('stew', 'suspicious_stew', [shared.STEW, DRAWS]),
     ('banner', 'white_banner', [fn('set_banner_pattern', patterns=LAYERS, append=False)]),
     ('book cover', 'written_book', [fn('set_book_cover', title='T', author='A', generation=1), WRITTEN]),
+    ('filtered book', 'written_book', [
+        shared.patch(written_book_content={'title': 'Old', 'author': 'Ada', 'pages': ['one'], 'resolved': True}),
+        fn('set_book_cover', title={'raw': 'Rude', 'filtered': 'Nice'}),
+        fn('set_written_book_pages', mode='append', pages=[{'raw': 'two', 'filtered': '2'}])]),
     ('book pages', 'writable_book', [PAGES, PAGES]),
     # `data get` lists components in hash order: `lore` would share `map_id`'s slot, and
     # `item_name` `map_decorations`'s, in an order that changes between Java runs.

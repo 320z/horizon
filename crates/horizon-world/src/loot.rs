@@ -3410,6 +3410,8 @@ impl<R: RandomSource> Context<'_, '_, R> {
                 let pages = list_operation(&spec, old, |v| {
                     horizon_core::json_nbt::json_to_tag(v).unwrap_or(Tag::String("".into()))
                 });
+                // WrittenBookContent.withReplacedPages resolves the new pages on first read.
+                content.remove(&"resolved".into());
                 content.insert("pages".into(), Tag::List(pages));
                 data.set_component(&mut stack, id, Tag::Compound(content));
             }
