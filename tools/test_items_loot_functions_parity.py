@@ -58,6 +58,10 @@ CASES = [case for case in shared.CASES if kinds(case[2]) <= SHARED] + [
     ('custom model data', 'diamond', [
         fn('set_custom_model_data', floats={'values': [1.5], 'mode': 'append'},
            strings={'values': ['a'], 'mode': 'append'}, flags={'values': [True], 'mode': 'append'})]),
+    ('model colours', 'stick', [
+        shared.patch(custom_model_data={'colors': [255], 'strings': ['ruby']}),
+        fn('set_custom_model_data', colors={'mode': 'append', 'values': [
+            [1, 0, 0], [0, 1, 0], [0.2, 0.4, 0.6], [0.5, 0, 1], 65280]})]),
     ('enchant', 'diamond_sword', [ench('sharpness', 3), DRAWS]),
     ('enchantment addition wraps', 'diamond_sword', [
         ench('sharpness', 1), fn('set_enchantments', add=True, enchantments={'minecraft:sharpness': 2147483647})]),
