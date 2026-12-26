@@ -4244,7 +4244,8 @@ fn set_enchantments(
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or(0, |(_, l)| *l);
-            (i64::from(existing) + i64::from(provided)).clamp(0, 255) as i32
+            // Java adds two ints before Math.clamp.
+            existing.wrapping_add(provided).clamp(0, 255)
         } else {
             provided.clamp(0, 255)
         };
@@ -4404,9 +4405,12 @@ mod namespace_tests {
         let mut stack = LootStack::new("minecraft:diamond_sword");
         stack.enchantments.push(("minecraft:sharpness".into(), 250));
         stack.enchantments.push(("minecraft:mending".into(), 1));
+        stack.enchantments.push(("minecraft:looting".into(), 1));
         let map = serde_json::json!({
             "minecraft:sharpness": 10,
             "minecraft:mending": -1,
+            // 1 + MAX_VALUE wraps negative, removing the enchantment.
+            "minecraft:looting": i32::MAX,
             "minecraft:unbreaking": 300,
         });
         set_enchantments(&mut stack, map.as_object().unwrap(), true, |value| {

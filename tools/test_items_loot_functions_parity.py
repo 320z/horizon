@@ -59,6 +59,8 @@ CASES = [case for case in shared.CASES if kinds(case[2]) <= SHARED] + [
         fn('set_custom_model_data', floats={'values': [1.5], 'mode': 'append'},
            strings={'values': ['a'], 'mode': 'append'}, flags={'values': [True], 'mode': 'append'})]),
     ('enchant', 'diamond_sword', [ench('sharpness', 3), DRAWS]),
+    ('enchantment addition wraps', 'diamond_sword', [
+        ench('sharpness', 1), fn('set_enchantments', add=True, enchantments={'minecraft:sharpness': 2147483647})]),
     ('enchant a book', 'book', [ench('sharpness', 3)]),
     ('tooltips', 'diamond_sword', [
         ench('sharpness', 1), fn('toggle_tooltips', toggles={'minecraft:enchantments': False})]),
