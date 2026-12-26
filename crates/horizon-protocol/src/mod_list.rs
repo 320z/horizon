@@ -273,26 +273,6 @@ pub fn decode_vanilla(data: &[u8]) -> Result<Vec<VanillaEntry>> {
         .collect())
 }
 
-/// The entries this client publishes on [`VANILLA_CHANNEL`]: its shared
-/// (both-side) mods as vanilla entries, each carrying its version under the
-/// `version` property. Entries vanilla's wire limits cannot express (an
-/// invalid or overlong identifier, an overlong version) are left out; the
-/// authoritative list still crosses on [`CHANNEL`].
-pub fn vanilla_publish(entries: &[Entry]) -> Vec<VanillaEntry> {
-    entries
-        .iter()
-        .filter(|entry| entry.side == Side::Both)
-        .filter(|entry| valid_vanilla_identifier(&entry.id))
-        .filter(|entry| entry.id.encode_utf16().count() <= VANILLA_MAX_ID_SIZE)
-        .filter(|entry| entry.version.encode_utf16().count() <= VANILLA_MAX_PROP_VALUE_SIZE)
-        .take(VANILLA_MAX_ENTRIES)
-        .map(|entry| VanillaEntry {
-            id: entry.id.clone(),
-            properties: vec![("version".into(), entry.version.clone())],
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,28 +515,5 @@ mod tests {
         for value in ["..:ruby", "bad:id:again"] {
             assert!(!valid_vanilla_identifier(value), "{value}");
         }
-    }
-
-    #[test]
-    fn vanilla_publish_keeps_only_expressible_shared_mods() {
-        let list = [
-            entry("ruby", "1.0", Side::Both),
-            entry("Bad Id", "1.0", Side::Both),
-            entry(
-                "chatty",
-                &"v".repeat(VANILLA_MAX_PROP_VALUE_SIZE + 1),
-                Side::Both,
-            ),
-            entry("minimap", "2.0", Side::Client),
-            entry("admin", "3.0", Side::Server),
-        ];
-        let published = vanilla_publish(&list);
-        assert_eq!(published.len(), 1);
-        assert_eq!(published[0].id, "ruby");
-        assert_eq!(
-            published[0].properties,
-            vec![("version".into(), "1.0".into())]
-        );
-        assert!(decode_vanilla(&encode_vanilla(&published)).is_ok());
     }
 }

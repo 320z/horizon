@@ -1888,9 +1888,8 @@ fn run(
     let e = |e: horizon_protocol::Error| connection_lost(e, lang);
     status(send, &tr(lang, "connect.joining"));
     // ClientHandshakePacketListenerImpl.handleLoginFinished: the brand, then
-    // vanilla's mod list, then the client information. The vanilla channel is
-    // disclosed to every server (a vanilla client sends it empty); Horizon's
-    // own list in `configure` stays Horizon-servers-only.
+    // vanilla's empty mod list, then the client information. Horizon's own
+    // list in `configure` stays Horizon-servers-only.
     c.send(
         &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
             channel: "minecraft:brand".into(),
@@ -1903,9 +1902,7 @@ fn run(
     c.send(
         &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
             channel: horizon_protocol::mod_list::VANILLA_CHANNEL.into(),
-            data: horizon_protocol::mod_list::encode_vanilla(
-                &horizon_protocol::mod_list::vanilla_publish(&horizon_protocol::mod_list::local()),
-            ),
+            data: horizon_protocol::mod_list::encode_vanilla(&[]),
         })
         .try_encode()
         .map_err(e)?,
