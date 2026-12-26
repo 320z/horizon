@@ -2985,13 +2985,15 @@ fn vanilla_mod_list_summary(entries: &[horizon_protocol::mod_list::VanillaEntry]
         if !shown.is_empty() {
             shown.push_str(", ");
         }
-        shown.push_str(&entry.id);
+        shown.push_str(&escape_log_field(&entry.id));
         if !entry.properties.is_empty() {
             let properties: Vec<String> = entry
                 .properties
                 .iter()
                 .take(4)
-                .map(|(key, value)| format!("{key}={value}"))
+                .map(|(key, value)| {
+                    format!("{}={}", escape_log_field(key), escape_log_field(value))
+                })
                 .collect();
             shown.push_str(&format!("{{{}}}", properties.join(",")));
             if entry.properties.len() > 4 {
@@ -3003,6 +3005,18 @@ fn vanilla_mod_list_summary(entries: &[horizon_protocol::mod_list::VanillaEntry]
         shown.push_str(&format!(", +{} more", entries.len() - 8));
     }
     shown
+}
+
+fn escape_log_field(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
 }
 
 /// A mod list that breaks a cap is refused whole, never compared in part or
@@ -5264,6 +5278,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn vanilla_mod_list_summary_escapes_control_values() {
+        use horizon_protocol::mod_list::VanillaEntry;
+
+        let summary = vanilla_mod_list_summary(&[VanillaEntry {
+            id: "example:ruby".into(),
+            properties: vec![("version".into(), "1.0\n[forged]".into())],
+        }]);
+        assert_eq!(summary, r#"example:ruby{version=1.0\n[forged]}"#);
+        assert!(!summary.contains('\n'));
     }
 
     #[test]

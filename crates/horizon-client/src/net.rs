@@ -4798,13 +4798,21 @@ mod tests {
                 login::Serverbound::decode(id, &body).unwrap(),
                 login::Serverbound::LoginAcknowledged(_)
             ));
-            // handleLoginFinished: the brand first, then the information.
+            // handleLoginFinished: the brand, then vanilla's mod list, then the information.
             let (id, body) = server.recv().unwrap();
             assert_eq!(
                 cfg::Serverbound::decode(id, &body).unwrap(),
                 cfg::Serverbound::CustomPayload(cfg::CustomPayload {
                     channel: "minecraft:brand".into(),
                     data: b"\x07vanilla".to_vec(),
+                })
+            );
+            let (id, body) = server.recv().unwrap();
+            assert_eq!(
+                cfg::Serverbound::decode(id, &body).unwrap(),
+                cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                    channel: horizon_protocol::mod_list::VANILLA_CHANNEL.into(),
+                    data: vec![0],
                 })
             );
             let (id, body) = server.recv().unwrap();

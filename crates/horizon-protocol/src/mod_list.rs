@@ -173,9 +173,10 @@ pub struct VanillaEntry {
     pub properties: Vec<(String, String)>,
 }
 
-/// Vanilla's identifier rules (`Identifier.tryParse`): at most one colon, a
-/// non-empty path, lowercase/digits/`_.-` in the namespace and those plus
-/// `/` in the path. An absent namespace defaults to `minecraft` on decode.
+/// Vanilla's identifier rules (`Identifier.parse`): at most one colon,
+/// lowercase/digits/`_.-` in the namespace and those plus `/` in the path. An
+/// absent or empty namespace defaults to `minecraft` on decode. Vanilla's
+/// parser permits an empty path, too.
 fn valid_vanilla_identifier(value: &str) -> bool {
     let (namespace, path) = match value.split_once(':') {
         Some((namespace, path)) => {
@@ -186,7 +187,7 @@ fn valid_vanilla_identifier(value: &str) -> bool {
         }
         None => ("", value),
     };
-    !path.is_empty()
+    namespace != ".."
         && namespace
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
@@ -480,6 +481,16 @@ mod tests {
         let mut trailing = encode_vanilla(&[]);
         trailing.push(0);
         assert!(decode_vanilla(&trailing).is_err());
+    }
+
+    #[test]
+    fn vanilla_identifier_matches_parser_boundaries() {
+        for value in ["ruby", ":ruby", "minecraft:"] {
+            assert!(valid_vanilla_identifier(value), "{value}");
+        }
+        for value in ["..:ruby", "bad:id:again"] {
+            assert!(!valid_vanilla_identifier(value), "{value}");
+        }
     }
 
     #[test]
