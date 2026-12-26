@@ -1150,6 +1150,10 @@ impl Game<'_> {
                         .find(|b| b.id == id)
                         .map(|b| Box::new(self.boat_entity(b)))
                 })
+                .or_else(|| {
+                    let cart = self.carts.iter().find(|c| c.id == id)?;
+                    Some(Box::new(self.cart_entity(cart)))
+                })
         });
         let slots = slots_asked.then(|| {
             player_slot_map(
@@ -1289,6 +1293,34 @@ impl Game<'_> {
                     .collect(),
             ),
             custom_data: self.custom_data_of(super::commands::Target::Boat(b.id)),
+            ..Default::default()
+        }
+    }
+    /// A minecart as the predicates see it, with its passenger. A cart has no
+    /// controlling passenger, so its known movement is its own velocity.
+    fn cart_entity(&self, c: &super::minecarts::Minecart) -> EntityView {
+        let target = super::commands::Target::Cart(c.id);
+        EntityView {
+            movement: Some(adv::MovementView {
+                per_tick: [c.velocity.x, c.velocity.y, c.velocity.z],
+                fall_distance: c.fall_distance,
+            }),
+            kind: self.target_type(target),
+            position: [c.position.x, c.position.y, c.position.z],
+            on_fire: self.cart_loaded_on_fire(c.id),
+            on_ground: c.on_ground,
+            in_water: c.in_water,
+            tick_count: Some(c.tick_count),
+            supporting_block: c.support.supporting_block.map(|p| [p.x, p.y, p.z]),
+            passengers: self
+                .mobs
+                .iter()
+                .filter(|m| m.extra.mount == Some(c.id))
+                .map(|m| self.mob_entity(m))
+                .chain(self.rider_entity(c.id))
+                .collect(),
+            entity_tags: Some(self.tags_of(target).into_iter().collect()),
+            custom_data: self.custom_data_of(target),
             ..Default::default()
         }
     }
@@ -4156,6 +4188,52 @@ mod tests {
             game.riding = Some(32430);
             let view = game.boat_entity(&game.boats[0]);
             assert_eq!(view.movement.map(|m| m.per_tick), Some([0.5, 0.0, 0.0]));
+        });
+    }
+
+    /// `EntityPredicate`'s vehicle is `Entity.getVehicle`, a minecart too. It
+    /// was looked for among mobs and boats only.
+    #[test]
+    #[ignore = "daily"]
+    fn a_minecart_is_the_vehicle_of_the_player_in_it() {
+        use super::super::minecarts::{CartKind, Minecart};
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let at = Vec3::new(0.5, 64.0, 5.5);
+            game.carts.push(Minecart::new(32440, CartKind::Rideable, at));
+            game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            let rides = |game: &Game<'_>, kind: &str| {
+                let player = game.player_entity();
+                let wanted = serde_json::json!({"minecraft:vehicle": {
+                    "minecraft:entity_type": kind,
+                    "minecraft:passenger": {"minecraft:entity_type": "minecraft:player"}}});
+                adv::entity(&wanted, &player, &View(game), player.position)
+            };
+            assert!(!rides(game, "minecraft:minecart"), "not aboard yet");
+            game.riding = Some(32440);
+            assert!(rides(game, "minecraft:minecart"));
+            assert!(!rides(game, "minecraft:oak_boat"));
+            let cart_is = |game: &Game<'_>, wanted: serde_json::Value| {
+                let player = game.player_entity();
+                let wanted = serde_json::json!({"minecraft:vehicle": wanted});
+                adv::entity(&wanted, &player, &View(game), player.position)
+            };
+            let wet = |wet: bool| serde_json::json!({"minecraft:flags": {"is_in_water": wet}});
+            let every_five = serde_json::json!({"minecraft:periodic_tick": 5});
+            let burning = serde_json::json!({"minecraft:flags": {"is_on_fire": true}});
+            assert!(!cart_is(game, burning.clone()));
+            let fire = horizon_core::nbt::Tag::Short(40);
+            let saved = horizon_core::nbt::Tag::compound([("Fire", fire)]);
+            game.persist.raw.insert(32440, saved);
+            assert!(cart_is(game, burning));
+            for (in_water, ticks) in [(false, 10), (true, 11)] {
+                game.carts.update(0, |c| {
+                    c.in_water = in_water;
+                    c.tick_count = ticks;
+                });
+                assert!(cart_is(game, wet(in_water)), "in water: {in_water}");
+                assert!(!cart_is(game, wet(!in_water)), "in water: {in_water}");
+                assert_eq!(cart_is(game, every_five.clone()), ticks == 10);
+            }
         });
     }
 
